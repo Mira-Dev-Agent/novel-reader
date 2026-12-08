@@ -43,6 +43,8 @@ export const HttpsUrl = z
 const Text = z.string().min(1).max(20_000);
 const Label = z.string().min(1).max(500);
 const Localized = z.object({ en: Label, ja: Label }).strict();
+/** A colour as `#rrggbb`. */
+export const Hex = z.string().regex(/^#[0-9a-f]{6}$/i);
 
 // ---------------------------------------------------------------------------------------------------------
 // Inline text
@@ -113,6 +115,26 @@ export const ThreadPost = z
   .strict();
 export type ThreadPost = z.infer<typeof ThreadPost>;
 
+/**
+ * A Super Chat in a live chat: the sender's name and amount on a header in the tier's colour, and an
+ * optional message on a lighter body.
+ */
+export const SuperChat = z
+  .object({
+    k: z.literal("sc"),
+    name: z.string().max(200),
+    amount: Label,
+    color: Hex,
+    text: z.array(Rich).min(1).max(50).optional(),
+    textColor: Hex.optional(),
+  })
+  .strict();
+export type SuperChat = z.infer<typeof SuperChat>;
+
+/** One live-chat entry: an ordinary message, or a Super Chat. */
+export const ChatMsg = z.union([Rich, SuperChat]);
+export type ChatMsg = z.infer<typeof ChatMsg>;
+
 export const Block = z.discriminatedUnion("t", [
   /** Paragraph. `style` marks dialogue or shouted lines for different spacing and weight. */
   z.object({ t: z.literal("p"), c: Rich, style: z.enum(["dlg", "shout"]).optional() }).strict(),
@@ -121,7 +143,7 @@ export const Block = z.discriminatedUnion("t", [
   /** Scene break. */
   z.object({ t: z.literal("break") }).strict(),
   /** Live-chat messages shown in a chat panel. */
-  z.object({ t: z.literal("chat"), msgs: z.array(Rich).min(1).max(1_000) }).strict(),
+  z.object({ t: z.literal("chat"), msgs: z.array(ChatMsg).min(1).max(1_000) }).strict(),
   /** Stream summary card: title plus label/value statistics (views, likes, dislikes, ...). */
   z
     .object({
@@ -147,6 +169,19 @@ export const Block = z.discriminatedUnion("t", [
         .array(z.object({ n: z.int().min(1).max(999).optional(), c: Rich }).strict())
         .min(1)
         .max(200),
+    })
+    .strict(),
+  /**
+   * Any other coloured box in the story (a viewer question card, a profile banner, a call screen, ...),
+   * drawn with its background and text colours, an optional centred title and its lines.
+   */
+  z
+    .object({
+      t: z.literal("panel"),
+      bg: Hex,
+      fg: Hex.optional(),
+      title: Rich.optional(),
+      lines: z.array(Rich).max(2_000),
     })
     .strict(),
   /** The author's reader poll. */
@@ -230,7 +265,7 @@ export const NovelManifest = z
     illustrator: Label.optional(),
     publisher: Label.optional(),
     /** Two colours for the placeholder cover when no image exists. */
-    colors: z.tuple([z.string().regex(/^#[0-9a-f]{6}$/i), z.string().regex(/^#[0-9a-f]{6}$/i)]).optional(),
+    colors: z.tuple([Hex, Hex]).optional(),
     chapters: z.array(ChapterEntry).max(10_000),
   })
   .strict();

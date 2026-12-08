@@ -98,7 +98,14 @@ function tlRefs(blocks: readonly Block[]): number[] {
         scan(block.c);
         break;
       case "chat":
-        block.msgs.forEach(scan);
+        for (const msg of block.msgs) {
+          if (Array.isArray(msg)) scan(msg);
+          else msg.text?.forEach(scan);
+        }
+        break;
+      case "panel":
+        if (block.title) scan(block.title);
+        block.lines.forEach(scan);
         break;
       case "stream":
         scan(block.title);

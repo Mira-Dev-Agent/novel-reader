@@ -118,6 +118,20 @@ describe("parseChapter", () => {
         ],
       },
       { t: "notes", items: [{ n: 1, c: [t("footnote")] }] },
+      {
+        t: "chat",
+        msgs: [
+          [t("lol")],
+          {
+            k: "sc",
+            name: "Viewer",
+            amount: "¥100",
+            color: "#1464c4",
+            text: [[{ k: "tl", n: 3, text: "kusa" }]],
+          },
+        ],
+      },
+      { t: "panel", bg: "#ffffff", title: [t("Question")], lines: [[t("What would you do?")]] },
     ],
     afterword: [{ t: "poll", title: [t("Poll")], options: [[t("A")], [t("B")]] }],
     tlNotes: [
@@ -127,6 +141,7 @@ describe("parseChapter", () => {
         note: [t("An upperclassman. "), { k: "a", href: "https://example.com/", text: "More" }],
       },
       { n: 2, term: [t("w")], note: [t("Laughter.")] },
+      { n: 3, term: [t("kusa")], note: [t("Grass: laughter.")] },
     ],
   };
 
@@ -139,9 +154,9 @@ describe("parseChapter", () => {
     expect(!missing.ok && missing.errors).toContain("translator's note 2 is used but missing");
     const unused = parseChapter({
       ...chapter,
-      tlNotes: [...chapter.tlNotes, { n: 3, term: [t("x")], note: [t("y")] }],
+      tlNotes: [...chapter.tlNotes, { n: 4, term: [t("x")], note: [t("y")] }],
     });
-    expect(!unused.ok && unused.errors).toContain("translator's note 3 is never used");
+    expect(!unused.ok && unused.errors).toContain("translator's note 4 is never used");
   });
 
   it("rejects notes out of order", () => {
@@ -160,6 +175,7 @@ describe("parseChapter", () => {
     });
     expect(js.ok).toBe(false);
     expect(parseChapter({ ...chapter, body: [{ t: "html", html: "<b>x</b>" }] }).ok).toBe(false);
+    expect(parseChapter({ ...chapter, body: [{ t: "panel", bg: "red", lines: [] }] }).ok).toBe(false);
   });
 });
 
