@@ -271,8 +271,20 @@ describe("review fixes", () => {
       ]),
     );
     expect(!twice.ok && twice.errors).toContain("footnote 1 is defined twice");
+    const inside = parseChapter(notes([{ n: 1, c: [t("a"), { k: "fn", n: 2 }] }]));
+    expect(!inside.ok && inside.errors).toContain("footnote marker 2 has no footnote");
     // Unnumbered footnotes are allowed alongside numbered ones.
     expect(parseChapter(notes([{ n: 1, c: [t("a")] }, { c: [t("b")] }])).ok).toBe(true);
+  });
+
+  it("allows long note terms and bodies", () => {
+    const many = Array.from({ length: 600 }, (_, i) => t(String(i)));
+    const long = {
+      ...base,
+      body: [{ t: "p", c: [{ k: "tl", n: 1, text: "x" }] }],
+      tlNotes: [{ n: 1, term: many, note: many }],
+    };
+    expect(parseChapter(long).ok).toBe(true);
   });
 
   it("rejects more translated chapters than chapters", () => {

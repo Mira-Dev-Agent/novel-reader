@@ -206,11 +206,11 @@ export type Block = z.infer<typeof Block>;
 export const TlNote = z
   .object({
     n: z.int().min(1).max(999),
-    term: z.array(TextRun).min(1).max(50),
+    term: z.array(TextRun).min(1).max(2_000),
     note: z
       .array(z.discriminatedUnion("k", [TextRun, LinkRun]))
       .min(1)
-      .max(500),
+      .max(2_000),
   })
   .strict();
 export type TlNote = z.infer<typeof TlNote>;

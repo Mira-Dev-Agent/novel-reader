@@ -165,7 +165,7 @@ export function parseChapter(data: unknown): ParseResult<ChapterFile> {
       ...chapter.body,
       ...(chapter.afterword ?? []),
     ]);
-    // Anchors inside the footnote texts count too: an author's footnote may carry a translator's note.
+    // Footnote texts are scanned too: they may carry translator's notes and markers of their own.
     const refs = new Set(runsOf([...text, ...footnotes.map((f) => f.c)], "tl"));
     for (const n of refs)
       if (n > chapter.tlNotes.length) errors.push(`translator's note ${String(n)} is used but missing`);
@@ -173,7 +173,7 @@ export function parseChapter(data: unknown): ParseResult<ChapterFile> {
       if (!refs.has(note.n)) errors.push(`translator's note ${String(note.n)} is never used`);
     const targets = footnotes.flatMap((f) => (f.n === undefined ? [] : [f.n]));
     for (const n of duplicates(targets.map(String))) errors.push(`footnote ${n} is defined twice`);
-    for (const n of new Set(runsOf(text, "fn")))
+    for (const n of new Set(runsOf([...text, ...footnotes.map((f) => f.c)], "fn")))
       if (!targets.includes(n)) errors.push(`footnote marker ${String(n)} has no footnote`);
     return errors;
   });
