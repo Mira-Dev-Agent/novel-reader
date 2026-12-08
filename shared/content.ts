@@ -85,11 +85,18 @@ function duplicates(values: readonly string[]): string[] {
   return [...repeated];
 }
 
-/** Every `tl` run number used anywhere in a list of blocks. */
-function tlRefs(blocks: readonly Block[]): number[] {
-  const out: number[] = [];
+/**
+ * Every line of inline text in a list of blocks. The author's footnote texts are returned separately so
+ * footnote markers can be matched against them.
+ */
+function richOf(blocks: readonly Block[]): {
+  text: Rich[];
+  footnotes: { n?: number | undefined; c: Rich }[];
+} {
+  const out: Rich[] = [];
+  const footnotes: { n?: number | undefined; c: Rich }[] = [];
   const scan = (rich: Rich) => {
-    for (const run of rich) if (run.k === "tl") out.push(run.n);
+    out.push(rich);
   };
   for (const block of blocks) {
     switch (block.t) {
@@ -125,7 +132,7 @@ function tlRefs(blocks: readonly Block[]): number[] {
         for (const social of block.posts) social.lines.forEach(scan);
         break;
       case "notes":
-        for (const item of block.items) scan(item.c);
+        footnotes.push(...block.items);
         break;
       case "poll":
         scan(block.title);
@@ -135,13 +142,17 @@ function tlRefs(blocks: readonly Block[]): number[] {
         break;
     }
   }
-  return out;
+  return { text: out, footnotes };
 }
 
+const runsOf = (lines: readonly Rich[], kind: "tl" | "fn") =>
+  lines.flatMap((rich) => rich.flatMap((run) => (run.k === kind ? [run.n] : [])));
+
 /**
- * Checks a chapter file. Beyond the shape, translator's notes must be numbered 1..N in order, and the
- * set of note numbers used by `tl` runs must be exactly 1..N, so every anchor has a note and every note
- * is reachable from the text.
+ * Checks a chapter file. Beyond the shape:
+ * - translator's notes are numbered 1..N in order, and the note numbers used by `tl` runs are exactly
+ *   1..N, so every anchor has a note and every note is reachable from the text;
+ * - every footnote marker has exactly one numbered footnote to point at.
  */
 export function parseChapter(data: unknown): ParseResult<ChapterFile> {
   return parseWith(ChapterFile, data, (chapter) => {
@@ -149,13 +160,21 @@ export function parseChapter(data: unknown): ParseResult<ChapterFile> {
     chapter.tlNotes.forEach((note, index) => {
       if (note.n !== index + 1) errors.push(`tlNotes.${String(index)}: expected n=${String(index + 1)}`);
     });
-    const refs = new Set(
-      tlRefs([...(chapter.foreword ?? []), ...chapter.body, ...(chapter.afterword ?? [])]),
-    );
+    const { text, footnotes } = richOf([
+      ...(chapter.foreword ?? []),
+      ...chapter.body,
+      ...(chapter.afterword ?? []),
+    ]);
+    // Anchors inside the footnote texts count too: an author's footnote may carry a translator's note.
+    const refs = new Set(runsOf([...text, ...footnotes.map((f) => f.c)], "tl"));
     for (const n of refs)
       if (n > chapter.tlNotes.length) errors.push(`translator's note ${String(n)} is used but missing`);
     for (const note of chapter.tlNotes)
       if (!refs.has(note.n)) errors.push(`translator's note ${String(note.n)} is never used`);
+    const targets = footnotes.flatMap((f) => (f.n === undefined ? [] : [f.n]));
+    for (const n of duplicates(targets.map(String))) errors.push(`footnote ${n} is defined twice`);
+    for (const n of new Set(runsOf(text, "fn")))
+      if (!targets.includes(n)) errors.push(`footnote marker ${String(n)} has no footnote`);
     return errors;
   });
 }
@@ -177,11 +196,15 @@ export function parseManifest(data: unknown): ParseResult<NovelManifest> {
   });
 }
 
-/** Checks the library: no slug or alias may name two novels. */
+/** Checks the library: no slug or alias may name two novels, and counts must be consistent. */
 export function parseLibrary(data: unknown): ParseResult<Library> {
   return parseWith(Library, data, (library) => {
     const names = library.novels.flatMap((novel) => [novel.slug, ...novel.aliases]);
-    return duplicates(names).map((name) => `slug or alias ${name} names more than one novel`);
+    const errors = duplicates(names).map((name) => `slug or alias ${name} names more than one novel`);
+    for (const novel of library.novels)
+      if (novel.translatedCount > novel.chapterCount)
+        errors.push(`${novel.slug}: more translated chapters than chapters`);
+    return errors;
   });
 }
 

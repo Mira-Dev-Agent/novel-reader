@@ -28,17 +28,23 @@ export const Slug = z.string().max(64).regex(SLUG_PATTERN);
 export const CoverKey = z.string().max(64).regex(SLUG_PATTERN);
 export const ChapterId = z.string().max(64).regex(CHAPTER_ID_PATTERN);
 
-/** Only absolute https links are allowed anywhere in content. */
+/**
+ * Only absolute https links are allowed anywhere in content. The literal `https://` prefix is required
+ * because the stored string is what ends up in `href`: forms like `https:example.com` parse as https but
+ * a browser resolves them relative to the current page.
+ */
 export const HttpsUrl = z
   .string()
   .max(2048)
   .refine((value) => {
+    if (!value.startsWith("https://")) return false;
     try {
-      return new URL(value).protocol === "https:";
+      const url = new URL(value);
+      return url.protocol === "https:" && url.hostname !== "";
     } catch {
       return false;
     }
-  }, "must be an https URL");
+  }, "must be an absolute https URL");
 
 const Text = z.string().min(1).max(20_000);
 const Label = z.string().min(1).max(500);
@@ -58,22 +64,24 @@ export const Hex = z.string().regex(/^#[0-9a-f]{6}$/i);
  * - `tl`: text carrying a translator's note; `n` is the note's number in the chapter's `tlNotes`.
  * - `a`: an external link.
  */
-export const Run = z.discriminatedUnion("k", [
-  z
-    .object({ k: z.literal("t"), text: Text, b: z.literal(true).optional(), i: z.literal(true).optional() })
-    .strict(),
-  z.object({ k: z.literal("fn"), n: z.int().min(1).max(999) }).strict(),
-  z
-    .object({
-      k: z.literal("tl"),
-      n: z.int().min(1).max(999),
-      text: Text,
-      b: z.literal(true).optional(),
-      i: z.literal(true).optional(),
-    })
-    .strict(),
-  z.object({ k: z.literal("a"), href: HttpsUrl, text: Text, i: z.literal(true).optional() }).strict(),
-]);
+const TextRun = z
+  .object({ k: z.literal("t"), text: Text, b: z.literal(true).optional(), i: z.literal(true).optional() })
+  .strict();
+const FootnoteRun = z.object({ k: z.literal("fn"), n: z.int().min(1).max(999) }).strict();
+const NoteRun = z
+  .object({
+    k: z.literal("tl"),
+    n: z.int().min(1).max(999),
+    text: Text,
+    b: z.literal(true).optional(),
+    i: z.literal(true).optional(),
+  })
+  .strict();
+const LinkRun = z
+  .object({ k: z.literal("a"), href: HttpsUrl, text: Text, i: z.literal(true).optional() })
+  .strict();
+
+export const Run = z.discriminatedUnion("k", [TextRun, FootnoteRun, NoteRun, LinkRun]);
 export type Run = z.infer<typeof Run>;
 
 /** A line or paragraph of inline text. */
@@ -191,7 +199,20 @@ export const Block = z.discriminatedUnion("t", [
 ]);
 export type Block = z.infer<typeof Block>;
 
-export const TlNote = z.object({ n: z.int().min(1).max(999), term: Rich, note: Rich }).strict();
+/**
+ * A translator's note. The term is plain text; the note may hold links. Neither may hold note anchors or
+ * footnote markers, so notes can't point at other notes.
+ */
+export const TlNote = z
+  .object({
+    n: z.int().min(1).max(999),
+    term: z.array(TextRun).min(1).max(50),
+    note: z
+      .array(z.discriminatedUnion("k", [TextRun, LinkRun]))
+      .min(1)
+      .max(500),
+  })
+  .strict();
 export type TlNote = z.infer<typeof TlNote>;
 
 // ---------------------------------------------------------------------------------------------------------

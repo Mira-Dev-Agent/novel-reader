@@ -223,3 +223,78 @@ describe("synopsis", () => {
     expect(result.ok).toBe(true);
   });
 });
+
+describe("review fixes", () => {
+  const base = {
+    schemaVersion: SCHEMA_VERSION,
+    body: [{ t: "p", c: [t("text")] }],
+    tlNotes: [],
+  };
+  const link = (href: string) => ({
+    ...base,
+    body: [{ t: "p", c: [{ k: "tl", n: 1, text: "x" }] }],
+    tlNotes: [{ n: 1, term: [t("x")], note: [{ k: "a", href, text: "link" }] }],
+  });
+
+  it.each(["https:example.com", "https:/example.com", "https://", "HTTPS://example.com", "//example.com"])(
+    "rejects the link %j",
+    (href) => {
+      expect(parseChapter(link(href)).ok).toBe(false);
+    },
+  );
+
+  it("accepts an absolute https link", () => {
+    expect(parseChapter(link("https://example.com/a?b=c#d")).ok).toBe(true);
+  });
+
+  it("rejects note anchors and footnote markers inside translator's notes", () => {
+    const nested = {
+      ...base,
+      body: [{ t: "p", c: [{ k: "tl", n: 1, text: "x" }] }],
+      tlNotes: [{ n: 1, term: [t("x")], note: [{ k: "tl", n: 2, text: "y" }] }],
+    };
+    expect(parseChapter(nested).ok).toBe(false);
+    const footnote = { ...nested, tlNotes: [{ n: 1, term: [{ k: "fn", n: 1 }], note: [t("y")] }] };
+    expect(parseChapter(footnote).ok).toBe(false);
+  });
+
+  it("requires a footnote for every marker, once", () => {
+    const marker = { ...base, body: [{ t: "p", c: [t("a"), { k: "fn", n: 1 }] }] };
+    const missing = parseChapter(marker);
+    expect(!missing.ok && missing.errors).toContain("footnote marker 1 has no footnote");
+    const notes = (items: unknown[]) => ({ ...marker, body: [...marker.body, { t: "notes", items }] });
+    expect(parseChapter(notes([{ n: 1, c: [t("note")] }])).ok).toBe(true);
+    const twice = parseChapter(
+      notes([
+        { n: 1, c: [t("a")] },
+        { n: 1, c: [t("b")] },
+      ]),
+    );
+    expect(!twice.ok && twice.errors).toContain("footnote 1 is defined twice");
+    // Unnumbered footnotes are allowed alongside numbered ones.
+    expect(parseChapter(notes([{ n: 1, c: [t("a")] }, { c: [t("b")] }])).ok).toBe(true);
+  });
+
+  it("rejects more translated chapters than chapters", () => {
+    const library = {
+      schemaVersion: SCHEMA_VERSION,
+      novels: [{ slug: "a", aliases: [], title: { en: "A", ja: "A" }, chapterCount: 1, translatedCount: 2 }],
+    };
+    expect(parseLibrary(library).ok).toBe(false);
+  });
+
+  it.each([
+    ["chapter", parseChapter],
+    ["manifest", parseManifest],
+    ["library", parseLibrary],
+  ] as const)("reports a newer %s format even when the shape is incompatible", (_name, parse) => {
+    for (const data of [
+      { schemaVersion: SCHEMA_VERSION + 1 },
+      { schemaVersion: SCHEMA_VERSION + 1, body: "v2" },
+    ]) {
+      const result = parse(data);
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.newer).toBe(true);
+    }
+  });
+});
