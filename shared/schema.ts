@@ -42,6 +42,8 @@ export const HttpsUrl = z
 
 const Text = z.string().min(1).max(20_000);
 const Label = z.string().min(1).max(500);
+/** A paragraph of plain text, such as one paragraph of a synopsis. */
+const Paragraph = z.string().min(1).max(5_000);
 const Localized = z.object({ en: Label, ja: Label }).strict();
 /** A colour as `#rrggbb`. */
 export const Hex = z.string().regex(/^#[0-9a-f]{6}$/i);
@@ -232,8 +234,8 @@ export const NovelTitle = z.object({ en: Label, ja: Label, romaji: Label.optiona
 
 export const Synopsis = z
   .object({
-    en: z.array(Label.max(5_000)).min(1).max(50),
-    ja: z.array(Label.max(5_000)).min(1).max(50),
+    en: z.array(Paragraph).min(1).max(50),
+    ja: z.array(Paragraph).min(1).max(50),
     /** Where the synopsis comes from, e.g. the publisher's text for volume 1. */
     source: Localized.optional(),
   })

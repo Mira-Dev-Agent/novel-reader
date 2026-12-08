@@ -215,3 +215,11 @@ describe("library and navigation", () => {
     expect(chapterNav(manifest, "nope")).toBeNull();
   });
 });
+
+describe("synopsis", () => {
+  it("allows long paragraphs", () => {
+    const long = "あ".repeat(1_200);
+    const result = parseManifest({ ...manifest, synopsis: { en: [long], ja: [long] } });
+    expect(result.ok).toBe(true);
+  });
+});
