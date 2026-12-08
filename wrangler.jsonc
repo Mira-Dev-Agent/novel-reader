@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "novel-reader",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Only the custom domain (set up once, outside CI) serves the Worker.
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // API paths always run Worker code, so they can't fall through to the app shell.
+    "run_worker_first": ["/api", "/api/*"],
+  },
+}

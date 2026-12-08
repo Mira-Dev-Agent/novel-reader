@@ -1,0 +1,23 @@
+# Dependencies and build output
+node_modules/
+dist/
+coverage/
+.wrangler/
+
+# Local secrets and environment (never commit)
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+
+# Local content and data: novel text, translations, source pages, covers and D1 exports stay outside git
+content/
+*.sqlite
+*.sqlite3
+*.db
+
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
