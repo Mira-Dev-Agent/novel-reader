@@ -1,0 +1,201 @@
+import { describe, expect, it } from "vitest";
+import {
+  chapterKey,
+  chapterNav,
+  coverKey,
+  findNovel,
+  manifestKey,
+  parseChapter,
+  parseLibrary,
+  parseManifest,
+} from "./content.ts";
+import { SCHEMA_VERSION, type Library, type NovelManifest } from "./schema.ts";
+
+const t = (text: string) => ({ k: "t" as const, text });
+
+const manifest: NovelManifest = {
+  schemaVersion: SCHEMA_VERSION,
+  slug: "sample-novel",
+  aliases: ["old-name"],
+  title: { en: "Sample", ja: "サンプル" },
+  volumes: [{ key: "vol1", title: { en: "Volume 1", ja: "第1巻" }, cover: true }],
+  cover: "vol1",
+  chapters: [
+    { id: "001-prologue", no: "", title: { en: "Prologue", ja: "プロローグ" }, langs: ["en", "ja"] },
+    { id: "006-4.5-a", no: "4.5", title: { ja: "外伝" }, langs: ["ja"] },
+    { id: "007", no: "5", title: { ja: "未訳" }, langs: [] },
+  ],
+};
+
+describe("bucket keys", () => {
+  it("builds keys from valid segments", () => {
+    expect(manifestKey("sample-novel")).toBe("novels/sample-novel/novel.json");
+    expect(chapterKey("sample-novel", "006-4.5-a", "en")).toBe(
+      "novels/sample-novel/chapters/006-4.5-a.en.json",
+    );
+    expect(coverKey("sample-novel", "vol1")).toBe("novels/sample-novel/covers/vol1.webp");
+  });
+
+  it.each(["..", "a/b", "A", "a..b", "-a", "a-", "%2e%2e", "a b", ""])("rejects the segment %j", (bad) => {
+    expect(() => manifestKey(bad)).toThrow();
+    expect(() => chapterKey("ok", bad, "en")).toThrow();
+    expect(() => coverKey("ok", bad)).toThrow();
+  });
+
+  it("rejects unknown languages", () => {
+    expect(() => chapterKey("ok", "001", "fr")).toThrow();
+  });
+});
+
+describe("parseManifest", () => {
+  it("accepts a valid manifest", () => {
+    expect(parseManifest(manifest)).toEqual({ ok: true, value: manifest });
+  });
+
+  it("reports a newer format separately", () => {
+    const result = parseManifest({ ...manifest, schemaVersion: SCHEMA_VERSION + 1 });
+    expect(result.ok).toBe(false);
+    expect(!result.ok && result.newer).toBe(true);
+  });
+
+  it("rejects unknown fields and bad values", () => {
+    expect(parseManifest({ ...manifest, extra: 1 }).ok).toBe(false);
+    expect(parseManifest({ ...manifest, slug: "../x" }).ok).toBe(false);
+    expect(parseManifest(null).ok).toBe(false);
+  });
+
+  it("rejects duplicate ids, a self alias and a missing cover", () => {
+    const first = manifest.chapters[0];
+    if (!first) throw new Error("fixture");
+    const bad = { ...manifest, aliases: ["sample-novel"], cover: "vol9", chapters: [first, first] };
+    const result = parseManifest(bad);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors).toContain("duplicate chapter id 001-prologue");
+      expect(result.errors).toContain("an alias repeats the slug");
+      expect(result.errors.some((e) => e.startsWith("default cover"))).toBe(true);
+    }
+  });
+
+  it("rejects non-https links", () => {
+    const bad = {
+      ...manifest,
+      sources: { web: [{ name: "x", ja: "x", url: "javascript:alert(1)" }] },
+    };
+    expect(parseManifest(bad).ok).toBe(false);
+    const http = {
+      ...manifest,
+      volumes: [{ key: "vol1", title: { en: "a", ja: "b" }, url: "http://x.test/" }],
+    };
+    expect(parseManifest(http).ok).toBe(false);
+  });
+});
+
+describe("parseChapter", () => {
+  const chapter = {
+    schemaVersion: SCHEMA_VERSION,
+    body: [
+      { t: "date", c: [t("April 3rd")] },
+      { t: "p", c: [t("He said "), { k: "tl", n: 1, text: "senpai" }, t(".")], style: "dlg" },
+      { t: "break" },
+      {
+        t: "thread",
+        title: [t("Thread")],
+        posts: [
+          {
+            no: "1",
+            name: "Anonymous",
+            id: "ID:abc",
+            mark: "fixed",
+            parts: [
+              { k: "text", lines: [[t("hello"), { k: "fn", n: 1 }]] },
+              {
+                k: "social",
+                posts: [{ name: "Rei", handle: "@rei", lines: [[{ k: "tl", n: 2, text: "w" }]] }],
+              },
+            ],
+          },
+        ],
+      },
+      { t: "notes", items: [{ n: 1, c: [t("footnote")] }] },
+    ],
+    afterword: [{ t: "poll", title: [t("Poll")], options: [[t("A")], [t("B")]] }],
+    tlNotes: [
+      {
+        n: 1,
+        term: [t("senpai")],
+        note: [t("An upperclassman. "), { k: "a", href: "https://example.com/", text: "More" }],
+      },
+      { n: 2, term: [t("w")], note: [t("Laughter.")] },
+    ],
+  };
+
+  it("accepts a valid chapter", () => {
+    expect(parseChapter(chapter).ok).toBe(true);
+  });
+
+  it("rejects a note anchor without a note, and a note that is never used", () => {
+    const missing = parseChapter({ ...chapter, tlNotes: chapter.tlNotes.slice(0, 1) });
+    expect(!missing.ok && missing.errors).toContain("translator's note 2 is used but missing");
+    const unused = parseChapter({
+      ...chapter,
+      tlNotes: [...chapter.tlNotes, { n: 3, term: [t("x")], note: [t("y")] }],
+    });
+    expect(!unused.ok && unused.errors).toContain("translator's note 3 is never used");
+  });
+
+  it("rejects notes out of order", () => {
+    const swapped = parseChapter({ ...chapter, tlNotes: [...chapter.tlNotes].reverse() });
+    expect(swapped.ok).toBe(false);
+  });
+
+  it("rejects unsafe links and unknown block types", () => {
+    const js = parseChapter({
+      ...chapter,
+      tlNotes: [chapter.tlNotes[1], chapter.tlNotes[1]].map((n, i) => ({
+        ...n,
+        n: i + 1,
+        note: [{ k: "a", href: "javascript:alert(1)", text: "x" }],
+      })),
+    });
+    expect(js.ok).toBe(false);
+    expect(parseChapter({ ...chapter, body: [{ t: "html", html: "<b>x</b>" }] }).ok).toBe(false);
+  });
+});
+
+describe("library and navigation", () => {
+  const library: Library = {
+    schemaVersion: SCHEMA_VERSION,
+    novels: [
+      {
+        slug: "sample-novel",
+        aliases: ["old-name"],
+        title: { en: "Sample", ja: "サンプル" },
+        chapterCount: 3,
+        translatedCount: 1,
+      },
+    ],
+  };
+
+  it("rejects a slug shared by two novels", () => {
+    const novel = library.novels[0];
+    if (!novel) throw new Error("fixture");
+    const clash = { ...library, novels: [novel, { ...novel, slug: "other", aliases: ["sample-novel"] }] };
+    expect(parseLibrary(clash).ok).toBe(false);
+  });
+
+  it("finds novels by slug and alias", () => {
+    expect(findNovel(library, "sample-novel")?.canonical).toBe(true);
+    expect(findNovel(library, "old-name")?.canonical).toBe(false);
+    expect(findNovel(library, "missing")).toBeNull();
+  });
+
+  it("gives previous and next chapters from the manifest", () => {
+    const nav = chapterNav(manifest, "006-4.5-a");
+    expect(nav?.index).toBe(1);
+    expect(nav?.prev?.id).toBe("001-prologue");
+    expect(nav?.next?.id).toBe("007");
+    expect(chapterNav(manifest, "001-prologue")?.prev).toBeNull();
+    expect(chapterNav(manifest, "nope")).toBeNull();
+  });
+});
