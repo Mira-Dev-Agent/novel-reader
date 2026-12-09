@@ -15,6 +15,14 @@ button {
   font: inherit;
   color: inherit;
 }
+/* Mobile browsers flash a square tap-highlight box over tapped controls, ignoring their rounded corners; each
+   control shows its own hover, pressed and focus states instead. */
+button,
+a,
+summary,
+[role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
 /* Scrollbars: thin, theme-coloured thumb on a transparent track, without arrow buttons. Chromium and Safari use
    the ::-webkit-scrollbar rules (Chromium ignores them once scrollbar-color/width is set, and its standard thin
    scrollbar still draws arrows on Windows), so the standard properties are applied only where those pseudo-elements

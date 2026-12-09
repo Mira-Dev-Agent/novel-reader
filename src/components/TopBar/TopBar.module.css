@@ -97,9 +97,6 @@ header.bar {
   font-weight: 600;
   cursor: pointer;
   color: var(--muted);
-  /* Mobile browsers flash a square tap-highlight box over a tapped button; the pill's own pressed style
-     already shows the choice, so the box is removed. */
-  -webkit-tap-highlight-color: transparent;
 }
 /* Keyboard focus ring that follows the pill's rounded shape. */
 .lang button:focus-visible {
