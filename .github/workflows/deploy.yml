@@ -28,7 +28,11 @@ jobs:
         env:
           ENABLED: ${{ vars.DEPLOY_ENABLED }}
           REF: ${{ github.ref }}
-        run: test "$ENABLED" = "true" && test "$REF" = "refs/heads/main" || { echo "::error::Deploy guard: DEPLOY_ENABLED must be true and the ref refs/heads/main"; exit 1; }
+        run: |
+          if [ "$ENABLED" != "true" ] || [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Deploy guard: DEPLOY_ENABLED must be true and the ref refs/heads/main"
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
