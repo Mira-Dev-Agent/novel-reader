@@ -16,7 +16,7 @@ import {
   SLUG_PATTERN,
   type Block,
   type Rich,
-} from "./schema.ts";
+} from "@shared/schema.ts";
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; newer: boolean; errors: string[] };
 

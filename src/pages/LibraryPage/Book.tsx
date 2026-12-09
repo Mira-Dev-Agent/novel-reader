@@ -1,14 +1,14 @@
 import { useState } from "react";
-import type { Lang, LibraryEntry } from "../../../shared/schema.ts";
-import { Cover } from "../../components/Cover/Cover.tsx";
-import { Titles } from "../../components/Titles/Titles.tsx";
-import { useResource } from "../../hooks/useResource.ts";
-import { loadManifest } from "../../lib/content.ts";
-import { cx } from "../../lib/cx.ts";
-import { chapterLabel, strings } from "../../lib/i18n.ts";
-import { Link } from "../../lib/router.tsx";
-import { useView } from "../../state/store.ts";
-import styles from "./Book.module.css";
+import type { Lang, LibraryEntry } from "@shared/schema.ts";
+import { Cover } from "@/components/Cover/Cover.tsx";
+import { Titles } from "@/components/Titles/Titles.tsx";
+import { useResource } from "@/hooks/useResource.ts";
+import { loadManifest } from "@/lib/content.ts";
+import { cx } from "@/lib/cx.ts";
+import { chapterLabel, strings } from "@/lib/i18n.ts";
+import { Link } from "@/lib/router.tsx";
+import { useView } from "@/state/store.ts";
+import styles from "@/pages/LibraryPage/Book.module.css";
 
 /** A library card for one novel. */
 export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {

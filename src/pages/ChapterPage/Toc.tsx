@@ -1,13 +1,13 @@
 import { useEffect, useRef } from "react";
-import type { Lang, NovelManifest } from "../../../shared/schema.ts";
-import { IconButton } from "../../components/IconButton/IconButton.tsx";
-import { ICONS } from "../../components/IconButton/icons.tsx";
-import { cx } from "../../lib/cx.ts";
-import { chapterNumber, chapterTitle, strings } from "../../lib/i18n.ts";
-import { Link } from "../../lib/router.tsx";
-import { useView } from "../../state/store.ts";
-import styles from "./Toc.module.css";
-import { useDrawerLayout } from "./useDrawerLayout.ts";
+import type { Lang, NovelManifest } from "@shared/schema.ts";
+import { IconButton } from "@/components/IconButton/IconButton.tsx";
+import { ICONS } from "@/components/IconButton/icons.tsx";
+import { cx } from "@/lib/cx.ts";
+import { chapterNumber, chapterTitle, strings } from "@/lib/i18n.ts";
+import { Link } from "@/lib/router.tsx";
+import { useView } from "@/state/store.ts";
+import styles from "@/pages/ChapterPage/Toc.module.css";
+import { useDrawerLayout } from "@/pages/ChapterPage/useDrawerLayout.ts";
 
 /** The contents sidebar: library and contents-page links, the novel's titles and the chapter list. */
 export function Toc({

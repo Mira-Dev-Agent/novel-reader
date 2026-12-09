@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from "react";
-import { coverUrl } from "../../lib/content.ts";
-import { cx } from "../../lib/cx.ts";
-import styles from "./Cover.module.css";
+import { coverUrl } from "@/lib/content.ts";
+import { cx } from "@/lib/cx.ts";
+import styles from "@/components/Cover/Cover.module.css";
 
 /**
  * A cover image, or a generated cover (a gradient in the novel's colours with its Japanese title) when the

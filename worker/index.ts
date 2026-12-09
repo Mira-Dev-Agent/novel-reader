@@ -9,14 +9,14 @@
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
-import { verifyAccess } from "./access.ts";
-import { serveContent } from "./content.ts";
-import { deniedPage } from "./denied.ts";
-import { json } from "./http.ts";
-import type { ReadingState } from "./state.ts";
-import { handleSync, type StateApi } from "./sync.ts";
+import { verifyAccess } from "@worker/access.ts";
+import { serveContent } from "@worker/content.ts";
+import { deniedPage } from "@worker/denied.ts";
+import { json } from "@worker/http.ts";
+import type { ReadingState } from "@worker/state.ts";
+import { handleSync, type StateApi } from "@worker/sync.ts";
 
-export { ReadingState } from "./state.ts";
+export { ReadingState } from "@worker/state.ts";
 
 export interface Env {
   ASSETS: Fetcher;

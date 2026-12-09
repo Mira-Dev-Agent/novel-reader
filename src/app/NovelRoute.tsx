@@ -1,11 +1,11 @@
-import type { Lang, LibraryEntry } from "../../shared/schema.ts";
-import { Status } from "../components/Status/Status.tsx";
-import { useResource } from "../hooks/useResource.ts";
-import { loadManifest } from "../lib/content.ts";
-import type { Route } from "../lib/router.tsx";
-import { ChapterPage } from "../pages/ChapterPage/ChapterPage.tsx";
-import { NovelPage } from "../pages/NovelPage/NovelPage.tsx";
-import { Frame } from "./Frame.tsx";
+import type { Lang, LibraryEntry } from "@shared/schema.ts";
+import { Status } from "@/components/Status/Status.tsx";
+import { useResource } from "@/hooks/useResource.ts";
+import { loadManifest } from "@/lib/content.ts";
+import type { Route } from "@/lib/router.tsx";
+import { ChapterPage } from "@/pages/ChapterPage/ChapterPage.tsx";
+import { NovelPage } from "@/pages/NovelPage/NovelPage.tsx";
+import { Frame } from "@/app/Frame.tsx";
 
 /** Loads a novel's manifest, then shows its contents page or the requested chapter. */
 export function NovelRoute({

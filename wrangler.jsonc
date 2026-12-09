@@ -2,6 +2,8 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "novel-reader",
   "main": "worker/index.ts",
+  // Supplies the `@shared/` and `@worker/` import aliases to the Worker bundler.
+  "tsconfig": "./tsconfig.worker.json",
   "compatibility_date": "2026-12-01",
   // Only the custom domain (set up once, outside CI) serves the Worker.
   "workers_dev": false,

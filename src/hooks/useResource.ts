@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ContentError } from "../lib/content.ts";
+import { ContentError } from "@/lib/content.ts";
 
 export type Resource<T> =
   | { status: "loading" }

@@ -9,10 +9,10 @@
  * Scrolling or Escape hides it in every case.
  */
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { TlNote } from "../../../shared/schema.ts";
-import { RichText } from "../blocks/RichText.tsx";
-import tl from "../blocks/tl.module.css";
-import { cx } from "../../lib/cx.ts";
+import type { TlNote } from "@shared/schema.ts";
+import { RichText } from "@/components/blocks/RichText.tsx";
+import tl from "@/components/blocks/tl.module.css";
+import { cx } from "@/lib/cx.ts";
 
 const HIDE_DELAY = 220;
 const PRESS_DELAY = 450;

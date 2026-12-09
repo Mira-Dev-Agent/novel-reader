@@ -3,10 +3,10 @@
  * and links are limited by the schema to absolute https URLs.
  */
 import { useContext, type ReactNode } from "react";
-import type { Run } from "../../../shared/schema.ts";
-import { FirstAnchors } from "./anchors.tsx";
-import styles from "./blocks.module.css";
-import tl from "./tl.module.css";
+import type { Run } from "@shared/schema.ts";
+import { FirstAnchors } from "@/components/blocks/anchors.tsx";
+import styles from "@/components/blocks/blocks.module.css";
+import tl from "@/components/blocks/tl.module.css";
 
 function styled(node: ReactNode, run: { b?: true | undefined; i?: true | undefined }): ReactNode {
   let out = node;

@@ -1,12 +1,12 @@
 import type { CSSProperties } from "react";
-import type { Block, Lang } from "../../../shared/schema.ts";
-import { strings } from "../../lib/i18n.ts";
-import { cx } from "../../lib/cx.ts";
-import styles from "./blocks.module.css";
-import { ChatMessage } from "./Chat.tsx";
-import { Lines } from "./Lines.tsx";
-import { RichText } from "./RichText.tsx";
-import { Social } from "./Social.tsx";
+import type { Block, Lang } from "@shared/schema.ts";
+import { strings } from "@/lib/i18n.ts";
+import { cx } from "@/lib/cx.ts";
+import styles from "@/components/blocks/blocks.module.css";
+import { ChatMessage } from "@/components/blocks/Chat.tsx";
+import { Lines } from "@/components/blocks/Lines.tsx";
+import { RichText } from "@/components/blocks/RichText.tsx";
+import { Social } from "@/components/blocks/Social.tsx";
 
 /**
  * Classes for the paragraph and forum-post variants named in the content. Looked up rather than built from

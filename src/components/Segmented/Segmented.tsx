@@ -1,4 +1,4 @@
-import styles from "./Segmented.module.css";
+import styles from "@/components/Segmented/Segmented.module.css";
 
 /** A row of mutually exclusive buttons; the selected one is marked with `aria-pressed`. */
 export function Segmented<T extends string>({

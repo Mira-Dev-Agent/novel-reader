@@ -1,7 +1,7 @@
-import type { Lang, TlNote } from "../../../shared/schema.ts";
-import { strings } from "../../lib/i18n.ts";
-import { RichText } from "./RichText.tsx";
-import tl from "./tl.module.css";
+import type { Lang, TlNote } from "@shared/schema.ts";
+import { strings } from "@/lib/i18n.ts";
+import { RichText } from "@/components/blocks/RichText.tsx";
+import tl from "@/components/blocks/tl.module.css";
 
 /** The chapter's translator's notes as a numbered list, each with a link back to where it first appears. */
 export function TlNotes({ notes, lang }: { notes: readonly TlNote[]; lang: Lang }) {

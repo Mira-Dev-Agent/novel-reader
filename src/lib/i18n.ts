@@ -2,7 +2,7 @@
  * Interface text in English and Japanese. The interface follows the reading language, so switching
  * between EN and 日本語 also switches these strings.
  */
-import type { ChapterEntry, Lang } from "../../shared/schema.ts";
+import type { ChapterEntry, Lang } from "@shared/schema.ts";
 
 const en = {
   library: "Library",
