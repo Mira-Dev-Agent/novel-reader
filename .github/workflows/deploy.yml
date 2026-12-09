@@ -23,6 +23,12 @@ jobs:
     timeout-minutes: 15
     environment: production
     steps:
+      # Expression comparisons ignore case, so this repeats both checks case-sensitively before anything runs.
+      - name: Check the deploy is enabled and from main
+        env:
+          ENABLED: ${{ vars.DEPLOY_ENABLED }}
+          REF: ${{ github.ref }}
+        run: test "$ENABLED" = "true" && test "$REF" = "refs/heads/main"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

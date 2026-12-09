@@ -19,7 +19,7 @@ export const LANGS = ["en", "ja"] as const;
 export const Lang = z.enum(LANGS);
 export type Lang = z.infer<typeof Lang>;
 
-/** Lower-case words joined by single hyphens, e.g. `arasa-vtuber`. Used for novel slugs and cover keys. */
+/** Lower-case words joined by single hyphens, e.g. `sample-novel`. Used for novel slugs and cover keys. */
 export const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** Like a slug, but dots are allowed between parts, e.g. `004-3` or `006-4.5-a`. */
 export const CHAPTER_ID_PATTERN = /^[a-z0-9]+(?:[-.][a-z0-9]+)*$/;

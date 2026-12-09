@@ -5,12 +5,12 @@ import { parseRoute, routePath } from "./router.tsx";
 describe("parseRoute", () => {
   it.each([
     ["/", { page: "library" }],
-    ["/arasa-vtuber", { page: "novel", slug: "arasa-vtuber" }],
-    ["/arasa-vtuber/", { page: "novel", slug: "arasa-vtuber" }],
-    ["/arasa-vtuber/chapters/017-13.5", { page: "chapter", slug: "arasa-vtuber", id: "017-13.5" }],
-    ["/arasa-vtuber/chapters", { page: "novel", slug: "arasa-vtuber" }],
-    ["/arasa-vtuber/chapters/../x", { page: "novel", slug: "arasa-vtuber" }],
-    ["/arasa-vtuber/chapters/a/b", { page: "novel", slug: "arasa-vtuber" }],
+    ["/sample-novel", { page: "novel", slug: "sample-novel" }],
+    ["/sample-novel/", { page: "novel", slug: "sample-novel" }],
+    ["/sample-novel/chapters/017-13.5", { page: "chapter", slug: "sample-novel", id: "017-13.5" }],
+    ["/sample-novel/chapters", { page: "novel", slug: "sample-novel" }],
+    ["/sample-novel/chapters/../x", { page: "novel", slug: "sample-novel" }],
+    ["/sample-novel/chapters/a/b", { page: "novel", slug: "sample-novel" }],
     ["/Bad_Slug", { page: "library" }],
     ["/%E0%A4%A", { page: "library" }],
   ])("%s", (path, route) => {

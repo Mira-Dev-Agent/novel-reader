@@ -135,7 +135,7 @@ export function chapterTitle(entry: ChapterEntry, lang: Lang): string {
   return lang === "en" ? (entry.title.en ?? entry.title.ja) : entry.title.ja;
 }
 
-/** Full chapter label, e.g. "Chapter 7: First Sponsorship" or "7話　初案件". */
+/** Full chapter label, e.g. "Chapter 7: A Title" or "7話　題名". */
 export function chapterLabel(entry: ChapterEntry, lang: Lang): string {
   const title = chapterTitle(entry, lang);
   if (!entry.no) return title;
