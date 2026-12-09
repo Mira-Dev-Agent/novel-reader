@@ -271,6 +271,9 @@ export class SyncStore {
 
   /** Sends queued changes, then fetches the server state. Safe to call at any time. */
   async sync(): Promise<void> {
+    // Changes a failed save left pending are saved first, whatever the network is doing, even while an
+    // earlier sync is still waiting on a request.
+    await this.savePending();
     if (this.draining) {
       this.requestsWhileBusy += 1;
       return;
@@ -280,8 +283,6 @@ export class SyncStore {
     this.clearRetry();
     let ok: boolean;
     try {
-      // Changes a failed save left pending are saved first, whether or not the network is up.
-      await this.savePending();
       ok = (await this.withLock(SEND_LOCK, () => this.drain())) && !this.pending.length;
     } finally {
       this.draining = false;

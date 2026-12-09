@@ -296,6 +296,102 @@ describe("SyncStore saving", () => {
   });
 });
 
+describe("SyncStore failed writes while syncing", () => {
+  function flakyStorage() {
+    const shared = memoryStorage();
+    const flags = { blocked: false };
+    const storage = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (flags.blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    return { shared, flags, storage };
+  }
+
+  it("saves a pending change on wake while an earlier request is still in flight", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { shared, flags, storage } = flakyStorage();
+    let release: (r: Response) => void = () => undefined;
+    const stalled = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchImpl = (() => stalled) as unknown as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    const first = store.sync();
+    flags.blocked = true;
+    store.setCurrent("novel", "a1");
+    await Promise.resolve();
+    flags.blocked = false;
+    await store.sync();
+    const reloaded = new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock });
+    expect(reloaded.getView().current).toEqual({ novel: "a1" });
+    release(new Response(null, { status: 503 }));
+    await first;
+    warn.mockRestore();
+  });
+
+  it("resends the same change when recording its acceptance fails", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { flags, storage } = flakyStorage();
+    const bodies: unknown[] = [];
+    let failNextRecord = true;
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      bodies.push(JSON.parse(init?.body as string));
+      if (failNextRecord) {
+        failNextRecord = false;
+        flags.blocked = true;
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }) as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    store.setCurrent("novel", "a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodies).toHaveLength(1);
+    flags.blocked = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(bodies).toHaveLength(2);
+    expect((bodies[1] as { mutationId: string }).mutationId).toBe(
+      (bodies[0] as { mutationId: string }).mutationId,
+    );
+    warn.mockRestore();
+  });
+
+  it("keeps the saved snapshot when a pulled one can't be saved, and saves the next pull", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { shared, flags, storage } = flakyStorage();
+    let chapter = "a";
+    const fetchImpl = (() => {
+      const state = {
+        settings: null,
+        covers: [],
+        current: [{ slug: "novel", chapter, updatedAt: 1 }],
+        read: [],
+      };
+      return Promise.resolve(Response.json(state));
+    }) as unknown as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    await store.sync();
+    expect(store.getView().current).toEqual({ novel: "a" });
+    chapter = "b";
+    flags.blocked = true;
+    await store.sync();
+    const meanwhile = new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock });
+    expect(meanwhile.getView().current).toEqual({ novel: "a" });
+    flags.blocked = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock }).getView().current).toEqual({
+      novel: "b",
+    });
+    warn.mockRestore();
+  });
+});
+
 describe("SyncStore expiry", () => {
   it("drops a change older than 30 days instead of sending it", async () => {
     const storage = memoryStorage();
