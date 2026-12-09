@@ -290,6 +290,37 @@ describe("SyncStore saving", () => {
   });
 });
 
+describe("SyncStore unsaved pulls", () => {
+  it("keeps a pulled state it couldn't save while offline", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const storage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new DOMException("full", "QuotaExceededError");
+      },
+    };
+    let offline = false;
+    const state: SyncState = {
+      settings: null,
+      covers: [],
+      current: [{ slug: "novel", chapter: "c", updatedAt: 3 }],
+      read: [],
+    };
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      if (offline) return Promise.reject(new TypeError("offline"));
+      if ((init?.method ?? "GET") === "GET") return Promise.resolve(Response.json(state));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }) as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    await store.sync();
+    offline = true;
+    store.setSettings({ size: 20 });
+    expect(store.getView().current).toEqual({ novel: "c" });
+    expect(store.getView().settings.size).toBe(20);
+    warn.mockRestore();
+  });
+});
+
 describe("SyncStore expiry", () => {
   it("drops a change older than 30 days instead of sending it", async () => {
     const storage = memoryStorage();

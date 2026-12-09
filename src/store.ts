@@ -115,6 +115,12 @@ export class SyncStore {
    * saved state on every read, so they survive alongside other tabs' changes until a save succeeds.
    */
   private journal: ((saved: Saved) => void)[] = [];
+  /**
+   * The latest pulled server state, kept in this tab when it couldn't be saved. It is laid over the saved
+   * state only while the saved snapshot is still the one this pull replaced (`base`, its JSON); once another
+   * tab saves a different snapshot, that one is newer and this copy is dropped.
+   */
+  private unsavedPull: { base: string; snapshot: SyncState; included: ReadonlySet<string> } | null = null;
   /** Changes made in this tab that are waiting for the state lock to be saved. */
   private pending: Mutation[] = [];
   private view: View;
@@ -206,7 +212,15 @@ export class SyncStore {
 
   private load(): Saved {
     const saved = this.loadStored();
+    const pull = this.unsavedPull;
+    const pullApplies = pull !== null && JSON.stringify(saved.snapshot) === pull.base;
+    if (pull && !pullApplies) this.unsavedPull = null;
     for (const change of this.journal) change(saved);
+    // Applied after the journal so accepted changes the pull already includes are cleared from `acked`.
+    if (pull && pullApplies) {
+      saved.snapshot = pull.snapshot;
+      saved.acked = saved.acked.filter((m) => !pull.included.has(m.id));
+    }
     return saved;
   }
 
@@ -226,24 +240,27 @@ export class SyncStore {
   /**
    * Re-reads the saved state, changes it and writes it back, then refreshes the view. Callers hold the
    * state lock, so no other tab writes in between. A change that can't be saved is journalled and replayed
-   * on later reads unless `journal` is false; that is for changes that are safe to lose, such as a pulled
-   * snapshot, which could otherwise be replayed over a newer one another tab saved since.
+   * on later reads unless `journal` is false. Returns whether the state was saved.
    */
-  private write(change: (saved: Saved) => void, journal = true): void {
+  private write(change: (saved: Saved) => void, journal = true): boolean {
     const saved = this.load();
     change(saved);
     if (this.storage) {
       try {
         this.storage.setItem(STORAGE_KEY, JSON.stringify(saved));
-        // The saved state now includes every journalled change.
+        // The saved state now includes every journalled change and any unsaved pull.
         this.journal = [];
+        this.unsavedPull = null;
       } catch {
         // Storage is full or blocked: remember the change so it is replayed on later reads.
         console.warn("Couldn't save the reading state");
         if (journal) this.journal.push(change);
+        this.refresh(saved);
+        return false;
       }
     } else this.memory = saved;
     this.refresh(saved);
+    return true;
   }
 
   /** Runs `change` on the saved state while holding the state lock. */
@@ -304,12 +321,20 @@ export class SyncStore {
     const included = new Set(this.load().acked.map((m) => m.id));
     const state = await this.pull();
     if (!state) return false;
-    // Not journalled: if this can't be saved, the stored snapshot and acked list stay consistent with each
-    // other, and the next pull fetches the state again.
-    await this.locked((saved) => {
-      saved.snapshot = state;
-      saved.acked = saved.acked.filter((m) => !included.has(m.id));
-    }, false);
+    // A pulled snapshot isn't journalled: replaying it later could overwrite a newer snapshot another tab
+    // saved. If it can't be saved, this tab keeps it as `unsavedPull` until the saved snapshot changes.
+    await this.withLock(STATE_LOCK, () => {
+      const base = JSON.stringify(this.loadStored().snapshot);
+      const saved = this.write((s) => {
+        s.snapshot = state;
+        s.acked = s.acked.filter((m) => !included.has(m.id));
+      }, false);
+      if (!saved) {
+        this.unsavedPull = { base, snapshot: state, included };
+        this.refresh();
+      }
+      return Promise.resolve();
+    });
     return true;
   }
 
