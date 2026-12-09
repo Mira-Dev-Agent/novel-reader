@@ -9,7 +9,6 @@ A web reader for novel translations. The app is a React + TypeScript single-page
 | `src/`           | React app (library, contents page, chapter reader)                 |
 | `worker/`        | Cloudflare Worker: serves the app, API routes for content and sync |
 | `shared/`        | Content schema shared by the app and the Worker                    |
-| `migrations/`    | D1 database migrations                                             |
 | `wrangler.jsonc` | Worker configuration                                               |
 
 ## Development
@@ -23,6 +22,26 @@ npm run check      # lint, formatting, type check and tests
 npm run build      # production build into dist/
 npm run worker:dev # Worker locally with the built assets
 ```
+
+## Configuration
+
+The Worker reads these secrets (set with `wrangler secret put`, never committed):
+
+| Secret                                     | Purpose                                                                   |
+| ------------------------------------------ | ------------------------------------------------------------------------- |
+| `ACCESS_TEAM_DOMAIN`                       | Cloudflare Access team domain, e.g. `https://<team>.cloudflareaccess.com` |
+| `ACCESS_AUD`                               | Audience tag of the Access application                                    |
+| `OWNER_EMAILS`                             | Comma-separated emails allowed to use the API                             |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket                                      |
+| `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region                                             |
+
+Reading state is kept in the SQLite-backed Durable Object `ReadingState` (binding `SYNC`), which creates
+its tables on first use. For local app development
+without the Worker, set `NOVEL_READER_CONTENT_DIR` to a folder laid out like the bucket and run
+`npm run dev`.
+
+Cloudflare Access protects the whole hostname; `/access-denied` is the page Access sends refused sign-ins
+to and must be excluded from Access (a bypass application for that path).
 
 ## Versioning
 

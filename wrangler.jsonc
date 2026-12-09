@@ -10,7 +10,11 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // API paths always run Worker code, so they can't fall through to the app shell.
-    "run_worker_first": ["/api", "/api/*"],
+    // API paths and the access-denied page always run Worker code, so they never fall through to the app shell.
+    "run_worker_first": ["/api", "/api/*", "/access-denied", "/access-denied/*"],
   },
+  // Reading state lives in one SQLite-backed Durable Object. Access, owner and bucket settings are Worker
+  // secrets, never in this file.
+  "durable_objects": { "bindings": [{ "name": "SYNC", "class_name": "ReadingState" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReadingState"] }],
 }
