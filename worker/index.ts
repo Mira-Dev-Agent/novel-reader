@@ -73,6 +73,8 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (url.pathname === DENIED_PATH) return deniedPage();
+    // Paths under the denied page share its Access bypass, so they must never reach the app shell.
+    if (url.pathname.startsWith(`${DENIED_PATH}/`)) return new Response("Not found", { status: 404 });
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
       try {
         return await handleApi(request, url, env);

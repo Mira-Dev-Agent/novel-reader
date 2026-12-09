@@ -4,14 +4,12 @@
  *
  * A Durable Object runs one call at a time and each change runs in one storage transaction, so a change and
  * the record of its mutation id are written together. A change whose id was already recorded is skipped,
- * which makes client retries harmless: a retry can never overwrite a newer change made since. Writes are
+ * which makes client retries harmless: a retry can never overwrite a newer change made since. Applied ids
+ * are kept permanently (a few kilobytes a year for one reader), so this holds however late a retry comes. Writes are
  * stamped with the server's clock, and the newest write wins.
  */
 import { DurableObject } from "cloudflare:workers";
 import { DEFAULT_SETTINGS, Settings, type SettingsPatch, type SyncState } from "../shared/sync.ts";
-
-/** Mutation ids are kept this long, far beyond any client retry. */
-const MUTATION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (
@@ -115,9 +113,8 @@ export class StateStore {
     });
   }
 
-  getState(now = Date.now()): SyncState {
+  getState(): SyncState {
     const sql = this.storage.sql;
-    sql.exec("DELETE FROM mutations WHERE applied_at < ?", now - MUTATION_TTL_MS);
     const settingsRow = sql
       .exec<{ value: string; updated_at: number }>("SELECT value, updated_at FROM settings WHERE id = 1")
       .toArray()[0];

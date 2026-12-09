@@ -20,7 +20,9 @@ const PASS_HEADERS = ["etag", "last-modified", "content-length"];
 
 export async function serveContent(key: string, request: Request, config: S3Config): Promise<Response> {
   if (!isContentKey(key)) return json(404, { error: "not_found" });
-  if (!/^[a-z0-9.-]{3,63}$/.test(config.bucket) || !/^[a-z0-9-]+$/.test(config.region))
+  // Virtual-hosted HTTPS addressing only works for bucket names without dots (S3's certificate is a
+  // single-level wildcard), so dotted names are rejected as a configuration error.
+  if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.bucket) || !/^[a-z0-9-]+$/.test(config.region))
     return json(500, { error: "misconfigured" });
   const client = new AwsClient({
     accessKeyId: config.accessKeyId,

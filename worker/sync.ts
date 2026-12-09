@@ -25,7 +25,22 @@ export interface StateApi {
   getState(): SyncState | Promise<SyncState>;
 }
 
+/**
+ * Changes must be same-origin JSON requests. A cross-site page can send a "simple" text/plain POST without a
+ * CORS preflight, and the browser may attach the Access cookie to it; requiring a JSON content type (which
+ * forces a preflight that this Worker never approves) and a matching Origin header closes that path.
+ */
+function crossSite(request: Request): Response | null {
+  const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
+  if (type !== "application/json") return json(415, { error: "json_required" });
+  const origin = request.headers.get("origin");
+  if (origin !== new URL(request.url).origin) return json(403, { error: "cross_origin" });
+  return null;
+}
+
 async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | Response> {
+  const refused = crossSite(request);
+  if (refused) return refused;
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY) return json(413, { error: "too_large" });
   const text = await request.text();

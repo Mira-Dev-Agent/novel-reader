@@ -94,6 +94,9 @@ afterEach(() => {
 async function call(path: string, init: RequestInit & { claims?: Record<string, unknown> | null } = {}) {
   const headers = new Headers(init.headers);
   if (init.claims !== null) headers.set("cf-access-jwt-assertion", await token(init.claims ?? goodClaims()));
+  // Same-origin JSON, as the app sends, unless a test sets its own headers.
+  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  if (init.body && !headers.has("origin")) headers.set("origin", "https://reader.example.test");
   const request = new Request(`https://reader.example.test${path}`, {
     ...(init.method ? { method: init.method } : {}),
     ...(init.body ? { body: init.body } : {}),
@@ -115,6 +118,11 @@ describe("routing", () => {
     expect(res.status).toBe(403);
     expect(res.headers.get("content-type")).toContain("text/html");
     expect(await res.text()).toContain("This reader is private");
+  });
+
+  it("never serves the app under the access-denied path", async () => {
+    const res = await worker.fetch(new Request("https://reader.example.test/access-denied/x"), env);
+    expect(res.status).toBe(404);
   });
 
   it("answers unknown API paths with a JSON 404", async () => {
@@ -282,6 +290,23 @@ describe("sync API", () => {
   it("rejects bodies over the size limit", async () => {
     const res = await call("/api/sync/settings", { method: "PATCH", body: "x".repeat(200 * 1024) });
     expect(res.status).toBe(413);
+  });
+
+  it("refuses changes that aren't same-origin JSON", async () => {
+    const body = JSON.stringify({ mutationId: "mutation-20", cover: "vol1" });
+    const plain = await call("/api/sync/novels/novel/cover", {
+      method: "PUT",
+      body,
+      headers: { "content-type": "text/plain", origin: "https://reader.example.test" },
+    });
+    expect(plain.status).toBe(415);
+    const foreign = await call("/api/sync/novels/novel/cover", {
+      method: "PUT",
+      body,
+      headers: { "content-type": "application/json", origin: "https://evil.example.test" },
+    });
+    expect(foreign.status).toBe(403);
+    expect((await state()).covers).toEqual([]);
   });
 
   it("rejects wrong methods and bad slugs", async () => {
