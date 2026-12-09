@@ -125,7 +125,8 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     document.addEventListener("pointerup", cancelPress);
     document.addEventListener("pointercancel", cancelPress);
     document.addEventListener("keydown", onKey);
-    addEventListener("scroll", onScroll, { passive: true });
+    // Capture phase: scroll events don't bubble, and the content scrolls in the page shell's area.
+    addEventListener("scroll", onScroll, { passive: true, capture: true });
     return () => {
       clearTimeout(hideTimer);
       cancelPress();
@@ -141,7 +142,7 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
       document.removeEventListener("pointerup", cancelPress);
       document.removeEventListener("pointercancel", cancelPress);
       document.removeEventListener("keydown", onKey);
-      removeEventListener("scroll", onScroll);
+      removeEventListener("scroll", onScroll, { capture: true });
     };
   }, [root, notes]);
 

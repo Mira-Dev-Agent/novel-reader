@@ -10,6 +10,7 @@ import { useEffect } from "react";
 import type { LibraryEntry, NovelManifest } from "@/shared/schema.ts";
 import { Cover } from "@/src/components/Cover/Cover.tsx";
 import { Titles } from "@/src/components/Titles/Titles.tsx";
+import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { cx } from "@/src/lib/cx.ts";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
@@ -40,8 +41,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   }, [ja, novel.title]);
 
   return (
-    <>
-      <TopBar title={t.contents} />
+    <PageShell bar={<TopBar title={t.contents} />}>
       <section className="page narrow">
         <Link className={styles.back} href="/">
           ← {t.library}
@@ -123,6 +123,6 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
 
         <ChapterList novel={novel} lang={lang} marks={marks} currentId={currentId} />
       </section>
-    </>
+    </PageShell>
   );
 }

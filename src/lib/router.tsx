@@ -8,6 +8,7 @@
  */
 import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "react";
 import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "@/shared/schema.ts";
+import { saveScroll, scrollRoot } from "@/src/lib/scroll.ts";
 
 export type Route =
   { page: "library" } | { page: "novel"; slug: string } | { page: "chapter"; slug: string; id: string };
@@ -56,7 +57,11 @@ addEventListener("popstate", notify);
 export function navigate(path: string, replace = false): void {
   if (path === location.pathname) return;
   if (replace) history.replaceState(null, "", path);
-  else history.pushState(null, "", path);
+  else {
+    // Keeps the position of the page being left, for Back to return to.
+    saveScroll();
+    history.pushState(null, "", path);
+  }
   notify();
 }
 
@@ -86,7 +91,7 @@ export function Link({ href, onClick, ...rest }: ComponentProps<"a"> & { href: s
       return;
     event.preventDefault();
     navigate(href);
-    scrollTo(0, 0);
+    scrollRoot().scrollTop = 0;
   };
   return <a href={href} onClick={handle} {...rest} />;
 }

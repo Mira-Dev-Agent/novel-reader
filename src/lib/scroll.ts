@@ -1,0 +1,43 @@
+/**
+ * Scrolling of the page content. Pages render their content inside the page shell's scroll area (see
+ * PageShell), so the top bar stays outside the scrolling region; these helpers read and set the position
+ * of that area, falling back to the document when no shell is mounted.
+ */
+
+/** Id of the page shell's scroll area. Only one page is mounted at a time, so the id is unique. */
+export const SCROLL_ROOT_ID = "scroll-root";
+
+/** The element the page content scrolls in. */
+export function scrollRoot(): HTMLElement {
+  return document.getElementById(SCROLL_ROOT_ID) ?? document.documentElement;
+}
+
+/** How far the content is scrolled, from 0 (top) to 1 (bottom); 0 when it doesn't scroll. */
+export function scrollFraction(): number {
+  const el = scrollRoot();
+  const max = el.scrollHeight - el.clientHeight;
+  return max > 0 ? el.scrollTop / max : 0;
+}
+
+/** Scrolls the content to a fraction of its scrollable height. */
+export function scrollToFraction(fraction: number): void {
+  const el = scrollRoot();
+  el.scrollTop = fraction * Math.max(0, el.scrollHeight - el.clientHeight);
+}
+
+/**
+ * Saves the content's scroll position on the current history entry, so Back/Forward (and a reload) can
+ * return to it. Browsers only restore the document's own scroll position, not an inner scroll area's.
+ */
+export function saveScroll(): void {
+  const state: unknown = history.state;
+  const base = state !== null && typeof state === "object" ? state : {};
+  history.replaceState({ ...base, scroll: scrollRoot().scrollTop }, "");
+}
+
+/** The scroll position saved on the current history entry, or null when there is none. */
+export function savedScroll(): number | null {
+  const state: unknown = history.state;
+  if (state === null || typeof state !== "object" || !("scroll" in state)) return null;
+  return typeof state.scroll === "number" ? state.scroll : null;
+}

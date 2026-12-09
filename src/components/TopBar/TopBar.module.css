@@ -1,8 +1,9 @@
 /* Top bar: always visible, spanning the full width of the reading area.
    Row 1 holds the menu button, page title and controls; below it, the novel's titles one per line. */
 header.bar {
-  position: sticky;
-  top: 0;
+  /* Stays at the top of the page shell; only the content area below it scrolls. */
+  flex: none;
+  position: relative;
   z-index: 20;
   display: flex;
   flex-wrap: wrap;

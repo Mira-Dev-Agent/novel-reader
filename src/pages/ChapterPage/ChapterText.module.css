@@ -1,4 +1,4 @@
-/* Side padding sits on the content, not on <main>, so the sticky bar reaches both edges. */
+/* Side padding sits on the content, not on <main>, so the top bar reaches both edges. */
 article {
   padding-left: 16px;
   padding-right: 16px;
