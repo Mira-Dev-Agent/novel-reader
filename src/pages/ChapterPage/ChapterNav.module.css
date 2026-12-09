@@ -10,7 +10,7 @@
   font-family: var(--ui);
 }
 .chapterNav a,
-.chapterNav span {
+.chapterNav > span {
   display: block;
   padding: 14px;
   border-radius: 12px;
@@ -20,7 +20,7 @@
   background: var(--surface);
 }
 .chapterNav a small,
-.chapterNav span small {
+.chapterNav > span small {
   display: block;
   color: var(--muted);
   font-size: 12px;
@@ -62,7 +62,7 @@
   gap: 8px;
 }
 .chapterNav.top a,
-.chapterNav.top span {
+.chapterNav.top > span {
   padding: 8px 12px;
   border-radius: 10px;
   font-size: 13px;
@@ -71,14 +71,22 @@
   text-overflow: ellipsis;
 }
 .chapterNav.top a small,
-.chapterNav.top span small {
+.chapterNav.top > span small {
   font-size: 11px;
   margin-bottom: 0;
 }
-/* The compact contents link shows only its icon; its label stays for screen readers. */
+/* The compact contents link shows only its icon; its label stays readable by screen readers. */
 .chapterNav.top a.contents {
   padding: 8px 10px;
-  font-size: 0;
+  gap: 0;
+}
+.chapterNav.top a.contents .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 .chapterNav.top a.contents svg {
   width: 18px;

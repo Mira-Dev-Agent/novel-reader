@@ -40,11 +40,16 @@ export function ChapterNav({
       aria-label={`${t.previous} / ${t.contents} / ${t.next}`}
     >
       {link(prev, undefined, t.previous)}
-      <Link className={styles.contents} href={`/${slug}`} title={t.tableOfContents}>
+      <Link
+        className={styles.contents}
+        href={`/${slug}`}
+        // The tooltip spells out the short label; where both are the same (目次) it would only repeat it.
+        title={t.tableOfContents === t.contents ? undefined : t.tableOfContents}
+      >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d={ICONS.list} />
         </svg>
-        {t.contents}
+        <span className={styles.label}>{t.contents}</span>
       </Link>
       {link(next, styles.next, t.next)}
     </nav>
