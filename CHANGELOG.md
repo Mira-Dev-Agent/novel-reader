@@ -3,6 +3,7 @@
 ## 1.2.0 — 2026-12-10
 
 - **Strike-through text:** inline text and translator's-note anchors can be struck through (an optional `s` flag on text runs), for example sold-out items in an author's shop list. Chapters that use it need this version to be read.
+- **Underlined text:** inline text and translator's-note anchors can be underlined (an optional `u` flag), as the source site underlines some words. Chapters that use it need this version to be read.
 
 ## 1.1.0 — 2026-12-10
 

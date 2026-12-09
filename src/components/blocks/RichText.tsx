@@ -10,11 +10,12 @@ import tl from "@/src/components/blocks/tl.module.css";
 
 function styled(
   node: ReactNode,
-  run: { b?: true | undefined; i?: true | undefined; s?: true | undefined },
+  run: { b?: true | undefined; i?: true | undefined; u?: true | undefined; s?: true | undefined },
 ): ReactNode {
   let out = node;
   // Struck-through text, such as sold-out items in an afterword's shop list.
   if (run.s) out = <s>{out}</s>;
+  if (run.u) out = <u>{out}</u>;
   if (run.i) out = <i>{out}</i>;
   if (run.b) out = <b>{out}</b>;
   return out;
