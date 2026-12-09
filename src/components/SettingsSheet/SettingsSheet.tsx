@@ -1,9 +1,11 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { FONTS, LEADINGS, THEMES } from "../../../shared/sync.ts";
+import { cx } from "../../lib/cx.ts";
 import { strings } from "../../lib/i18n.ts";
 import { APP_VERSION } from "../../lib/version.ts";
 import { store, useView } from "../../state/store.ts";
 import { Segmented } from "../Segmented/Segmented.tsx";
+import styles from "./SettingsSheet.module.css";
 
 /** Reading settings: a bottom sheet on phones and a popover under the bar on wider screens. */
 export function SettingsSheet({
@@ -40,15 +42,15 @@ export function SettingsSheet({
   return (
     <div
       ref={ref}
-      className={open ? "sheet open" : "sheet"}
+      className={cx(styles.sheet, open && styles.open)}
       role="dialog"
       aria-label={t.settings}
       aria-hidden={!open}
       inert={!open}
     >
       <h2>{t.settings}</h2>
-      <div className="row">
-        <span className="row-label">{t.theme}</span>
+      <div className={styles.row}>
+        <span className={styles.rowLabel}>{t.theme}</span>
         <Segmented
           options={THEMES}
           value={settings.theme}
@@ -58,8 +60,8 @@ export function SettingsSheet({
           }}
         />
       </div>
-      <div className="row">
-        <span className="row-label">{t.typeface}</span>
+      <div className={styles.row}>
+        <span className={styles.rowLabel}>{t.typeface}</span>
         <Segmented
           options={FONTS}
           value={settings.font}
@@ -69,8 +71,8 @@ export function SettingsSheet({
           }}
         />
       </div>
-      <div className="row">
-        <label className="row-label" htmlFor="text-size">
+      <div className={styles.row}>
+        <label className={styles.rowLabel} htmlFor="text-size">
           {t.textSize} <span>{settings.size}px</span>
         </label>
         <input
@@ -85,8 +87,8 @@ export function SettingsSheet({
           }}
         />
       </div>
-      <div className="row">
-        <span className="row-label">{t.lineSpacing}</span>
+      <div className={styles.row}>
+        <span className={styles.rowLabel}>{t.lineSpacing}</span>
         <Segmented
           options={LEADINGS}
           value={settings.leading}
@@ -96,7 +98,7 @@ export function SettingsSheet({
           }}
         />
       </div>
-      <p className="version">{t.version(APP_VERSION)}</p>
+      <p className={styles.version}>{t.version(APP_VERSION)}</p>
     </div>
   );
 }

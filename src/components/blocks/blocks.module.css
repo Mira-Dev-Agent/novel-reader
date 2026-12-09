@@ -1,0 +1,312 @@
+.date {
+  font-family: var(--ui);
+  font-weight: 600;
+  font-size: 0.78em;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-top: 2.2em;
+  text-indent: 0 !important;
+}
+/* Dialogue lines. The indent reset is !important so it also beats the Japanese paragraph indent set by the chapter text (`article.ja p`), which has a higher specificity. */
+.dlg {
+  padding-left: 0.2em;
+  text-indent: 0 !important;
+}
+.shout {
+  text-align: center;
+  font-weight: 600;
+  font-size: 1.15em;
+  margin: 1.4em 0;
+}
+.sceneBreak {
+  text-align: center;
+  color: var(--muted);
+  letter-spacing: 0.5em;
+  margin: 2.4em 0;
+  font-size: 0.9em;
+}
+/* Stream chat: stacked comment bubbles like a live chat pane. */
+.chat {
+  margin: 1.4em 0;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-family: var(--ui);
+  font-size: 0.82em;
+  line-height: 1.45;
+}
+.chat .label {
+  font-size: 11px;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  padding: 0 6px 6px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.chat .label::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e0453a;
+}
+.chat div.msg {
+  background: var(--chat-bg);
+  color: var(--chat-text);
+  padding: 7px 11px;
+  border-radius: 10px;
+  margin: 4px 0;
+}
+/* Stream result card. */
+.stream {
+  margin: 1.6em 0;
+  border-radius: 14px;
+  overflow: hidden;
+  background: var(--stream-bg);
+  color: var(--stream-text);
+  font-family: var(--ui);
+  font-size: 0.85em;
+}
+.stream .thumb {
+  aspect-ratio: 16 / 5;
+  background: linear-gradient(135deg, #2b3a67, #6b3b6e 60%, #b5573b);
+  display: grid;
+  place-items: center;
+  font-weight: 600;
+  padding: 12px;
+  text-align: center;
+  line-height: 1.35;
+}
+.stream .stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  padding: 12px 14px;
+  color: #cfc8bd;
+}
+.stream .stats b {
+  color: var(--stream-text);
+}
+.ratio {
+  height: 5px;
+  margin: 0 14px 14px;
+  border-radius: 3px;
+  background: #c0392b;
+  overflow: hidden;
+}
+.ratio span {
+  display: block;
+  height: 100%;
+  background: #4caf50;
+}
+.statline {
+  margin: 1.4em auto;
+  font-family: var(--ui);
+  font-size: 0.85em;
+  text-align: center;
+  padding: 10px 14px;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  color: var(--muted);
+}
+.statline b {
+  color: var(--text);
+}
+/* Forum thread panel modelled on the source's grey message-board block. */
+.thread {
+  margin: 1.6em 0;
+  background: var(--thread-bg);
+  border-radius: 12px;
+  padding: 14px 16px;
+  font-family: var(--ui);
+  font-size: 0.84em;
+  line-height: 1.55;
+}
+.thread h3 {
+  text-align: center;
+  font-size: 1.05em;
+  margin: 2px 0 14px;
+}
+.post {
+  padding: 8px 0;
+  border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent);
+}
+.post:first-of-type {
+  border-top: 0;
+}
+.post .ph {
+  font-size: 0.9em;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: baseline;
+}
+.post .no {
+  color: var(--thread-num);
+  font-variant-numeric: tabular-nums;
+}
+.post .nm {
+  color: var(--thread-name);
+  font-weight: 600;
+}
+.post.sister .nm,
+.post.fixed .nm {
+  color: var(--thread-sister);
+}
+/* Social-media post card: name and handle on top, optional reply line, then the text. Several cards in one
+   block form a reply chain joined by a thin rail. */
+.social {
+  margin: 1.4em 0;
+  font-family: var(--ui);
+  font-size: 0.84em;
+  line-height: 1.5;
+}
+.social .sp {
+  position: relative;
+  padding: 11px 14px 11px 56px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.social .sp + .sp {
+  margin-top: 8px;
+}
+.social .sp + .sp::before {
+  content: "";
+  position: absolute;
+  left: 31px;
+  top: -9px;
+  height: 8px;
+  border-left: 2px solid var(--line);
+}
+.social .av {
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+  background: linear-gradient(135deg, var(--accent), #6b3b6e);
+}
+.social .who {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 6px;
+  align-items: baseline;
+}
+.social .who b {
+  font-weight: 600;
+}
+.social .who span,
+.social .re {
+  color: var(--muted);
+  font-size: 0.92em;
+}
+.social .re span {
+  color: var(--accent);
+}
+.social .tx {
+  margin-top: 3px;
+  white-space: pre-line;
+}
+/* A post quoted inside a forum post is drawn as a smaller card inside that post. */
+.post .social {
+  margin: 6px 0 2px;
+  font-size: 0.95em;
+}
+/* Author footnotes: superscript markers in the text and a small list below. */
+sup.fn {
+  font-size: 0.7em;
+  color: var(--accent);
+  font-family: var(--ui);
+  margin-left: 1px;
+}
+.notes {
+  margin: 2em 0 1em;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-family: var(--ui);
+  font-size: 0.8em;
+  color: var(--muted);
+}
+.notes div {
+  display: flex;
+  gap: 8px;
+  margin: 4px 0;
+}
+.notes div b {
+  color: var(--accent);
+  font-weight: 600;
+  min-width: 1.4em;
+}
+.post .id {
+  color: var(--thread-num);
+  font-size: 0.9em;
+}
+.post .body {
+  margin-top: 2px;
+  white-space: pre-line;
+}
+.poll {
+  margin-top: 1em;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.poll h4 {
+  margin: 0 0 8px;
+  font-size: 1em;
+}
+.poll div {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  margin: 5px 0;
+}
+/* Super Chat: header in the tier colour, message on a lighter tint of it. */
+.chat .sc {
+  margin: 6px 0;
+  border-radius: 10px;
+  overflow: hidden;
+  color: #fff;
+  background: color-mix(in srgb, var(--sc) 72%, #fff);
+}
+.chat .scHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  background: var(--sc);
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+}
+.chat .scBody {
+  padding: 7px 11px;
+  color: var(--sc-text, #fff);
+}
+/* Any other coloured box from the story, drawn in its own colours. */
+.panel {
+  margin: 1.4em 0;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: var(--panel-bg);
+  color: var(--panel-fg, #222);
+  font-family: var(--ui);
+  font-size: 0.86em;
+  line-height: 1.55;
+}
+.panelTitle {
+  text-align: center;
+  font-weight: 600;
+  margin-bottom: 6px;
+}

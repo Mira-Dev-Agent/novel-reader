@@ -2,9 +2,11 @@ import { useEffect, useRef } from "react";
 import type { Lang, NovelManifest } from "../../../shared/schema.ts";
 import { IconButton } from "../../components/IconButton/IconButton.tsx";
 import { ICONS } from "../../components/IconButton/icons.tsx";
+import { cx } from "../../lib/cx.ts";
 import { chapterNumber, chapterTitle, strings } from "../../lib/i18n.ts";
 import { Link } from "../../lib/router.tsx";
 import { useView } from "../../state/store.ts";
+import styles from "./Toc.module.css";
 import { useDrawerLayout } from "./useDrawerLayout.ts";
 
 /** The contents sidebar: library and contents-page links, the novel's titles and the chapter list. */
@@ -40,56 +42,60 @@ export function Toc({
 
   return (
     // A closed drawer is off screen; `inert` keeps its links out of the tab order and away from screen readers.
-    <nav className={open ? "toc open" : "toc"} aria-label={t.contents} inert={drawer && !open}>
+    <nav className={cx(styles.toc, open && styles.open)} aria-label={t.contents} inert={drawer && !open}>
       <IconButton
         ref={closeRef}
-        className="toc-close"
+        className={styles.tocClose}
         icon={ICONS.close}
         label={t.closeContents}
         onClick={onClose}
       />
-      <div className="toc-head">
-        <div className="toc-links">
+      <div className={styles.tocHead}>
+        <div className={styles.tocLinks}>
           <Link href="/" onClick={onClose}>
             ← {t.library}
           </Link>
         </div>
         {lang === "ja" ? (
           <>
-            <div className="novel-main ja" lang="ja">
+            <div className={cx(styles.novelMain, styles.ja)} lang="ja">
               {novel.title.ja}
             </div>
-            <div className="alt">
+            <div className={styles.alt}>
               <span className="tag">EN</span>
               <span>{novel.title.en}</span>
             </div>
           </>
         ) : (
           <>
-            <div className="novel-main">{novel.title.en}</div>
+            <div className={styles.novelMain}>{novel.title.en}</div>
             {novel.title.romaji && (
-              <div className="alt">
+              <div className={styles.alt}>
                 <span className="tag">Rōmaji</span>
-                <span className="romaji">{novel.title.romaji}</span>
+                <span className={styles.romaji}>{novel.title.romaji}</span>
               </div>
             )}
-            <div className="alt">
+            <div className={styles.alt}>
               <span className="tag">日本語</span>
-              <span className="ja" lang="ja">
+              <span className={styles.ja} lang="ja">
                 {novel.title.ja}
               </span>
             </div>
           </>
         )}
-        <div className="meta">{t.translated(done, novel.chapters.length)}</div>
-        <Link className="toc-contents" href={`/${novel.slug}`} onClick={onClose}>
+        <div className={styles.meta}>{t.translated(done, novel.chapters.length)}</div>
+        <Link className={styles.tocContents} href={`/${novel.slug}`} onClick={onClose}>
           {t.contentsPage} →
         </Link>
       </div>
       <ol>
         {novel.chapters.map((chapter) => {
           const current = chapter.id === id;
-          const className = current ? "current" : chapter.langs.includes(lang) ? undefined : "pending";
+          const className = current
+            ? styles.current
+            : chapter.langs.includes(lang)
+              ? undefined
+              : styles.pending;
           return (
             <li key={chapter.id}>
               <Link
@@ -99,10 +105,10 @@ export function Toc({
                 ref={current ? currentRef : undefined}
                 onClick={onClose}
               >
-                <span className="n">{chapterNumber(chapter, lang)}</span>
+                <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
                 <span>{chapterTitle(chapter, lang)}</span>
                 {marks[chapter.id] === "read" && (
-                  <span className="read" aria-label={t.readTick} role="img">
+                  <span className={styles.read} aria-label={t.readTick} role="img">
                     ✓
                   </span>
                 )}

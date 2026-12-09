@@ -1,5 +1,7 @@
 import type { Ref } from "react";
+import { cx } from "../../lib/cx.ts";
 import { Icon } from "./icons.tsx";
+import styles from "./IconButton.module.css";
 
 export function IconButton({
   icon,
@@ -20,7 +22,7 @@ export function IconButton({
     <button
       type="button"
       ref={ref}
-      className={className ? `icon-btn ${className}` : "icon-btn"}
+      className={cx(styles.iconBtn, className)}
       aria-label={label}
       aria-expanded={expanded}
       onClick={onClick}

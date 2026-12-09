@@ -1,11 +1,15 @@
 import { useRef, useState, type Ref } from "react";
 import type { Lang, LibraryEntry } from "../../../shared/schema.ts";
+import { cx } from "../../lib/cx.ts";
 import { strings } from "../../lib/i18n.ts";
 import { Link } from "../../lib/router.tsx";
 import { store, useView } from "../../state/store.ts";
 import { IconButton } from "../IconButton/IconButton.tsx";
 import { ICONS, Icon } from "../IconButton/icons.tsx";
+import iconButton from "../IconButton/IconButton.module.css";
 import { SettingsSheet } from "../SettingsSheet/SettingsSheet.tsx";
+
+import styles from "./TopBar.module.css";
 
 type Title = LibraryEntry["title"];
 
@@ -40,23 +44,23 @@ export function TopBar({
     });
   return (
     <>
-      <header className="bar">
+      <header className={styles.bar}>
         {home && (
-          <Link className="icon-btn" href="/" aria-label={t.library}>
+          <Link className={iconButton.iconBtn} href="/" aria-label={t.library}>
             <Icon d={ICONS.home} />
           </Link>
         )}
         {onToc && (
           <IconButton
             ref={tocButtonRef}
-            className="toc-btn"
+            className={styles.tocBtn}
             icon={ICONS.menu}
             label={t.openContents}
             onClick={onToc}
           />
         )}
-        <div className="chapter">{title}</div>
-        <div className="lang" role="group" aria-label={t.language}>
+        <div className={styles.chapter}>{title}</div>
+        <div className={styles.lang} role="group" aria-label={t.language}>
           {(["en", "ja"] as const).map((code) => (
             <button
               type="button"
@@ -81,28 +85,28 @@ export function TopBar({
           }}
         />
         {novel && (
-          <div className="novel">
+          <div className={styles.novel}>
             {lang === "ja" ? (
               <>
                 <span>
-                  <span className="txt ja" lang="ja">
+                  <span className={cx(styles.txt, styles.ja)} lang="ja">
                     {novel.ja}
                   </span>
                 </span>
                 <span>
                   <span className="tag">EN</span>
-                  <span className="txt">{novel.en}</span>
+                  <span className={styles.txt}>{novel.en}</span>
                 </span>
               </>
             ) : (
               <>
                 <span>
-                  <span className="txt">{novel.en}</span>
+                  <span className={styles.txt}>{novel.en}</span>
                 </span>
                 {novel.romaji && (
                   <span>
                     <span className="tag">Rōmaji</span>
-                    <span className="txt romaji">{novel.romaji}</span>
+                    <span className={cx(styles.txt, styles.romaji)}>{novel.romaji}</span>
                   </span>
                 )}
               </>

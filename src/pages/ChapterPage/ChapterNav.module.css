@@ -1,0 +1,53 @@
+.chapterNav {
+  padding-left: 16px;
+  padding-right: 16px;
+  max-width: 38em;
+  margin: 3em auto 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  font-family: var(--ui);
+}
+.chapterNav a,
+.chapterNav span {
+  display: block;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  text-decoration: none;
+  color: inherit;
+  background: var(--surface);
+}
+.chapterNav a small,
+.chapterNav span small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+.chapterNav a.next {
+  text-align: right;
+}
+.chapterNav .disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+/* Compact copy of the previous/next links above the chapter text. */
+.chapterNav.top {
+  margin: 18px auto 0;
+  gap: 8px;
+}
+.chapterNav.top a,
+.chapterNav.top span {
+  padding: 8px 12px;
+  border-radius: 10px;
+  font-size: 13px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chapterNav.top a small,
+.chapterNav.top span small {
+  font-size: 11px;
+  margin-bottom: 0;
+}

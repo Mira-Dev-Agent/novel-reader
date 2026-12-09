@@ -8,8 +8,14 @@ import { Status } from "../../components/Status/Status.tsx";
 import { TlTip } from "../../components/TlTip/TlTip.tsx";
 import { useResource } from "../../hooks/useResource.ts";
 import { loadChapter } from "../../lib/content.ts";
+import { cx } from "../../lib/cx.ts";
 import { chapterTitle, strings } from "../../lib/i18n.ts";
 import { store } from "../../state/store.ts";
+import { Missing } from "./Missing.tsx";
+import styles from "./ChapterText.module.css";
+
+/** The article's per-language typography classes. */
+const LANG_CLASS: Readonly<Record<Lang, string>> = { en: styles.en, ja: styles.ja };
 
 /** Scroll position as a fraction of the page, tagged with the chapter and language it belongs to. */
 export interface KeptScroll {
@@ -62,11 +68,12 @@ export function ChapterText({
   let body;
   if (missing)
     body = (
-      <div className="missing">
+      <Missing>
         <p>{t.notTranslated}</p>
         {chapter.langs.includes(other) && (
           <button
             type="button"
+            className="pill-button"
             onClick={() => {
               onSwitch(other);
             }}
@@ -74,7 +81,7 @@ export function ChapterText({
             {t.readInOther}
           </button>
         )}
-      </div>
+      </Missing>
     );
   else if (file.status === "ok")
     body = <Text slug={novel.slug} id={chapter.id} file={file.value} lang={lang} />;
@@ -82,12 +89,12 @@ export function ChapterText({
   else body = <Status lang={lang} />;
 
   return (
-    <article className={lang} lang={lang}>
-      <div className="ch-head">
-        <div className="num">{kicker}</div>
+    <article className={LANG_CLASS[lang]} lang={lang}>
+      <div className={styles.chHead}>
+        <div className={styles.num}>{kicker}</div>
         <h1>{chapterTitle(chapter, lang)}</h1>
         {lang === "en" && (
-          <div className="orig" lang="ja">
+          <div className={styles.orig} lang="ja">
             {chapter.title.ja}
           </div>
         )}
@@ -130,15 +137,15 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
     <AnchorScope anchors={anchors}>
       <div ref={root}>
         {file.foreword && (
-          <details className="afterword foreword">
+          <details className={cx(styles.afterword, styles.foreword)}>
             <summary>{t.foreword}</summary>
             <Blocks blocks={file.foreword} lang={lang} />
           </details>
         )}
         <Blocks blocks={file.body} lang={lang} />
-        <div ref={end} className="text-end" aria-hidden="true" />
+        <div ref={end} className={styles.textEnd} aria-hidden="true" />
         {file.afterword && (
-          <details className="afterword">
+          <details className={styles.afterword}>
             <summary>{t.afterword}</summary>
             <Blocks blocks={file.afterword} lang={lang} />
           </details>

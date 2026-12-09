@@ -4,9 +4,11 @@ import { Cover } from "../../components/Cover/Cover.tsx";
 import { Titles } from "../../components/Titles/Titles.tsx";
 import { useResource } from "../../hooks/useResource.ts";
 import { loadManifest } from "../../lib/content.ts";
+import { cx } from "../../lib/cx.ts";
 import { chapterLabel, strings } from "../../lib/i18n.ts";
 import { Link } from "../../lib/router.tsx";
 import { useView } from "../../state/store.ts";
+import styles from "./Book.module.css";
 
 /** A library card for one novel. */
 export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
@@ -22,34 +24,35 @@ export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
   const synopsis = entry.synopsis?.[lang];
   const percent = entry.chapterCount ? (100 * entry.translatedCount) / entry.chapterCount : 0;
   return (
-    <div className={expanded ? "book expanded" : "book"}>
+    <div className={cx(styles.book, expanded && styles.expanded)}>
       <Cover
         slug={entry.slug}
         cover={view.covers[entry.slug] ?? entry.cover}
         colors={entry.colors}
         titleJa={entry.title.ja}
         lazy
+        className={styles.bookCover}
       />
-      <div className="info">
-        <Link className="open" href={`/${entry.slug}`}>
-          <Titles title={entry.title} lang={lang} />
+      <div className={styles.info}>
+        <Link className={styles.open} href={`/${entry.slug}`}>
+          <Titles title={entry.title} lang={lang} variant="card" />
         </Link>
         {entry.tagline && (
-          <div className={lang === "ja" ? "blurb ja" : "blurb"} lang={lang}>
+          <div className={cx(styles.blurb, lang === "ja" && styles.ja)} lang={lang}>
             {entry.tagline[lang]}
           </div>
         )}
         {synopsis && (
           <>
-            <div className={lang === "ja" ? "full ja" : "full"} lang={lang} hidden={!expanded}>
+            <div className={cx(styles.full, lang === "ja" && styles.ja)} lang={lang} hidden={!expanded}>
               {synopsis.map((paragraph, index) => (
                 <p key={index}>{paragraph}</p>
               ))}
-              {entry.synopsis?.source && <div className="from">{entry.synopsis.source[lang]}</div>}
+              {entry.synopsis?.source && <div className={styles.from}>{entry.synopsis.source[lang]}</div>}
             </div>
             <button
               type="button"
-              className="more"
+              className={styles.more}
               aria-expanded={expanded}
               onClick={() => {
                 setExpanded((open) => !open);
@@ -59,18 +62,21 @@ export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
             </button>
           </>
         )}
-        <div className="meta">
+        <div className={styles.meta}>
           {t.translated(entry.translatedCount, entry.chapterCount)}
-          <div className="bar-track" aria-hidden="true">
+          <div className={styles.barTrack} aria-hidden="true">
             <span style={{ width: `${percent.toFixed(1)}%` }} />
           </div>
         </div>
         {currentId ? (
-          <Link className="continue" href={`/${entry.slug}/chapters/${currentId}`}>
+          <Link className={styles.continue} href={`/${entry.slug}/chapters/${currentId}`}>
             {current ? t.continueAt(chapterLabel(current, lang)) : t.continueAt("…")} →
           </Link>
         ) : (
-          <Link className="continue" href={first ? `/${entry.slug}/chapters/${first.id}` : `/${entry.slug}`}>
+          <Link
+            className={styles.continue}
+            href={first ? `/${entry.slug}/chapters/${first.id}` : `/${entry.slug}`}
+          >
             {t.startReading} →
           </Link>
         )}

@@ -1,0 +1,16 @@
+.library h1 {
+  font-family: var(--font-en);
+  font-weight: 600;
+  font-size: 30px;
+  margin: 8px 4px 4px;
+}
+.library .sub {
+  color: var(--muted);
+  margin: 0 4px 28px;
+  font-size: 14px;
+}
+.shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  gap: 20px;
+}

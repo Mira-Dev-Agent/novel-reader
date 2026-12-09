@@ -1,0 +1,14 @@
+/* Chapter navigation at the end of a chapter. */
+.missing {
+  text-align: center;
+  font-family: var(--ui);
+  color: var(--muted);
+  padding: 40px 0;
+}
+.missing button {
+  margin-top: 8px;
+}
+.missing a {
+  color: var(--accent);
+  font-weight: 600;
+}

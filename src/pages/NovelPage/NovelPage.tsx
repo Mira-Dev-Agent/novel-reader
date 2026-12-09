@@ -11,11 +11,14 @@ import type { LibraryEntry, NovelManifest } from "../../../shared/schema.ts";
 import { Cover } from "../../components/Cover/Cover.tsx";
 import { Titles } from "../../components/Titles/Titles.tsx";
 import { TopBar } from "../../components/TopBar/TopBar.tsx";
+import { cx } from "../../lib/cx.ts";
 import { chapterLabel, strings } from "../../lib/i18n.ts";
 import { Link } from "../../lib/router.tsx";
 import { store, useView } from "../../state/store.ts";
 import { ChapterList } from "./ChapterList.tsx";
+import { SectionHeading } from "./SectionHeading.tsx";
 import { Sources } from "./Sources.tsx";
+import styles from "./NovelPage.module.css";
 
 export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelManifest }) {
   const view = useView();
@@ -40,21 +43,27 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
     <>
       <TopBar title={t.contents} home />
       <section className="page narrow">
-        <Link className="back" href="/">
+        <Link className={styles.back} href="/">
           ← {t.library}
         </Link>
-        <div className="novel-hero">
-          <Cover slug={slug} cover={chosen} colors={novel.colors} titleJa={novel.title.ja} />
+        <div className={styles.novelHero}>
+          <Cover
+            slug={slug}
+            cover={chosen}
+            colors={novel.colors}
+            titleJa={novel.title.ja}
+            className={styles.heroCover}
+          />
           <div>
-            <Titles title={novel.title} lang={lang} />
-            <div className="meta">{t.translated(done, novel.chapters.length)}</div>
+            <Titles title={novel.title} lang={lang} variant="hero" />
+            <div className={styles.meta}>{t.translated(done, novel.chapters.length)}</div>
             {chosenVolume && novel.illustrator && novel.publisher && (
-              <div className="credit">
+              <div className={styles.credit}>
                 {t.coverCredit(chosenVolume.title[lang], novel.illustrator, novel.publisher)}
               </div>
             )}
             {start && (
-              <Link className="cta" href={`/${slug}/chapters/${start.id}`}>
+              <Link className={styles.cta} href={`/${slug}/chapters/${start.id}`}>
                 {current ? t.continueAt(chapterLabel(current, lang)) : t.startReading} →
               </Link>
             )}
@@ -62,33 +71,34 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
         </div>
 
         {novel.synopsis && (
-          <section className={ja ? "synopsis ja" : "synopsis"} lang={lang}>
-            <h2 className="chapters-h">{t.synopsis}</h2>
+          <section className={cx(styles.synopsis, ja && styles.ja)} lang={lang}>
+            <SectionHeading>{t.synopsis}</SectionHeading>
             {(novel.tagline ?? entry.tagline) && (
-              <p className="lead">{(novel.tagline ?? entry.tagline)?.[lang]}</p>
+              <p className={styles.lead}>{(novel.tagline ?? entry.tagline)?.[lang]}</p>
             )}
             {novel.synopsis[lang].map((paragraph, index) => (
               <p key={index}>{paragraph}</p>
             ))}
-            {novel.synopsis.source && <div className="from">{novel.synopsis.source[lang]}</div>}
+            {novel.synopsis.source && <div className={styles.from}>{novel.synopsis.source[lang]}</div>}
           </section>
         )}
 
         {coverVolumes.length > 0 && (
-          <section className="volumes">
-            <h2>{t.volumes}</h2>
-            <div className="vol-strip">
+          <section className={styles.volumes}>
+            <SectionHeading>{t.volumes}</SectionHeading>
+            <div className={styles.volStrip}>
               {coverVolumes.map((volume) => (
-                <div className={volume.key === chosen ? "vol chosen" : "vol"} key={volume.key}>
+                <div className={cx(styles.vol, volume.key === chosen && styles.chosen)} key={volume.key}>
                   <Cover
                     slug={slug}
                     cover={volume.key}
                     colors={novel.colors}
                     titleJa={novel.title.ja}
                     alt={volume.title[lang]}
+                    className={styles.volCover}
                     lazy
                   />
-                  <div className={ja ? "vl ja" : "vl"}>{volume.title[lang]}</div>
+                  <div className={cx(styles.vl, ja && styles.ja)}>{volume.title[lang]}</div>
                   {volume.key === chosen ? (
                     <button type="button" disabled>
                       {t.currentCover}

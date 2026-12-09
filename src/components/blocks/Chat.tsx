@@ -1,12 +1,13 @@
 import type { ChatMsg } from "../../../shared/schema.ts";
 import { RichText } from "./RichText.tsx";
 import { SuperChat } from "./SuperChat.tsx";
+import styles from "./blocks.module.css";
 
 /** One live-chat message: plain inline text or a Super Chat. */
 export function ChatMessage({ msg }: { msg: ChatMsg }) {
   if (Array.isArray(msg))
     return (
-      <div className="msg">
+      <div className={styles.msg}>
         <RichText runs={msg} />
       </div>
     );

@@ -1,0 +1,142 @@
+/* Novel contents page. */
+.novelHero {
+  display: flex;
+  gap: 22px;
+  align-items: flex-end;
+  margin-bottom: 24px;
+}
+.novelHero .heroCover {
+  width: 150px;
+}
+.novelHero .meta {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.novelHero .credit {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  opacity: 0.8;
+}
+/* Volume strip on the contents page: scrolls sideways on narrow screens, wraps on wide ones. */
+.volumes {
+  margin: 4px 0 26px;
+}
+.volStrip {
+  display: flex;
+  gap: 14px;
+  overflow-x: auto;
+  padding: 6px 6px 12px;
+  scroll-snap-type: x proximity;
+}
+@media (min-width: 760px) {
+  .volStrip {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+}
+/* Each volume is a column of equal height (the strip stretches its items); the label reserves two lines and the
+   button takes the remaining space above it, so every button sits on the same bottom line. */
+.vol {
+  flex: none;
+  width: 104px;
+  scroll-snap-align: start;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+}
+.vol .volCover {
+  width: 100%;
+}
+.vol.chosen .volCover {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+/* Caption box is two lines tall; the caption is centred in it both ways. */
+.vol .vl {
+  margin: 8px 0 6px;
+  font-weight: 600;
+  line-height: 1.35;
+  min-height: calc(2 * 1.35em);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+.vol .vl.ja {
+  font-family: var(--font-ja);
+}
+/* Cover picker button under each volume; the chosen one is shown as a disabled label. */
+.vol button {
+  margin-top: auto;
+  width: 100%;
+  padding: 5px 0;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--accent);
+  font: 500 11.5px var(--ui);
+  cursor: pointer;
+}
+.vol button[disabled] {
+  color: var(--muted);
+  cursor: default;
+  border-color: transparent;
+}
+.cta {
+  display: inline-block;
+  margin-top: 14px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  text-decoration: none;
+  font-weight: 600;
+  font-size: 14px;
+}
+/* Synopsis block on the contents page. */
+.synopsis {
+  margin: 0 0 26px;
+  font-family: var(--font-en);
+  font-size: 15.5px;
+  line-height: 1.7;
+}
+.synopsis.ja {
+  font-family: var(--font-ja);
+  font-size: 14.5px;
+  line-height: 1.9;
+}
+.synopsis .lead {
+  font-style: italic;
+  color: var(--muted);
+  margin: 0 0 12px;
+}
+.synopsis.ja .lead {
+  font-style: normal;
+}
+.synopsis p {
+  margin: 0 0 10px;
+}
+.synopsis .from {
+  font-family: var(--ui);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+@media (max-width: 520px) {
+  .novelHero {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .novelHero .heroCover {
+    width: 130px;
+  }
+}
+.page .back {
+  display: inline-block;
+  margin: 0 4px 16px;
+  color: var(--accent);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 500;
+}

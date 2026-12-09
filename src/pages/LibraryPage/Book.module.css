@@ -1,0 +1,133 @@
+/* Library-card blurb, clamped to three lines. */
+/* Expandable synopsis on the library card: hidden until the card has .expanded; the toggle sits above the
+   card-wide title link so it stays clickable. An expanded card spans the whole shelf row. */
+.book .full {
+  display: none;
+  margin-top: 10px;
+  font-size: 13.5px;
+  line-height: 1.65;
+}
+.book .full.ja {
+  font-family: var(--font-ja);
+}
+.book .full p {
+  margin: 0 0 8px;
+}
+.book .full .from {
+  font-size: 11px;
+  color: var(--muted);
+}
+.book .more {
+  position: relative;
+  z-index: 1;
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 500 12px var(--ui);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.book .more::after {
+  content: " ▾";
+}
+.book.expanded {
+  grid-column: 1 / -1;
+}
+.book.expanded .full {
+  display: block;
+}
+/* Keeps the cover at its own size instead of stretching to the taller expanded card. */
+.book .bookCover {
+  align-self: flex-start;
+}
+.book.expanded .blurb {
+  -webkit-line-clamp: unset;
+  color: var(--text);
+  font-style: italic;
+}
+.book.expanded .more::after {
+  content: " ▴";
+}
+.book.expanded:hover {
+  transform: none;
+}
+.book .blurb {
+  margin-top: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+.book {
+  display: flex;
+  gap: 16px;
+  padding: 14px;
+  border-radius: 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  text-decoration: none;
+  color: inherit;
+  transition:
+    transform 0.15s ease,
+    box-shadow 0.15s ease;
+}
+@media (hover: hover) {
+  .book:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 0.18);
+  }
+}
+.book .info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.book .meta {
+  margin-top: auto;
+  padding-top: 12px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.book .barTrack {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  margin-top: 6px;
+  overflow: hidden;
+}
+.book .barTrack span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+.book {
+  position: relative;
+}
+/* The title link covers the whole card; the continue link sits above it so both stay clickable. */
+.book .open {
+  color: inherit;
+  text-decoration: none;
+}
+.book .open::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+.book .continue {
+  position: relative;
+  z-index: 1;
+  align-self: flex-start;
+  margin-top: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent);
+  text-decoration: none;
+}

@@ -1,8 +1,11 @@
 import { useState, type ChangeEvent } from "react";
 import type { Lang, NovelManifest } from "../../../shared/schema.ts";
+import { cx } from "../../lib/cx.ts";
 import { chapterNumber, chapterTitle, strings } from "../../lib/i18n.ts";
 import { Link } from "../../lib/router.tsx";
 import { store } from "../../state/store.ts";
+import { SectionHeading } from "./SectionHeading.tsx";
+import styles from "./ChapterList.module.css";
 import { SELECT_ACTIONS, quickSelect, type SelectAction } from "./quickSelect.ts";
 
 export function ChapterList({
@@ -61,11 +64,11 @@ export function ChapterList({
 
   return (
     <>
-      <div className="chapters-head">
-        <h2 className="chapters-h">{t.chapters}</h2>
+      <div className={styles.chaptersHead}>
+        <SectionHeading className={styles.headingFlush}>{t.chapters}</SectionHeading>
         <button
           type="button"
-          className="edit-btn"
+          className={styles.editBtn}
           aria-pressed={editing}
           onClick={() => {
             if (editing) finish();
@@ -75,19 +78,17 @@ export function ChapterList({
           {editing ? t.done : t.edit}
         </button>
       </div>
-      <ul className={editing ? "chapters editing" : "chapters"}>
+      <ul className={cx(styles.chapters, editing && styles.editing)}>
         {chapters.map((chapter, index) => {
           const has = chapter.langs.includes(lang);
           const read = marks[chapter.id] === "read";
-          const className = [chapter.id === currentId && "current", !has && "pending"]
-            .filter(Boolean)
-            .join(" ");
+          const className = cx(chapter.id === currentId && styles.current, !has && styles.pending);
           const inner = (
             <>
-              <span className="n">{chapterNumber(chapter, lang)}</span>
-              <span className="title">{chapterTitle(chapter, lang)}</span>
+              <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
+              <span>{chapterTitle(chapter, lang)}</span>
               {read && (
-                <span className="tick" aria-label={t.readTick} role="img">
+                <span className={styles.tick} aria-label={t.readTick} role="img">
                   ✓
                 </span>
               )}
@@ -117,7 +118,7 @@ export function ChapterList({
         })}
       </ul>
       {editing && (
-        <div className="edit-bar" role="toolbar" aria-label={t.chapters}>
+        <div className={styles.editBar} role="toolbar" aria-label={t.chapters}>
           <select aria-label={t.selectAll} defaultValue="" onChange={onSelect}>
             <option value="" disabled>
               {t.selectAll}
@@ -128,7 +129,7 @@ export function ChapterList({
               </option>
             ))}
           </select>
-          <span className="count" aria-live="polite">
+          <span className={styles.count} aria-live="polite">
             {t.selected(selected.size)}
           </span>
           <button

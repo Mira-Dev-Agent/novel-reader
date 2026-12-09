@@ -1,0 +1,38 @@
+/* Title lines for the library card (`card`) and the contents-page hero (`hero`): the same structure at different sizes. */
+.heroMain,
+.cardMain {
+  font-family: var(--font-en);
+  font-weight: 600;
+}
+.heroMain {
+  font-size: 24px;
+  line-height: 1.25;
+}
+.cardMain {
+  font-size: 17px;
+  line-height: 1.3;
+}
+.heroMain.ja,
+.cardMain.ja {
+  font-family: var(--font-ja);
+}
+.alt {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--muted);
+}
+.heroAlt {
+  margin-top: 6px;
+  font-size: 13px;
+}
+.cardAlt {
+  margin-top: 5px;
+  font-size: 12.5px;
+}
+.romaji {
+  font-style: italic;
+}
+.ja {
+  font-family: var(--font-ja);
+}

@@ -1,5 +1,7 @@
 import type { Lang, NovelManifest } from "../../../shared/schema.ts";
 import { strings } from "../../lib/i18n.ts";
+import { SectionHeading } from "./SectionHeading.tsx";
+import styles from "./Sources.module.css";
 
 export function Sources({ novel, lang }: { novel: NovelManifest; lang: Lang }) {
   const t = strings(lang);
@@ -8,23 +10,29 @@ export function Sources({ novel, lang }: { novel: NovelManifest; lang: Lang }) {
   if (!sources) return null;
   const linked = novel.volumes.filter((v) => v.url);
   return (
-    <section className="sources">
-      <h2 className="chapters-h">{t.sources}</h2>
-      <div className="src-panel">
+    <section className={styles.sources}>
+      <SectionHeading>{t.sources}</SectionHeading>
+      <div className={styles.srcPanel}>
         {sources.web.length > 0 && (
-          <div className="src-group">
+          <div className={styles.srcGroup}>
             <h3>{t.webSources}</h3>
             {sources.web.map((site) => (
-              <a className="src-row" href={site.url} target="_blank" rel="noopener noreferrer" key={site.url}>
-                <span className="txt">
-                  <span className="top">
-                    <span className="nm">{ja ? site.ja : site.name}</span>
-                    {site.used && <span className="used">{t.textSource}</span>}
+              <a
+                className={styles.srcRow}
+                href={site.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                key={site.url}
+              >
+                <span className={styles.txt}>
+                  <span className={styles.top}>
+                    <span className={styles.nm}>{ja ? site.ja : site.name}</span>
+                    {site.used && <span className={styles.used}>{t.textSource}</span>}
                   </span>
-                  <span className="where">
+                  <span className={styles.where}>
                     {!ja && (
                       <>
-                        <span className="jp" lang="ja">
+                        <span className={styles.jp} lang="ja">
                           {site.ja}
                         </span>
                         {" · "}
@@ -33,7 +41,7 @@ export function Sources({ novel, lang }: { novel: NovelManifest; lang: Lang }) {
                     {new URL(site.url).hostname.replace(/^www\./, "")}
                   </span>
                 </span>
-                <span className="go" aria-hidden="true">
+                <span className={styles.go} aria-hidden="true">
                   ↗
                 </span>
               </a>
@@ -41,9 +49,9 @@ export function Sources({ novel, lang }: { novel: NovelManifest; lang: Lang }) {
           </div>
         )}
         {sources.print && linked.length > 0 && (
-          <div className="src-group">
+          <div className={styles.srcGroup}>
             <h3>{t.print(sources.print[lang])}</h3>
-            <div className="chips">
+            <div className={styles.chips}>
               {linked.map((volume) => (
                 <a href={volume.url} target="_blank" rel="noopener noreferrer" key={volume.key}>
                   {volume.title[lang]} ↗

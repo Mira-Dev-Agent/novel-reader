@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Block, Rich } from "../../../shared/schema.ts";
 import { AnchorScope, firstAnchors } from "./anchors.tsx";
 import { Blocks } from "./Blocks.tsx";
+import styles from "./blocks.module.css";
 import { TlNotes } from "./TlNotes.tsx";
+import tl from "./tl.module.css";
 
 afterEach(cleanup);
 
@@ -29,8 +31,8 @@ describe("Blocks", () => {
       </AnchorScope>,
     );
     expect(container.querySelectorAll("#tlref-1")).toHaveLength(1);
-    expect(container.querySelectorAll(".tl")).toHaveLength(2);
-    expect(container.querySelector("#tl-1 .back")?.getAttribute("href")).toBe("#tlref-1");
+    expect(container.querySelectorAll(`.${tl.tl}`)).toHaveLength(2);
+    expect(container.querySelector(`#tl-1 .${tl.back}`)?.getAttribute("href")).toBe("#tlref-1");
   });
 
   it("renders links as new-tab links and never as HTML", () => {
@@ -59,11 +61,11 @@ describe("Blocks", () => {
       { t: "panel", bg: "#ffeeee", fg: "#333333", lines: [[{ k: "t", text: "Card" }]] },
     ];
     const { container } = render(<Blocks blocks={blocks} lang="en" />);
-    const sc = container.querySelector<HTMLElement>(".sc");
+    const sc = container.querySelector<HTMLElement>(`.${styles.sc}`);
     expect(sc?.style.getPropertyValue("--sc")).toBe("#1e88e5");
     expect(sc?.textContent).toContain("¥500");
-    expect(container.querySelector<HTMLElement>(".panel")?.style.getPropertyValue("--panel-bg")).toBe(
-      "#ffeeee",
-    );
+    expect(
+      container.querySelector<HTMLElement>(`.${styles.panel}`)?.style.getPropertyValue("--panel-bg"),
+    ).toBe("#ffeeee");
   });
 });

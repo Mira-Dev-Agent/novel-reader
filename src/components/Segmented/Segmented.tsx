@@ -1,3 +1,5 @@
+import styles from "./Segmented.module.css";
+
 /** A row of mutually exclusive buttons; the selected one is marked with `aria-pressed`. */
 export function Segmented<T extends string>({
   options,
@@ -11,7 +13,7 @@ export function Segmented<T extends string>({
   onPick: (option: T) => void;
 }) {
   return (
-    <div className="seg">
+    <div className={styles.seg}>
       {options.map((option) => (
         <button
           type="button"

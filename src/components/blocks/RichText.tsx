@@ -5,6 +5,8 @@
 import { useContext, type ReactNode } from "react";
 import type { Run } from "../../../shared/schema.ts";
 import { FirstAnchors } from "./anchors.tsx";
+import styles from "./blocks.module.css";
+import tl from "./tl.module.css";
 
 function styled(node: ReactNode, run: { b?: true | undefined; i?: true | undefined }): ReactNode {
   let out = node;
@@ -19,7 +21,7 @@ function RunView({ run }: { run: Run }) {
     case "t":
       return styled(run.text, run);
     case "fn":
-      return <sup className="fn">{run.n}</sup>;
+      return <sup className={styles.fn}>{run.n}</sup>;
     case "a":
       return (
         <a href={run.href} target="_blank" rel="noopener noreferrer">
@@ -30,7 +32,7 @@ function RunView({ run }: { run: Run }) {
       // Focusable so keyboard users can open the note tip; the number links to the compiled note.
       return (
         <span
-          className="tl"
+          className={tl.tl}
           tabIndex={0}
           data-tl={run.n}
           id={anchors.has(run) ? `tlref-${String(run.n)}` : undefined}

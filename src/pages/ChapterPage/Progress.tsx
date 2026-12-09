@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import styles from "./Progress.module.css";
 
 /** Reading progress along the top edge of the window. */
 export function Progress() {
@@ -17,7 +18,7 @@ export function Progress() {
     };
   }, []);
   return (
-    <div className="progress" aria-hidden="true">
+    <div className={styles.progress} aria-hidden="true">
       <span ref={bar} />
     </div>
   );

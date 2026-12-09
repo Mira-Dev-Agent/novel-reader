@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Changed:** the app's source is split into one component per file with CSS Modules; no visible changes.
+
 ## 1.0.0 — 2026-12-09
 
 First release.

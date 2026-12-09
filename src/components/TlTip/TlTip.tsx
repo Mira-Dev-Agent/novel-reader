@@ -11,6 +11,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import type { TlNote } from "../../../shared/schema.ts";
 import { RichText } from "../blocks/RichText.tsx";
+import tl from "../blocks/tl.module.css";
+import { cx } from "../../lib/cx.ts";
 
 const HIDE_DELAY = 220;
 const PRESS_DELAY = 450;
@@ -31,7 +33,7 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     let shownBy: HTMLElement | null = null;
 
     const anchorOf = (target: EventTarget | null): HTMLElement | null =>
-      target instanceof Element ? target.closest<HTMLElement>(".tl") : null;
+      target instanceof Element ? target.closest<HTMLElement>("[data-tl]") : null;
     const show = (el: HTMLElement) => {
       const n = Number(el.dataset.tl);
       if (!Number.isInteger(n)) return;
@@ -160,10 +162,10 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
 
   const note = shown ? notes.find((n) => n.n === shown.n) : undefined;
   return (
-    <div ref={tipRef} className={note ? "tl-tip on" : "tl-tip"} role="tooltip" aria-hidden={!note}>
+    <div ref={tipRef} className={cx(tl.tlTip, note && tl.on)} role="tooltip" aria-hidden={!note}>
       {note && (
         <>
-          <b className="k">{note.n}</b>
+          <b className={tl.k}>{note.n}</b>
           <RichText runs={note.note} />
         </>
       )}

@@ -14,8 +14,11 @@ import { TopBar } from "../../components/TopBar/TopBar.tsx";
 import { chapterLabel, strings } from "../../lib/i18n.ts";
 import { Link } from "../../lib/router.tsx";
 import { store, useView } from "../../state/store.ts";
+import { cx } from "../../lib/cx.ts";
 import { ChapterNav } from "./ChapterNav.tsx";
 import { ChapterText, type KeptScroll } from "./ChapterText.tsx";
+import { Missing } from "./Missing.tsx";
+import styles from "./ChapterPage.module.css";
 import { Progress } from "./Progress.tsx";
 import { Toc } from "./Toc.tsx";
 
@@ -67,10 +70,10 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
   }, [tocOpen, closeToc]);
 
   return (
-    <div className="layout">
+    <div className={styles.layout}>
       <Toc novel={novel} id={id} lang={lang} open={tocOpen} onClose={closeToc} />
-      <div className={tocOpen ? "scrim show" : "scrim"} onClick={closeToc} aria-hidden="true" />
-      <main>
+      <div className={cx(styles.scrim, tocOpen && styles.show)} onClick={closeToc} aria-hidden="true" />
+      <main className={styles.main}>
         <Progress />
         <TopBar
           title={nav ? chapterLabel(nav.chapter, lang) : t.contents}
@@ -97,10 +100,10 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
             <ChapterNav slug={novel.slug} prev={nav.prev} next={nav.next} lang={lang} />
           </>
         ) : (
-          <div className="missing">
+          <Missing>
             <p>{t.notFound}</p>
             <Link href={`/${novel.slug}`}>{t.contentsPage} →</Link>
-          </div>
+          </Missing>
         )}
       </main>
     </div>

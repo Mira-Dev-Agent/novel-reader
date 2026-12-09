@@ -1,0 +1,27 @@
+.iconBtn {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+/* Hover highlight only on devices with a real pointer; on touch screens :hover would stay stuck after a tap. */
+@media (hover: hover) {
+  .iconBtn:hover {
+    background: var(--accent-soft);
+  }
+}
+.iconBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.iconBtn svg {
+  width: 22px;
+  height: 22px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+}
