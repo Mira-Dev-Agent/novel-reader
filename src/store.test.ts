@@ -355,6 +355,7 @@ describe("SyncStore failed writes while syncing", () => {
     flags.blocked = false;
     await vi.advanceTimersByTimeAsync(2_000);
     expect(bodies).toHaveLength(2);
+    expect((bodies[0] as { mutationId?: string }).mutationId).toMatch(/^mutation-\d+$/);
     expect((bodies[1] as { mutationId: string }).mutationId).toBe(
       (bodies[0] as { mutationId: string }).mutationId,
     );
@@ -383,10 +384,12 @@ describe("SyncStore failed writes while syncing", () => {
     await store.sync();
     const meanwhile = new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock });
     expect(meanwhile.getView().current).toEqual({ novel: "a" });
+    // The retry fetches again rather than saving the earlier response.
+    chapter = "c";
     flags.blocked = false;
     await vi.advanceTimersByTimeAsync(2_000);
     expect(new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock }).getView().current).toEqual({
-      novel: "b",
+      novel: "c",
     });
     warn.mockRestore();
   });
