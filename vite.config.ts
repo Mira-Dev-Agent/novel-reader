@@ -29,8 +29,13 @@ function devContent(): Plugin {
           res.setHeader("cache-control", "no-store");
           res.end(body);
         };
-        const key = decodeURIComponent(url.slice(prefix.length).split("?")[0] ?? "");
-        if (!root || !url.startsWith(prefix) || !isContentKey(key)) {
+        let key = "";
+        try {
+          if (url.startsWith(prefix)) key = decodeURIComponent(url.slice(prefix.length).split("?")[0] ?? "");
+        } catch {
+          // Malformed percent-encoding names no file.
+        }
+        if (!root || !isContentKey(key)) {
           reply(404, "application/json", '{"error":"not_found"}');
           return;
         }

@@ -42,7 +42,7 @@ export function IconButton({
   label: string;
   onClick: () => void;
   className?: string;
-  ref?: Ref<HTMLButtonElement>;
+  ref?: Ref<HTMLButtonElement> | undefined;
   expanded?: boolean;
 }) {
   return (
@@ -67,12 +67,14 @@ export function TopBar({
   title,
   home,
   onToc,
+  tocButtonRef,
   novel,
   onLang,
 }: {
   title: string;
   home?: boolean;
   onToc?: () => void;
+  tocButtonRef?: Ref<HTMLButtonElement>;
   novel?: Title;
   onLang?: (lang: Lang) => void;
 }) {
@@ -94,7 +96,15 @@ export function TopBar({
             <Icon d={ICONS.home} />
           </Link>
         )}
-        {onToc && <IconButton className="toc-btn" icon={ICONS.menu} label={t.openContents} onClick={onToc} />}
+        {onToc && (
+          <IconButton
+            ref={tocButtonRef}
+            className="toc-btn"
+            icon={ICONS.menu}
+            label={t.openContents}
+            onClick={onToc}
+          />
+        )}
         <div className="chapter">{title}</div>
         <div className="lang" role="group" aria-label={t.language}>
           {(["en", "ja"] as const).map((code) => (

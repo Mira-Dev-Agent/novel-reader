@@ -136,4 +136,57 @@ describe("SyncStore", () => {
     store.autoMarkRead("novel", "b");
     expect(store.getView().read.novel?.b).toBe("read");
   });
+
+  it("keeps changes from two tabs sharing one saved state", () => {
+    const fake = server({ fail: true });
+    const storage = memoryStorage();
+    const tabA = new SyncStore({ fetch: fake.fetch, storage, newId });
+    const tabB = new SyncStore({ fetch: fake.fetch, storage, newId });
+    tabA.setCurrent("novel", "b");
+    tabB.setRead("novel", ["a"], "read");
+    const reloaded = new SyncStore({ fetch: fake.fetch, storage, newId });
+    expect(reloaded.getView().current).toEqual({ novel: "b" });
+    expect(reloaded.getView().read).toEqual({ novel: { a: "read" } });
+  });
+
+  it("keeps an accepted change visible until a fresh snapshot replaces it", async () => {
+    const storage = memoryStorage();
+    let pulls = 0;
+    const fetchImpl = ((_path: string, init?: { method?: string }) => {
+      if ((init?.method ?? "GET") !== "GET") return Promise.resolve(new Response(null, { status: 204 }));
+      pulls += 1;
+      return Promise.reject(new TypeError("offline"));
+    }) as unknown as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId });
+    store.setCurrent("novel", "c");
+    await vi.waitFor(() => {
+      expect(pulls).toBe(1);
+    });
+    // The write was accepted but the pull failed; a reload still shows the change.
+    const reloaded = new SyncStore({ fetch: fetchImpl, storage: storage, newId });
+    expect(reloaded.getView().current).toEqual({ novel: "c" });
+  });
+
+  it("sends settings changes as patches", async () => {
+    const fake = server();
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId });
+    store.setSettings({ theme: "dark" });
+    await vi.waitFor(() => {
+      expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
+    });
+    expect(fake.calls[0]).toMatchObject({ method: "PATCH", path: "/api/sync/settings" });
+    expect(fake.calls[0]?.body).toMatchObject({ patch: { theme: "dark" } });
+  });
+
+  it("sends a hand-made mark even when this device already shows that state", async () => {
+    const fake = server();
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId });
+    store.setRead("novel", ["a"], "unread");
+    await vi.waitFor(() => {
+      expect(fake.calls.some((c) => c.method === "POST")).toBe(true);
+    });
+    expect(fake.calls.find((c) => c.method === "POST")?.body).toMatchObject({
+      changes: [{ id: "a", state: "unread" }],
+    });
+  });
 });

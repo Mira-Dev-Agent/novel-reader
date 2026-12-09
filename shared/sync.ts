@@ -41,7 +41,16 @@ export const MAX_BATCH = 500;
 /** A client-made mutation id: 8–64 URL-safe characters (the app uses random UUIDs). */
 export const MutationId = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/);
 
-export const SettingsBody = z.object({ mutationId: MutationId, settings: Settings }).strict();
+/**
+ * Settings changes carry only the fields that changed, so changing one setting on one device never
+ * overwrites another setting changed elsewhere.
+ */
+export const SettingsPatch = Settings.partial()
+  .strict()
+  .refine((patch) => Object.keys(patch).length > 0, "empty settings change");
+export type SettingsPatch = z.infer<typeof SettingsPatch>;
+
+export const SettingsBody = z.object({ mutationId: MutationId, patch: SettingsPatch }).strict();
 export const CoverBody = z.object({ mutationId: MutationId, cover: CoverKey }).strict();
 export const CurrentBody = z.object({ mutationId: MutationId, chapter: ChapterId }).strict();
 export const ReadBatchBody = z
@@ -79,7 +88,7 @@ function novelPath(slug: string, leaf: string): string {
 }
 
 export const syncPaths = {
-  /** PUT, body `SettingsBody`. */
+  /** PATCH, body `SettingsBody`. */
   settings: `${SYNC_PATH}/settings`,
   /** PUT, body `CoverBody`. */
   cover: (slug: string) => novelPath(slug, "cover"),

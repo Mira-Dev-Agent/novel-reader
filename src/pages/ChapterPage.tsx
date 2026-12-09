@@ -19,18 +19,43 @@ import { TlTip } from "../TlTip.tsx";
 import { ICONS, IconButton, Status, TopBar } from "../ui.tsx";
 import { useResource } from "../useResource.ts";
 
+interface KeptScroll {
+  key: string;
+  fraction: number;
+}
+
+/** True while the contents list is a drawer (narrow screens) rather than a fixed sidebar. */
+function useDrawerLayout(): boolean {
+  const query = "(max-width: 1099.98px)";
+  const [drawer, setDrawer] = useState(() => typeof matchMedia === "undefined" || matchMedia(query).matches);
+  useEffect(() => {
+    if (typeof matchMedia === "undefined") return;
+    const list = matchMedia(query);
+    const update = () => {
+      setDrawer(list.matches);
+    };
+    list.addEventListener("change", update);
+    return () => {
+      list.removeEventListener("change", update);
+    };
+  }, []);
+  return drawer;
+}
+
 export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string }) {
   const view = useView();
   const lang = view.settings.lang;
   const t = strings(lang);
   const nav = chapterNav(novel, id);
   const [tocOpen, setTocOpen] = useState(false);
-  // Scroll position as a fraction of the page, kept across a language switch.
-  const keepFractionRef = useRef<number | null>(null);
+  // Scroll position as a fraction of the page, kept across a language switch. It is tagged with the
+  // chapter and target language so only that chapter's text in that language restores it.
+  const keepFractionRef = useRef<KeptScroll | null>(null);
+  const tocButtonRef = useRef<HTMLButtonElement>(null);
 
   const switchLang = (next: Lang) => {
     const max = document.documentElement.scrollHeight - innerHeight;
-    keepFractionRef.current = max > 0 ? scrollY / max : 0;
+    keepFractionRef.current = { key: `${novel.slug}/${id}/${next}`, fraction: max > 0 ? scrollY / max : 0 };
     store.setSettings({ lang: next });
   };
 
@@ -50,7 +75,9 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
     };
   }, [tocOpen]);
 
+  // Returns focus to the contents button when the drawer closes, so keyboard users stay in place.
   const closeToc = () => {
+    if (tocOpen) tocButtonRef.current?.focus();
     setTocOpen(false);
   };
 
@@ -64,6 +91,7 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
           title={nav ? chapterLabel(nav.chapter, lang) : t.contents}
           novel={novel.title}
           onLang={switchLang}
+          tocButtonRef={tocButtonRef}
           onToc={() => {
             setTocOpen(true);
           }}
@@ -108,7 +136,7 @@ function ChapterText({
   index: number;
   total: number;
   lang: Lang;
-  keepFractionRef: { current: number | null };
+  keepFractionRef: { current: KeptScroll | null };
   onSwitch: (lang: Lang) => void;
 }) {
   const t = strings(lang);
@@ -125,11 +153,12 @@ function ChapterText({
 
   // Restores the scroll fraction kept by a language switch once the new text (or placeholder) is laid out.
   useLayoutEffect(() => {
-    if (keepFractionRef.current === null || (!ready && !missing)) return;
-    const fraction = keepFractionRef.current;
+    const kept = keepFractionRef.current;
+    if (kept?.key !== `${novel.slug}/${chapter.id}/${lang}` || (!ready && !missing)) return;
+    const fraction = kept.fraction;
     keepFractionRef.current = null;
     scrollTo(0, fraction * Math.max(0, document.documentElement.scrollHeight - innerHeight));
-  }, [ready, missing, keepFractionRef]);
+  }, [ready, missing, keepFractionRef, novel.slug, chapter.id, lang]);
 
   const kicker = `${chapter.no ? (lang === "ja" ? `${chapter.no}話 · ` : `Chapter ${chapter.no} · `) : ""}${String(index + 1)} / ${String(total)}`;
   const other: Lang = lang === "en" ? "ja" : "en";
@@ -276,6 +305,13 @@ function Toc({
   const marks = useView().read[novel.slug] ?? {};
   const done = novel.chapters.filter((c) => c.langs.includes("en")).length;
   const currentRef = useRef<HTMLAnchorElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const drawer = useDrawerLayout();
+
+  // Moves focus into the drawer when it opens.
+  useEffect(() => {
+    if (open && drawer) closeRef.current?.focus();
+  }, [open, drawer]);
 
   // Keeps the open chapter in view in the list.
   useEffect(() => {
@@ -283,8 +319,15 @@ function Toc({
   }, [id, open]);
 
   return (
-    <nav className={open ? "toc open" : "toc"} aria-label={t.contents}>
-      <IconButton className="toc-close" icon={ICONS.close} label={t.closeContents} onClick={onClose} />
+    // A closed drawer is off screen; `inert` keeps its links out of the tab order and away from screen readers.
+    <nav className={open ? "toc open" : "toc"} aria-label={t.contents} inert={drawer && !open}>
+      <IconButton
+        ref={closeRef}
+        className="toc-close"
+        icon={ICONS.close}
+        label={t.closeContents}
+        onClick={onClose}
+      />
       <div className="toc-head">
         <div className="toc-links">
           <Link href="/" onClick={onClose}>
