@@ -1,0 +1,120 @@
+/**
+ * Cloudflare Access check for API requests.
+ *
+ * Access sits in front of the whole hostname, so a request only reaches the Worker after sign-in. The Worker
+ * still verifies the signed token Access adds (`Cf-Access-Jwt-Assertion`) on every API request, so the API
+ * stays closed if the Access application is ever misconfigured or the Worker is reached another way:
+ * - RS256 signature against the team's published keys (cached in memory, refetched for an unknown key id);
+ * - issuer is the team domain and the audience includes the application's AUD tag;
+ * - not expired and not used before its start time (60 s clock leeway);
+ * - the email belongs to the owner list.
+ */
+
+export interface AccessConfig {
+  /** Team domain with scheme, e.g. `https://<team>.cloudflareaccess.com`. */
+  teamDomain: string;
+  /** The Access application's audience (AUD) tag. */
+  audience: string;
+  /** Comma-separated owner email addresses. */
+  ownerEmails: string;
+}
+
+interface Jwk extends JsonWebKey {
+  kid?: string;
+}
+
+const LEEWAY_SECONDS = 60;
+const KEY_TTL_MS = 60 * 60 * 1000;
+
+let keyCache: { team: string; fetchedAt: number; keys: Map<string, CryptoKey> } | null = null;
+
+/** Clears cached signing keys; used by tests. */
+export function resetAccessKeys(): void {
+  keyCache = null;
+}
+
+function base64UrlDecode(part: string): Uint8Array {
+  const base64 = part
+    .replace(/-/g, "+")
+    .replace(/_/g, "/")
+    .padEnd(Math.ceil(part.length / 4) * 4, "=");
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+function decodeJson(part: string): unknown {
+  return JSON.parse(new TextDecoder().decode(base64UrlDecode(part)));
+}
+
+async function fetchKeys(team: string): Promise<Map<string, CryptoKey>> {
+  const response = await fetch(`${team}/cdn-cgi/access/certs`);
+  if (!response.ok) throw new Error(`Access certs: HTTP ${String(response.status)}`);
+  const body = await response.json<{ keys?: Jwk[] }>();
+  const keys = new Map<string, CryptoKey>();
+  for (const jwk of body.keys ?? []) {
+    if (!jwk.kid || jwk.kty !== "RSA") continue;
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      jwk,
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    keys.set(jwk.kid, key);
+  }
+  return keys;
+}
+
+async function signingKey(team: string, kid: string): Promise<CryptoKey | null> {
+  const fresh = keyCache && keyCache.team === team && Date.now() - keyCache.fetchedAt < KEY_TTL_MS;
+  if (fresh && keyCache?.keys.has(kid)) return keyCache.keys.get(kid) ?? null;
+  // Unknown key id or stale cache: Access may have rotated its keys.
+  keyCache = { team, fetchedAt: Date.now(), keys: await fetchKeys(team) };
+  return keyCache.keys.get(kid) ?? null;
+}
+
+/** Returns the signed-in owner's email, or null when the request isn't from a verified owner. */
+export async function verifyAccess(request: Request, config: AccessConfig): Promise<string | null> {
+  const token = request.headers.get("cf-access-jwt-assertion");
+  const team = config.teamDomain.replace(/\/+$/, "");
+  if (!token || !team.startsWith("https://") || !config.audience) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
+  try {
+    const header = decodeJson(headerPart) as { alg?: unknown; kid?: unknown };
+    if (header.alg !== "RS256" || typeof header.kid !== "string") return null;
+    const key = await signingKey(team, header.kid);
+    if (!key) return null;
+    const valid = await crypto.subtle.verify(
+      "RSASSA-PKCS1-v1_5",
+      key,
+      base64UrlDecode(signaturePart),
+      new TextEncoder().encode(`${headerPart}.${payloadPart}`),
+    );
+    if (!valid) return null;
+    const claims = decodeJson(payloadPart) as {
+      iss?: unknown;
+      aud?: unknown;
+      exp?: unknown;
+      nbf?: unknown;
+      email?: unknown;
+    };
+    const now = Date.now() / 1000;
+    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
+    if (claims.iss !== team || !audiences.includes(config.audience)) return null;
+    if (typeof claims.exp !== "number" || claims.exp + LEEWAY_SECONDS < now) return null;
+    if (typeof claims.nbf === "number" && claims.nbf - LEEWAY_SECONDS > now) return null;
+    if (typeof claims.email !== "string") return null;
+    const email = claims.email.toLowerCase();
+    const owners = config.ownerEmails
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    return owners.includes(email) ? email : null;
+  } catch {
+    return null;
+  }
+}

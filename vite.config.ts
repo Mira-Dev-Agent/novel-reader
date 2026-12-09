@@ -59,5 +59,7 @@ export default defineConfig({
     // Worker tests run in Node; app tests opt into jsdom per file with a `@vitest-environment jsdom` comment.
     environment: "node",
     include: ["src/**/*.test.{ts,tsx}", "worker/**/*.test.ts", "shared/**/*.test.ts"],
+    // The Workers runtime module doesn't exist in Node; tests use a stand-in base class.
+    alias: { "cloudflare:workers": path.resolve(import.meta.dirname, "worker/test-runtime.ts") },
   },
 });
