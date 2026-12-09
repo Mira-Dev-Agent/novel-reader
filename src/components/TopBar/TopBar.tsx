@@ -1,34 +1,32 @@
-import { useRef, useState, type Ref } from "react";
+import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import type { Lang, LibraryEntry } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
-import { Link } from "@/src/lib/router.tsx";
+import { usePath } from "@/src/lib/router.tsx";
 import { store, useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
-import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
-import iconButton from "@/src/components/IconButton/IconButton.module.css";
+import { ICONS } from "@/src/components/IconButton/icons.tsx";
 import { SettingsSheet } from "@/src/components/SettingsSheet/SettingsSheet.tsx";
+import { SiteMenu } from "@/src/components/SiteMenu/SiteMenu.tsx";
 
 import styles from "@/src/components/TopBar/TopBar.module.css";
 
 type Title = LibraryEntry["title"];
 
 /**
- * The sticky top bar: optional library and contents buttons, the page title, the language switch and the
- * settings button. On chapter pages a second row shows the novel's titles.
+ * The sticky top bar on every page: the site menu button, the page title, the language switch
+ * and the settings button. On chapter pages a second row shows the novel's titles.
+ *
+ * `menu` is page-specific content added to the site menu below its Home and Library links.
  */
 export function TopBar({
   title,
-  home,
-  onToc,
-  tocButtonRef,
+  menu,
   novel,
   onLang,
 }: {
   title: string;
-  home?: boolean;
-  onToc?: () => void;
-  tocButtonRef?: Ref<HTMLButtonElement>;
+  menu?: ReactNode;
   novel?: Title;
   onLang?: (lang: Lang) => void;
 }) {
@@ -37,6 +35,19 @@ export function TopBar({
   const t = strings(lang);
   const [sheetOpen, setSheetOpen] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const path = usePath();
+  // The menu is open only on the address it was opened at, so following a link (or Back/Forward) closes
+  // it and it never stays open over the new page.
+  const [menuOpenAt, setMenuOpenAt] = useState<string | null>(null);
+  const menuOpen = menuOpenAt === path;
+  const menuId = useId();
+
+  // Returns focus to the menu button when the menu is dismissed, so keyboard users stay in place.
+  const closeMenu = useCallback(() => {
+    setMenuOpenAt(null);
+    menuButton.current?.focus();
+  }, []);
   const setLang =
     onLang ??
     ((next: Lang) => {
@@ -45,20 +56,16 @@ export function TopBar({
   return (
     <>
       <header className={styles.bar}>
-        {home && (
-          <Link className={iconButton.iconBtn} href="/" aria-label={t.library}>
-            <Icon d={ICONS.home} />
-          </Link>
-        )}
-        {onToc && (
-          <IconButton
-            ref={tocButtonRef}
-            className={styles.tocBtn}
-            icon={ICONS.menu}
-            label={t.openContents}
-            onClick={onToc}
-          />
-        )}
+        <IconButton
+          ref={menuButton}
+          icon={ICONS.menu}
+          label={t.menu}
+          expanded={menuOpen}
+          controls={menuId}
+          onClick={() => {
+            setMenuOpenAt(path);
+          }}
+        />
         <div className={styles.chapter}>{title}</div>
         <div className={styles.lang} role="group" aria-label={t.language}>
           {(["en", "ja"] as const).map((code) => (
@@ -114,7 +121,10 @@ export function TopBar({
           </div>
         )}
       </header>
-      {/* Outside the bar: its backdrop filter would make the bar the sheet's containing block. */}
+      {/* Outside the bar: its backdrop filter would make the bar the containing block of these fixed panels. */}
+      <SiteMenu id={menuId} open={menuOpen} onClose={closeMenu}>
+        {menu}
+      </SiteMenu>
       <SettingsSheet
         open={sheetOpen}
         toggle={settingsButton}

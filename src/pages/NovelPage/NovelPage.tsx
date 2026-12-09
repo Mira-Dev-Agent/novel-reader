@@ -41,7 +41,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
 
   return (
     <>
-      <TopBar title={t.contents} home />
+      <TopBar title={t.contents} />
       <section className="page narrow">
         <Link className={styles.back} href="/">
           ← {t.library}
