@@ -7,17 +7,20 @@
  *
  * API routes, all behind the Access token check in access.ts:
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
- * - `/api/sync...`: reading state in D1 (sync.ts).
+ * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
 import { verifyAccess } from "./access.ts";
 import { serveContent } from "./content.ts";
 import { deniedPage } from "./denied.ts";
 import { json } from "./http.ts";
-import { handleSync } from "./sync.ts";
+import type { ReadingState } from "./state.ts";
+import { handleSync, type StateApi } from "./sync.ts";
+
+export { ReadingState } from "./state.ts";
 
 export interface Env {
   ASSETS: Fetcher;
-  DB: D1Database;
+  SYNC: DurableObjectNamespace<ReadingState>;
   /** Access team domain with scheme, e.g. `https://<team>.cloudflareaccess.com`. */
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
@@ -60,7 +63,9 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     });
   }
 
-  const sync = await handleSync(request, path, env.DB);
+  // One state object holds the single owner's reading state.
+  const state = env.SYNC.get(env.SYNC.idFromName("owner")) as unknown as StateApi;
+  const sync = await handleSync(request, path, state);
   return sync ?? json(404, { error: "not_found" });
 }
 

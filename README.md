@@ -9,7 +9,6 @@ A web reader for novel translations. The app is a React + TypeScript single-page
 | `src/`           | React app (library, contents page, chapter reader)                 |
 | `worker/`        | Cloudflare Worker: serves the app, API routes for content and sync |
 | `shared/`        | Content schema shared by the app and the Worker                    |
-| `migrations/`    | D1 database migrations                                             |
 | `wrangler.jsonc` | Worker configuration                                               |
 
 ## Development
@@ -36,7 +35,8 @@ The Worker reads these secrets (set with `wrangler secret put`, never committed)
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket                                      |
 | `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region                                             |
 
-The D1 binding `DB` holds reading state; migrations are in `migrations/`. For local app development
+Reading state is kept in the SQLite-backed Durable Object `ReadingState` (binding `SYNC`), which creates
+its tables on first use. For local app development
 without the Worker, set `NOVEL_READER_CONTENT_DIR` to a folder laid out like the bucket and run
 `npm run dev`.
 

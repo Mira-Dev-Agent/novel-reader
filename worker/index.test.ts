@@ -1,7 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetAccessKeys } from "./access.ts";
 import worker, { type Env } from "./index.ts";
-import { testD1 } from "./test-d1.ts";
+import { StateStore } from "./state.ts";
+import { testStorage } from "./test-runtime.ts";
 
 const TEAM = "https://team.example.test";
 const AUD = "test-audience";
@@ -55,10 +56,11 @@ const goodClaims = () => ({
 let s3: (url: string, init?: RequestInit) => Response;
 
 function makeEnv(): Env {
-  const { binding } = testD1(["migrations/0001_sync.sql"]);
+  // The namespace hands out one in-process state object, standing in for the RPC stub.
+  const state = new StateStore(testStorage());
   return {
     ASSETS: { fetch: () => Promise.resolve(new Response("app shell", { status: 200 })) },
-    DB: binding,
+    SYNC: { idFromName: () => "owner", get: () => state },
     ACCESS_TEAM_DOMAIN: TEAM,
     ACCESS_AUD: AUD,
     OWNER_EMAILS: `Other@example.test, ${OWNER.toUpperCase()}`,
