@@ -4,6 +4,7 @@ import {
   chapterNav,
   coverKey,
   findNovel,
+  isContentKey,
   manifestKey,
   parseChapter,
   parseLibrary,
@@ -308,5 +309,36 @@ describe("review fixes", () => {
       expect(result.ok).toBe(false);
       expect(!result.ok && result.newer).toBe(true);
     }
+  });
+});
+
+describe("isContentKey", () => {
+  it.each([
+    "library.json",
+    "novels/sample-novel/novel.json",
+    "novels/sample-novel/chapters/006-4.5-a.en.json",
+    "novels/sample-novel/chapters/001-prologue.ja.json",
+    "novels/sample-novel/covers/vol1.webp",
+  ])("accepts %s", (key) => {
+    expect(isContentKey(key)).toBe(true);
+  });
+
+  it.each([
+    "",
+    "novels",
+    "novels/sample-novel",
+    "novels/sample-novel/novel.json/x",
+    "novels/../library.json",
+    "novels/sample-novel/chapters/../novel.json",
+    "novels/sample-novel/chapters/001.fr.json",
+    "novels/sample-novel/chapters/.en.json",
+    "novels/sample-novel/covers/vol1.png",
+    "novels/sample-novel/covers/.webp",
+    "novels/Sample/novel.json",
+    "other/sample-novel/novel.json",
+    "/library.json",
+    "library.json/",
+  ])("rejects %j", (key) => {
+    expect(isContentKey(key)).toBe(false);
   });
 });
