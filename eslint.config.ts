@@ -14,6 +14,15 @@ export default defineConfig(
     },
   },
   {
+    // Japanese text uses the ideographic space (U+3000) inside strings and templates.
+    rules: {
+      "no-irregular-whitespace": [
+        "error",
+        { skipStrings: true, skipTemplates: true, skipRegExps: true, skipComments: true, skipJSXText: true },
+      ],
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}"],
     languageOptions: { globals: globals.browser },
     extends: [reactHooks.configs.flat["recommended-latest"]],

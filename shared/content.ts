@@ -45,6 +45,30 @@ export function coverKey(slug: string, key: string): string {
   return `novels/${segment(slug, SLUG_PATTERN, "slug")}/covers/${segment(key, SLUG_PATTERN, "cover key")}.webp`;
 }
 
+/**
+ * True when `key` is one of the four content key shapes with valid segments. The content API serves only
+ * these keys, so a request can never name another object in the bucket or a path outside it.
+ */
+export function isContentKey(key: string): boolean {
+  if (key === LIBRARY_KEY) return true;
+  const parts = key.split("/");
+  const [root, slug, kind, file, ...rest] = parts;
+  if (root !== "novels" || slug === undefined || rest.length) return false;
+  if (slug.length > 64 || !SLUG_PATTERN.test(slug)) return false;
+  if (kind === "novel.json") return file === undefined;
+  if (file === undefined) return false;
+  if (kind === "chapters") {
+    const match = /^(.+)\.(en|ja)\.json$/.exec(file);
+    const id = match?.[1];
+    return id !== undefined && id.length <= 64 && CHAPTER_ID_PATTERN.test(id);
+  }
+  if (kind === "covers") {
+    const name = file.endsWith(".webp") ? file.slice(0, -5) : "";
+    return name.length > 0 && name.length <= 64 && SLUG_PATTERN.test(name);
+  }
+  return false;
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Parsing
 
@@ -89,7 +113,7 @@ function duplicates(values: readonly string[]): string[] {
  * Every line of inline text in a list of blocks. The author's footnote texts are returned separately so
  * footnote markers can be matched against them.
  */
-function richOf(blocks: readonly Block[]): {
+export function richOf(blocks: readonly Block[]): {
   text: Rich[];
   footnotes: { n?: number | undefined; c: Rich }[];
 } {
