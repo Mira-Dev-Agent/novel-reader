@@ -4,6 +4,9 @@
  */
 import type { ChapterEntry, Lang, Part } from "@/shared/schema.ts";
 
+/** The app's name, the same in both interface languages; index.html carries it for the first paint. */
+export const APP_NAME = "Arc's Library";
+
 const en = {
   library: "Library",
   librarySub: "Novels in translation",

@@ -20,7 +20,7 @@ export function NovelRoute({
   const manifest = useResource(entry.slug, () => loadManifest(entry.slug));
   if (manifest.status !== "ok")
     return (
-      <Frame lang={lang}>
+      <Frame>
         <Status
           lang={lang}
           {...(manifest.status === "error" ? { error: manifest.error, retry: manifest.retry } : {})}

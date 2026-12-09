@@ -13,7 +13,7 @@ import { Titles } from "@/src/components/Titles/Titles.tsx";
 import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { cx } from "@/src/lib/cx.ts";
-import { chapterLabel, strings } from "@/src/lib/i18n.ts";
+import { APP_NAME, chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { store, useView } from "@/src/state/store.ts";
 import { ChapterList } from "@/src/pages/NovelPage/ChapterList.tsx";
@@ -37,7 +37,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   const chosenVolume = novel.volumes.find((v) => v.key === chosen);
 
   useEffect(() => {
-    document.title = ja ? novel.title.ja : novel.title.en;
+    document.title = `${ja ? novel.title.ja : novel.title.en} · ${APP_NAME}`;
   }, [ja, novel.title]);
 
   return (

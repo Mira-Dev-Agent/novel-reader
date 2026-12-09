@@ -29,7 +29,7 @@ export function App() {
   if (library.status !== "ok")
     return (
       <LibraryContext value={library.status}>
-        <Frame lang={lang}>
+        <Frame>
           <Status
             lang={lang}
             {...(library.status === "error" ? { error: library.error, retry: library.retry } : {})}
