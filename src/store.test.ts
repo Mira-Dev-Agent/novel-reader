@@ -201,28 +201,36 @@ describe("SyncStore", () => {
     });
   });
 
-  it("keeps and sends a change when the state can't be saved", async () => {
-    const fake = server();
+  it("keeps a change it can't save pending and saves and sends it once saving works", async () => {
+    vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const storage = {
-      getItem: () => null,
-      setItem: () => {
-        throw new DOMException("full", "QuotaExceededError");
+    const shared = memoryStorage();
+    let blocked = true;
+    const flaky = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
       },
     };
-    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    const fake = server();
+    const store = new SyncStore({ fetch: fake.fetch, storage: flaky, newId, withLock });
     store.setCurrent("novel", "d");
+    await vi.advanceTimersByTimeAsync(0);
     expect(store.getView().current).toEqual({ novel: "d" });
-    await vi.waitFor(() => {
-      expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
+    expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    blocked = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fake.calls.find((c) => c.method === "PUT")).toMatchObject({
+      path: "/api/sync/novels/novel/current",
     });
-    expect(fake.calls[0]).toMatchObject({ method: "PUT", path: "/api/sync/novels/novel/current" });
     warn.mockRestore();
   });
 });
 
 describe("SyncStore saving", () => {
-  it("keeps a tab's changes in memory after a failed save and rejoins storage once it works", () => {
+  it("saves a pending change when storage recovers while still offline", async () => {
+    vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const shared = memoryStorage();
     let blocked = true;
@@ -238,20 +246,12 @@ describe("SyncStore saving", () => {
     const tabB = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
     tabA.setCurrent("novel", "a1");
     tabB.setCover("novel", "vol2");
-    expect(tabA.getView().current).toEqual({ novel: "a1" });
-    expect(
-      new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock }).getView().current,
-    ).toEqual({});
-
-    // Once saving works again, tab A's next change brings its queued changes into shared storage.
+    await vi.advanceTimersByTimeAsync(0);
     blocked = false;
-    tabA.setRead("novel", ["x"], "read");
+    // The retry saves the pending change even though sending still fails.
+    await vi.advanceTimersByTimeAsync(2_000);
     const reloaded = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
-    expect(reloaded.getView()).toMatchObject({
-      covers: { novel: "vol2" },
-      current: { novel: "a1" },
-      read: { novel: { x: "read" } },
-    });
+    expect(reloaded.getView()).toMatchObject({ covers: { novel: "vol2" }, current: { novel: "a1" } });
     warn.mockRestore();
   });
 
@@ -292,37 +292,6 @@ describe("SyncStore saving", () => {
     tabA.setCover("novel", "vol2");
     const reloaded = new SyncStore({ fetch: newer.fetch, storage: shared, newId, withLock });
     expect(reloaded.getView().current).toEqual({ novel: "b" });
-    warn.mockRestore();
-  });
-});
-
-describe("SyncStore unsaved pulls", () => {
-  it("keeps a pulled state it couldn't save while offline", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const storage = {
-      getItem: () => null,
-      setItem: () => {
-        throw new DOMException("full", "QuotaExceededError");
-      },
-    };
-    let offline = false;
-    const state: SyncState = {
-      settings: null,
-      covers: [],
-      current: [{ slug: "novel", chapter: "c", updatedAt: 3 }],
-      read: [],
-    };
-    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
-      if (offline) return Promise.reject(new TypeError("offline"));
-      if ((init?.method ?? "GET") === "GET") return Promise.resolve(Response.json(state));
-      return Promise.resolve(new Response(null, { status: 204 }));
-    }) as typeof fetch;
-    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
-    await store.sync();
-    offline = true;
-    store.setSettings({ size: 20 });
-    expect(store.getView().current).toEqual({ novel: "c" });
-    expect(store.getView().settings.size).toBe(20);
     warn.mockRestore();
   });
 });

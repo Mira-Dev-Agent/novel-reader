@@ -14,8 +14,10 @@
  * first, so tabs add to one shared outbox instead of overwriting each other's; other tabs pick the change
  * up from the `storage` event. A new change shows at once from memory while it waits for that lock. Network
  * requests never run under that lock. A second lock lets only one tab send at a time, always the oldest
- * change first. If the state can't be saved (storage full or blocked), this tab keeps working from its
- * in-memory copy. Accepted changes are compacted to the latest value per field, so the list stays bounded. A change the server rejects as
+ * change first. If a new change can't be saved (storage full or blocked), it stays in this tab's pending
+ * list, which the view already shows, and every later save, sync, retry or wake tries again; it is sent
+ * once it is saved. Accepted changes are compacted to the latest value per field, so the list stays
+ * bounded. A change the server rejects as
  * malformed (400, 413, 422) is dropped; any other failure leaves it queued and retries with a growing delay.
  * Once the outbox is empty the store fetches the server state, which also brings in other devices' changes.
  */
@@ -110,9 +112,12 @@ export class SyncStore {
   private requestsWhileBusy = 0;
   private retryDelay = MIN_RETRY;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
-  /** The state when there is no shared storage, or after this tab stopped using it. */
+  /** The state when there is no shared storage. */
   private memory: Saved = empty();
-  /** Changes made in this tab that are waiting for the state lock to be saved. */
+  /**
+   * Changes made in this tab that aren't saved yet: waiting for the state lock, or kept after a failed save
+   * until a save works. They are shown on top of the saved state.
+   */
   private pending: Mutation[] = [];
   private view: View;
   private readonly listeners = new Set<() => void>();
@@ -121,12 +126,6 @@ export class SyncStore {
   private readonly fetchImpl: typeof fetch;
   /** Storage shared with other tabs, or null when there is none. */
   private readonly storage: KeyValueStorage | null;
-  /**
-   * True after a save to shared storage failed (storage full or blocked). While detached, this tab keeps its
-   * state in `memory` and syncs with the server on its own, like a separate device. Every later write first
-   * tries to rejoin shared storage (see `reattach`).
-   */
-  private detached = false;
   private readonly newId: () => string;
   private readonly withLock: <T>(name: string, task: () => Promise<T>) => Promise<T>;
 
@@ -195,27 +194,38 @@ export class SyncStore {
     const now = Date.now();
     this.pending.push(...mutations.map((m) => ({ ...m, at: m.at ?? now })));
     this.refresh();
-    void this.withLock(STATE_LOCK, () => {
+    void this.savePending().then(() => this.sync());
+  }
+
+  /**
+   * Moves pending changes into the shared outbox under the state lock. If the save fails they stay pending,
+   * in order and ahead of any changes made since, for the next attempt.
+   */
+  private savePending(): Promise<void> {
+    return this.withLock(STATE_LOCK, () => {
       const batch = this.pending;
-      this.pending = [];
-      this.write((saved) => {
-        saved.outbox.push(...batch);
-      });
+      if (batch.length) {
+        this.pending = [];
+        if (
+          !this.write((saved) => {
+            saved.outbox.push(...batch);
+          })
+        ) {
+          this.pending = [...batch, ...this.pending];
+          this.refresh();
+        }
+      }
       return Promise.resolve();
-    }).then(() => this.sync());
+    });
   }
 
   // -------------------------------------------------------------------------------------------------------
   // Saved state
 
   private load(): Saved {
-    if (!this.storage || this.detached) return structuredClone(this.memory);
-    return this.readShared(this.storage);
-  }
-
-  private readShared(storage: KeyValueStorage): Saved {
+    if (!this.storage) return structuredClone(this.memory);
     try {
-      const raw = storage.getItem(STORAGE_KEY);
+      const raw = this.storage.getItem(STORAGE_KEY);
       if (!raw) return empty();
       const parsed = Saved.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : empty();
@@ -227,52 +237,27 @@ export class SyncStore {
 
   /**
    * Re-reads the saved state, changes it and writes it back, then refreshes the view. Callers hold the
-   * state lock, so no other tab writes in between.
+   * state lock, so no other tab writes in between. Returns false, changing nothing, when the state can't be
+   * saved; callers decide whether to retry.
    */
-  private write(change: (saved: Saved) => void): void {
-    if (this.detached) this.reattach();
+  private write(change: (saved: Saved) => void): boolean {
     const saved = this.load();
     change(saved);
-    if (this.storage && !this.detached) {
+    if (this.storage) {
       try {
         this.storage.setItem(STORAGE_KEY, JSON.stringify(saved));
       } catch {
-        console.warn("Couldn't save the reading state; keeping it in this tab until saving works again");
-        this.detached = true;
-        this.memory = saved;
+        console.warn("Couldn't save the reading state");
+        return false;
       }
     } else this.memory = saved;
     this.refresh(saved);
+    return true;
   }
 
-  /**
-   * Rejoins shared storage after a failed save, if saving works again. The shared state is kept as it is
-   * (other tabs may have changed it since), and this tab's queued changes that aren't in its outbox are
-   * added at the end, as a device coming back online would send them. Some of those may already have been
-   * sent by another tab; the server ignores a mutation id it has applied, so a resend is harmless. This
-   * tab's own snapshot and accepted changes are dropped: merging them could bring back values that are
-   * older than the shared ones, and the next pull replaces the snapshot anyway.
-   */
-  private reattach(): void {
-    if (!this.storage) return;
-    const shared = this.readShared(this.storage);
-    const known = new Set(shared.outbox.map((m) => m.id));
-    shared.outbox.push(...this.memory.outbox.filter((m) => !known.has(m.id)));
-    try {
-      this.storage.setItem(STORAGE_KEY, JSON.stringify(shared));
-    } catch {
-      return;
-    }
-    this.detached = false;
-    this.memory = empty();
-  }
-
-  /** Runs `change` on the saved state while holding the state lock. */
-  private locked(change: (saved: Saved) => void): Promise<void> {
-    return this.withLock(STATE_LOCK, () => {
-      this.write(change);
-      return Promise.resolve();
-    });
+  /** Runs `change` on the saved state while holding the state lock; false when it couldn't be saved. */
+  private locked(change: (saved: Saved) => void): Promise<boolean> {
+    return this.withLock(STATE_LOCK, () => Promise.resolve(this.write(change)));
   }
 
   /** Recomputes the view from the saved state (also called when another tab changed it). */
@@ -295,7 +280,9 @@ export class SyncStore {
     this.clearRetry();
     let ok: boolean;
     try {
-      ok = await this.withLock(SEND_LOCK, () => this.drain());
+      // Changes a failed save left pending are saved first, whether or not the network is up.
+      await this.savePending();
+      ok = (await this.withLock(SEND_LOCK, () => this.drain())) && !this.pending.length;
     } finally {
       this.draining = false;
     }
@@ -316,20 +303,23 @@ export class SyncStore {
       const result = expired ? "drop" : await this.send(sent);
       if (result === "retry") return false;
       if (result === "drop") console.warn("Sync change rejected and dropped", sent);
-      await this.locked((saved) => {
+      const recorded = await this.locked((saved) => {
         saved.outbox = saved.outbox.filter((m) => m.id !== sent.id);
         if (result === "ok") saved.acked = compact([...saved.acked, sent]);
       });
+      // The change stays queued; resending it later is harmless because the server applies each id once.
+      if (!recorded) return false;
     }
     // Accepted changes recorded before this request are in the state it returns.
     const included = new Set(this.load().acked.map((m) => m.id));
     const state = await this.pull();
     if (!state) return false;
-    await this.locked((saved) => {
+    // If this can't be saved the stored snapshot and acked list stay as they were, still consistent with
+    // each other, and the next pull tries again.
+    return this.locked((saved) => {
       saved.snapshot = state;
       saved.acked = saved.acked.filter((m) => !included.has(m.id));
     });
-    return true;
   }
 
   private async send(m: Mutation): Promise<SendResult> {
