@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.0 — 2026-12-10
+
+- **Scrolling:** the top bar stays at the top of the window and only the page content scrolls, in its own area below it, so the scrollbar starts under the bar. Back, Forward and reload return to the place on the page where the reader left it, and keyboard scrolling works without clicking into the page first.
+
 ## 1.2.0 — 2026-12-10
 
 - **Strike-through text:** inline text and translator's-note anchors can be struck through (an optional `s` flag on text runs), for example sold-out items in an author's shop list. Chapters that use it need this version to be read.
