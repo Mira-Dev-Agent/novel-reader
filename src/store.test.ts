@@ -222,8 +222,7 @@ describe("SyncStore", () => {
 });
 
 describe("SyncStore saving", () => {
-  it("keeps another tab's changes when a tab recovers from failed saves", () => {
-    const fake = server({ fail: true });
+  it("keeps working in memory after a failed save and leaves other tabs' state alone", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const shared = memoryStorage();
     let blocked = true;
@@ -234,18 +233,28 @@ describe("SyncStore saving", () => {
         shared.setItem(key, value);
       },
     };
-    const tabA = new SyncStore({ fetch: fake.fetch, storage: flaky, newId, withLock });
-    const tabB = new SyncStore({ fetch: fake.fetch, storage: shared, newId, withLock });
+    const offline = server({ fail: true });
+    const online = server();
+    let live = offline.fetch;
+    const switchable = ((...args: Parameters<typeof fetch>) => live(...args)) as typeof fetch;
+    const tabA = new SyncStore({ fetch: switchable, storage: flaky, newId, withLock });
+    const tabB = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
     tabA.setCurrent("novel", "a1");
     tabB.setCover("novel", "vol2");
     blocked = false;
     tabA.setRead("novel", ["x"], "read");
-    const reloaded = new SyncStore({ fetch: fake.fetch, storage: shared, newId, withLock });
-    expect(reloaded.getView()).toMatchObject({
-      covers: { novel: "vol2" },
-      current: { novel: "a1" },
-      read: { novel: { x: "read" } },
-    });
+    // Tab A keeps its own changes and no longer writes to shared storage.
+    expect(tabA.getView()).toMatchObject({ current: { novel: "a1" }, read: { novel: { x: "read" } } });
+    const reloaded = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
+    expect(reloaded.getView()).toMatchObject({ covers: { novel: "vol2" }, current: {}, read: {} });
+
+    // Tab A still sends its changes to the server itself.
+    live = online.fetch;
+    await tabA.sync();
+    expect(online.calls.filter((c) => c.method !== "GET").map((c) => c.path)).toEqual([
+      "/api/sync/novels/novel/current",
+      "/api/sync/novels/novel/read",
+    ]);
     warn.mockRestore();
   });
 
