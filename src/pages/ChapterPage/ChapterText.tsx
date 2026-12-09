@@ -1,18 +1,18 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
-import { richOf } from "@shared/content.ts";
-import type { ChapterEntry, ChapterFile, Lang, NovelManifest } from "@shared/schema.ts";
-import { AnchorScope, firstAnchors } from "@/components/blocks/anchors.tsx";
-import { Blocks } from "@/components/blocks/Blocks.tsx";
-import { TlNotes } from "@/components/blocks/TlNotes.tsx";
-import { Status } from "@/components/Status/Status.tsx";
-import { TlTip } from "@/components/TlTip/TlTip.tsx";
-import { useResource } from "@/hooks/useResource.ts";
-import { loadChapter } from "@/lib/content.ts";
-import { cx } from "@/lib/cx.ts";
-import { chapterTitle, strings } from "@/lib/i18n.ts";
-import { store } from "@/state/store.ts";
-import { Missing } from "@/pages/ChapterPage/Missing.tsx";
-import styles from "@/pages/ChapterPage/ChapterText.module.css";
+import { richOf } from "@/shared/content.ts";
+import type { ChapterEntry, ChapterFile, Lang, NovelManifest } from "@/shared/schema.ts";
+import { AnchorScope, firstAnchors } from "@/src/components/blocks/anchors.tsx";
+import { Blocks } from "@/src/components/blocks/Blocks.tsx";
+import { TlNotes } from "@/src/components/blocks/TlNotes.tsx";
+import { Status } from "@/src/components/Status/Status.tsx";
+import { TlTip } from "@/src/components/TlTip/TlTip.tsx";
+import { useResource } from "@/src/hooks/useResource.ts";
+import { loadChapter } from "@/src/lib/content.ts";
+import { cx } from "@/src/lib/cx.ts";
+import { chapterTitle, strings } from "@/src/lib/i18n.ts";
+import { store } from "@/src/state/store.ts";
+import { Missing } from "@/src/pages/ChapterPage/Missing.tsx";
+import styles from "@/src/pages/ChapterPage/ChapterText.module.css";
 
 /** The article's per-language typography classes. */
 const LANG_CLASS: Readonly<Record<Lang, string>> = { en: styles.en, ja: styles.ja };

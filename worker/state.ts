@@ -9,7 +9,7 @@
  * stamped with the server's clock, and the newest write wins.
  */
 import { DurableObject } from "cloudflare:workers";
-import { DEFAULT_SETTINGS, Settings, type SettingsPatch, type SyncState } from "@shared/sync.ts";
+import { DEFAULT_SETTINGS, Settings, type SettingsPatch, type SyncState } from "@/shared/sync.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (

@@ -1,6 +1,6 @@
-import type { Lang, LibraryEntry } from "@shared/schema.ts";
-import { cx } from "@/lib/cx.ts";
-import styles from "@/components/Titles/Titles.module.css";
+import type { Lang, LibraryEntry } from "@/shared/schema.ts";
+import { cx } from "@/src/lib/cx.ts";
+import styles from "@/src/components/Titles/Titles.module.css";
 
 type Title = LibraryEntry["title"];
 

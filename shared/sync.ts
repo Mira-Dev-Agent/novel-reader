@@ -7,7 +7,7 @@
  * Server timestamps (`updatedAt`, milliseconds) decide which change is newest; device clocks never do.
  */
 import { z } from "zod";
-import { ChapterId, CoverKey, SLUG_PATTERN, Slug } from "@shared/schema.ts";
+import { ChapterId, CoverKey, SLUG_PATTERN, Slug } from "@/shared/schema.ts";
 
 export const THEMES = ["system", "light", "sepia", "dark"] as const;
 export const FONTS = ["serif", "sans"] as const;

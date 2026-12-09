@@ -4,7 +4,7 @@
  * `ReadingState` Durable Object (state.ts), which skips a change whose mutation id it has already applied.
  */
 import type { z } from "zod";
-import { SLUG_PATTERN } from "@shared/schema.ts";
+import { SLUG_PATTERN } from "@/shared/schema.ts";
 import {
   CoverBody,
   CurrentBody,
@@ -12,9 +12,9 @@ import {
   SYNC_PATH,
   SettingsBody,
   type SyncState,
-} from "@shared/sync.ts";
-import { json, noContent } from "@worker/http.ts";
-import type { Change } from "@worker/state.ts";
+} from "@/shared/sync.ts";
+import { json, noContent } from "@/worker/http.ts";
+import type { Change } from "@/worker/state.ts";
 
 /** Largest request body accepted; a full read-mark batch is well under this. */
 const MAX_BODY = 128 * 1024;

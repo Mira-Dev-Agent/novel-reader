@@ -1,4 +1,4 @@
-import type { ChapterEntry } from "@shared/schema.ts";
+import type { ChapterEntry } from "@/shared/schema.ts";
 
 export type SelectAction = "all" | "none" | "read" | "unread" | "upToLatest";
 export const SELECT_ACTIONS: readonly SelectAction[] = ["all", "none", "read", "unread", "upToLatest"];

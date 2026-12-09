@@ -1,4 +1,4 @@
-import { version } from "@root/package.json";
+import { version } from "@/package.json";
 
 /**
  * App version, read from package.json (the single source of truth) at build time. A named import lets the

@@ -1,6 +1,6 @@
-import type { SocialPost } from "@shared/schema.ts";
-import { Lines } from "@/components/blocks/Lines.tsx";
-import styles from "@/components/blocks/blocks.module.css";
+import type { SocialPost } from "@/shared/schema.ts";
+import { Lines } from "@/src/components/blocks/Lines.tsx";
+import styles from "@/src/components/blocks/blocks.module.css";
 
 /** Social-media post cards; several cards in one block form a reply chain. */
 export function Social({ posts }: { posts: readonly SocialPost[] }) {

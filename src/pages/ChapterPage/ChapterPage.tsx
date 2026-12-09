@@ -8,19 +8,19 @@
  *   marked unread by hand during this session. Placeholder pages (no text in this language) never mark.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { chapterNav } from "@shared/content.ts";
-import type { Lang, NovelManifest } from "@shared/schema.ts";
-import { TopBar } from "@/components/TopBar/TopBar.tsx";
-import { chapterLabel, strings } from "@/lib/i18n.ts";
-import { Link } from "@/lib/router.tsx";
-import { store, useView } from "@/state/store.ts";
-import { cx } from "@/lib/cx.ts";
-import { ChapterNav } from "@/pages/ChapterPage/ChapterNav.tsx";
-import { ChapterText, type KeptScroll } from "@/pages/ChapterPage/ChapterText.tsx";
-import { Missing } from "@/pages/ChapterPage/Missing.tsx";
-import styles from "@/pages/ChapterPage/ChapterPage.module.css";
-import { Progress } from "@/pages/ChapterPage/Progress.tsx";
-import { Toc } from "@/pages/ChapterPage/Toc.tsx";
+import { chapterNav } from "@/shared/content.ts";
+import type { Lang, NovelManifest } from "@/shared/schema.ts";
+import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
+import { chapterLabel, strings } from "@/src/lib/i18n.ts";
+import { Link } from "@/src/lib/router.tsx";
+import { store, useView } from "@/src/state/store.ts";
+import { cx } from "@/src/lib/cx.ts";
+import { ChapterNav } from "@/src/pages/ChapterPage/ChapterNav.tsx";
+import { ChapterText, type KeptScroll } from "@/src/pages/ChapterPage/ChapterText.tsx";
+import { Missing } from "@/src/pages/ChapterPage/Missing.tsx";
+import styles from "@/src/pages/ChapterPage/ChapterPage.module.css";
+import { Progress } from "@/src/pages/ChapterPage/Progress.tsx";
+import { Toc } from "@/src/pages/ChapterPage/Toc.tsx";
 
 export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string }) {
   const view = useView();
