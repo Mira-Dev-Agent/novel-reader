@@ -152,6 +152,11 @@ export function partTitle(part: Part, lang: Lang): string {
   return lang === "en" ? (part.title.en ?? part.title.ja) : part.title.ja;
 }
 
+/** Whether `partTitle` gives the Japanese title, so the heading can be marked `lang="ja"`. */
+export function partIsJa(part: Part, lang: Lang): boolean {
+  return lang === "ja" || part.title.en === undefined;
+}
+
 /** Full chapter label, e.g. "Chapter 7: A Title" or "7話　題名". */
 export function chapterLabel(entry: ChapterEntry, lang: Lang): string {
   const title = chapterTitle(entry, lang);

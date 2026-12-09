@@ -79,7 +79,7 @@
   flex: none;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: left;
 }
 .toc li .read {
   margin-left: auto;

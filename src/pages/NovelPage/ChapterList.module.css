@@ -24,7 +24,7 @@
   width: 48px;
   flex: none;
   color: var(--muted);
-  text-align: right;
+  text-align: left;
   font-variant-numeric: tabular-nums;
 }
 .chapters .tick {

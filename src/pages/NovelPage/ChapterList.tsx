@@ -2,7 +2,7 @@ import { useState, type ChangeEvent } from "react";
 import { chapterGroups } from "@/shared/content.ts";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
-import { chapterNumber, chapterTitle, partTitle, strings } from "@/src/lib/i18n.ts";
+import { chapterNumber, chapterTitle, partIsJa, partTitle, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { store } from "@/src/state/store.ts";
 import { SectionHeading } from "@/src/pages/NovelPage/SectionHeading.tsx";
@@ -82,9 +82,12 @@ export function ChapterList({
       </div>
       <div className={cx(styles.chapterGroups, editing && styles.editing)}>
         {groups.map((group) => (
-          <section key={group.part?.first ?? ""} className={styles.group}>
+          <div key={group.part?.first ?? ""} className={styles.group}>
             {group.part && (
-              <h3 className={cx(styles.partHeading, lang === "ja" && styles.ja)}>
+              <h3
+                className={cx(styles.partHeading, partIsJa(group.part, lang) && styles.ja)}
+                lang={partIsJa(group.part, lang) ? "ja" : undefined}
+              >
                 {partTitle(group.part, lang)}
               </h3>
             )}
@@ -127,7 +130,7 @@ export function ChapterList({
                 );
               })}
             </ul>
-          </section>
+          </div>
         ))}
       </div>
       {editing && (

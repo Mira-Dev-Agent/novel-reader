@@ -75,4 +75,21 @@ describe("contents page edit mode", () => {
     expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
     expect(screen.getAllByRole("img", { name: "Read" })).toHaveLength(3);
   });
+
+  it("shows part headings and selects a range across them", () => {
+    const parts = [
+      { title: { en: "Part One", ja: "第一部" }, first: "b" },
+      { title: { ja: "第二部" }, first: "d" },
+    ];
+    render(<NovelPage entry={entry} novel={{ ...novel, parts }} />);
+    expect(screen.getByRole("heading", { level: 3, name: "Part One" })).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 3, name: "第二部" }).getAttribute("lang")).toBe("ja");
+    expect(screen.getAllByRole("heading", { level: 3 })).toHaveLength(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    const boxes = screen.getAllByRole<HTMLInputElement>("checkbox");
+    fireEvent.click(boxes[0] as HTMLInputElement);
+    fireEvent.click(boxes[4] as HTMLInputElement, { shiftKey: true });
+    expect(boxes.map((box) => box.checked)).toEqual([true, true, true, true, true]);
+  });
 });

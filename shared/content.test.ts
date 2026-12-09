@@ -363,6 +363,12 @@ describe("parts", () => {
     ]);
   });
 
+  it("rejects two parts starting at the same chapter and an empty title, and accepts no parts", () => {
+    expect(parseManifest({ ...manifest, parts: [part("007", "a"), part("007", "b")] }).ok).toBe(false);
+    expect(parseManifest({ ...manifest, parts: [part("007", "")] }).ok).toBe(false);
+    expect(parseManifest({ ...manifest, parts: [] }).ok).toBe(true);
+  });
+
   it("groups chapters under parts, with leading chapters untitled", () => {
     const groups = chapterGroups({ ...manifest, parts: [part("006-4.5-a", "a")] });
     expect(groups.map((g) => [g.part?.title.ja ?? null, g.chapters.map((c) => c.index)])).toEqual([
