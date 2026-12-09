@@ -10,7 +10,9 @@
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    // API paths always run Worker code, so they can't fall through to the app shell.
-    "run_worker_first": ["/api", "/api/*"],
+    // API paths and the access-denied page always run Worker code, so they never fall through to the app shell.
+    "run_worker_first": ["/api", "/api/*", "/access-denied"],
   },
+  // Reading-state database. Access, owner and bucket settings are Worker secrets, never in this file.
+  "d1_databases": [{ "binding": "DB", "database_name": "novel-reader", "migrations_dir": "migrations" }],
 }
