@@ -27,7 +27,7 @@ export function LibraryPage({ library }: { library: Library }) {
       <section className={cx("page", styles.library)}>
         <h1>{t.library}</h1>
         <p className={styles.sub}>{t.librarySub}</p>
-        {/* Filters as the user types, so submitting (Enter) only keeps the page from reloading. */}
+        {/* Filters as the query changes, so submitting (Enter) only keeps the page from reloading. */}
         <form
           role="search"
           onSubmit={(e) => {
@@ -47,7 +47,7 @@ export function LibraryPage({ library }: { library: Library }) {
         </form>
         {/* Live region: announces the match count, or that nothing matches, as the query changes. */}
         <p className={styles.count} role="status">
-          {query.trim() ? (novels.length ? t.matches(novels.length) : t.noMatches) : ""}
+          {query.trim() ? (novels.length > 0 ? t.matches(novels.length) : t.noMatches) : ""}
         </p>
         <div className={styles.shelf}>
           {novels.map((entry) => (
