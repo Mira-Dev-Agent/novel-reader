@@ -14,8 +14,8 @@ import {
   parseLibrary,
   parseManifest,
   type ParseResult,
-} from "../shared/content.ts";
-import type { ChapterFile, Lang, Library, NovelManifest } from "../shared/schema.ts";
+} from "../../shared/content.ts";
+import type { ChapterFile, Lang, Library, NovelManifest } from "../../shared/schema.ts";
 
 export const CONTENT_PATH = "/api/content/";
 

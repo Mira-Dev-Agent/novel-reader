@@ -23,7 +23,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
-import { ChapterId, CoverKey, Slug } from "../shared/schema.ts";
+import { ChapterId, CoverKey, Slug } from "../../shared/schema.ts";
 import {
   DEFAULT_SETTINGS,
   MAX_BATCH,
@@ -33,7 +33,7 @@ import {
   SyncState,
   syncPaths,
   type Settings,
-} from "../shared/sync.ts";
+} from "../../shared/sync.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
 const Stamp = z.number().optional();

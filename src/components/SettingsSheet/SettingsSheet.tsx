@@ -1,0 +1,102 @@
+import { useEffect, useRef, type RefObject } from "react";
+import { FONTS, LEADINGS, THEMES } from "../../../shared/sync.ts";
+import { strings } from "../../lib/i18n.ts";
+import { APP_VERSION } from "../../lib/version.ts";
+import { store, useView } from "../../state/store.ts";
+import { Segmented } from "../Segmented/Segmented.tsx";
+
+/** Reading settings: a bottom sheet on phones and a popover under the bar on wider screens. */
+export function SettingsSheet({
+  open,
+  toggle,
+  onClose,
+}: {
+  open: boolean;
+  toggle: RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+}) {
+  const { settings } = useView();
+  const t = strings(settings.lang);
+  const ref = useRef<HTMLDivElement>(null);
+
+  // Closes on Escape or a press outside the sheet (the settings button toggles it itself).
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const onDown = (e: PointerEvent) => {
+      const target = e.target instanceof Element ? e.target : null;
+      if (target && !ref.current?.contains(target) && !toggle.current?.contains(target)) onClose();
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onDown);
+    };
+  }, [open, onClose, toggle]);
+
+  return (
+    <div
+      ref={ref}
+      className={open ? "sheet open" : "sheet"}
+      role="dialog"
+      aria-label={t.settings}
+      aria-hidden={!open}
+      inert={!open}
+    >
+      <h2>{t.settings}</h2>
+      <div className="row">
+        <span className="row-label">{t.theme}</span>
+        <Segmented
+          options={THEMES}
+          value={settings.theme}
+          label={(o) => t.themes[o]}
+          onPick={(theme) => {
+            store.setSettings({ theme });
+          }}
+        />
+      </div>
+      <div className="row">
+        <span className="row-label">{t.typeface}</span>
+        <Segmented
+          options={FONTS}
+          value={settings.font}
+          label={(o) => t.fonts[o]}
+          onPick={(font) => {
+            store.setSettings({ font });
+          }}
+        />
+      </div>
+      <div className="row">
+        <label className="row-label" htmlFor="text-size">
+          {t.textSize} <span>{settings.size}px</span>
+        </label>
+        <input
+          id="text-size"
+          type="range"
+          min={14}
+          max={26}
+          step={1}
+          value={settings.size}
+          onChange={(e) => {
+            store.setSettings({ size: Number(e.target.value) });
+          }}
+        />
+      </div>
+      <div className="row">
+        <span className="row-label">{t.lineSpacing}</span>
+        <Segmented
+          options={LEADINGS}
+          value={settings.leading}
+          label={(o) => (o === "2" ? "2.0" : o)}
+          onPick={(leading) => {
+            store.setSettings({ leading });
+          }}
+        />
+      </div>
+      <p className="version">{t.version(APP_VERSION)}</p>
+    </div>
+  );
+}

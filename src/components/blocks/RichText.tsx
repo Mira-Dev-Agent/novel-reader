@@ -1,0 +1,57 @@
+/**
+ * Inline runs as React elements. Content is only ever rendered as text and React elements, never as HTML,
+ * and links are limited by the schema to absolute https URLs.
+ */
+import { useContext, type ReactNode } from "react";
+import type { Run } from "../../../shared/schema.ts";
+import { FirstAnchors } from "./anchors.tsx";
+
+function styled(node: ReactNode, run: { b?: true | undefined; i?: true | undefined }): ReactNode {
+  let out = node;
+  if (run.i) out = <i>{out}</i>;
+  if (run.b) out = <b>{out}</b>;
+  return out;
+}
+
+function RunView({ run }: { run: Run }) {
+  const anchors = useContext(FirstAnchors);
+  switch (run.k) {
+    case "t":
+      return styled(run.text, run);
+    case "fn":
+      return <sup className="fn">{run.n}</sup>;
+    case "a":
+      return (
+        <a href={run.href} target="_blank" rel="noopener noreferrer">
+          {run.i ? <i>{run.text}</i> : run.text}
+        </a>
+      );
+    case "tl":
+      // Focusable so keyboard users can open the note tip; the number links to the compiled note.
+      return (
+        <span
+          className="tl"
+          tabIndex={0}
+          data-tl={run.n}
+          id={anchors.has(run) ? `tlref-${String(run.n)}` : undefined}
+        >
+          {styled(run.text, run)}
+          <sup>
+            <a href={`#tl-${String(run.n)}`} tabIndex={-1}>
+              {run.n}
+            </a>
+          </sup>
+        </span>
+      );
+  }
+}
+
+export function RichText({ runs }: { runs: readonly Run[] }) {
+  return (
+    <>
+      {runs.map((run, index) => (
+        <RunView key={index} run={run} />
+      ))}
+    </>
+  );
+}
