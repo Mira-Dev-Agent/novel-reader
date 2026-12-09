@@ -3,13 +3,15 @@
  * current address. Novel slugs are resolved through the library, so an alias or an unknown slug is replaced
  * in the address bar by the novel's own slug or by the library.
  */
-import { useEffect } from "react";
+import { useEffect, type ReactNode } from "react";
+import type { Library } from "@/shared/schema.ts";
 import { findNovel } from "@/shared/content.ts";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
 import { loadLibrary } from "@/src/lib/content.ts";
 import { parseRoute, usePath } from "@/src/lib/router.tsx";
 import { LibraryPage } from "@/src/pages/LibraryPage/LibraryPage.tsx";
+import { LibraryContext } from "@/src/state/library.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { Frame } from "@/src/app/Frame.tsx";
 import { NovelRoute } from "@/src/app/NovelRoute.tsx";
@@ -33,10 +35,14 @@ export function App() {
         />
       </Frame>
     );
-  if (route.page === "library") return <LibraryPage library={library.value} />;
+  // The library is shared through context so the site menu in every page's top bar can list the novels.
+  return <LibraryContext value={library.value}>{page(library.value)}</LibraryContext>;
 
-  const found = findNovel(library.value, route.slug);
-  if (!found) return <Redirect to={{ page: "library" }} />;
-  if (!found.canonical) return <Redirect to={{ ...route, slug: found.entry.slug }} />;
-  return <NovelRoute route={route} entry={found.entry} lang={lang} />;
+  function page(value: Library): ReactNode {
+    if (route.page === "library") return <LibraryPage library={value} />;
+    const found = findNovel(value, route.slug);
+    if (!found) return <Redirect to={{ page: "library" }} />;
+    if (!found.canonical) return <Redirect to={{ ...route, slug: found.entry.slug }} />;
+    return <NovelRoute route={route} entry={found.entry} lang={lang} />;
+  }
 }

@@ -7,7 +7,7 @@ import { strings } from "@/src/lib/i18n.ts";
 export function Frame({ lang, children }: { lang: Lang; children: ReactNode }) {
   return (
     <>
-      <TopBar title={strings(lang).library} home />
+      <TopBar title={strings(lang).library} />
       <section className="page">{children}</section>
     </>
   );

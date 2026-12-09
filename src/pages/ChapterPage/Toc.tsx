@@ -1,61 +1,29 @@
 import { useEffect, useRef } from "react";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
-import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
-import { ICONS } from "@/src/components/IconButton/icons.tsx";
 import { cx } from "@/src/lib/cx.ts";
 import { chapterNumber, chapterTitle, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { useView } from "@/src/state/store.ts";
 import styles from "@/src/pages/ChapterPage/Toc.module.css";
-import { useDrawerLayout } from "@/src/pages/ChapterPage/useDrawerLayout.ts";
 
-/** The contents sidebar: library and contents-page links, the novel's titles and the chapter list. */
-export function Toc({
-  novel,
-  id,
-  lang,
-  open,
-  onClose,
-}: {
-  novel: NovelManifest;
-  id: string;
-  lang: Lang;
-  open: boolean;
-  onClose: () => void;
-}) {
+/**
+ * A chapter page's section of the site menu: the novel's titles, translation progress, a link to the
+ * contents page and the chapter list with the open chapter marked and read chapters ticked.
+ */
+export function Toc({ novel, id, lang }: { novel: NovelManifest; id: string; lang: Lang }) {
   const t = strings(lang);
   const marks = useView().read[novel.slug] ?? {};
   const done = novel.chapters.filter((c) => c.langs.includes("en")).length;
   const currentRef = useRef<HTMLAnchorElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-  const drawer = useDrawerLayout();
 
-  // Moves focus into the drawer when it opens.
-  useEffect(() => {
-    if (open && drawer) closeRef.current?.focus();
-  }, [open, drawer]);
-
-  // Keeps the open chapter in view in the list.
+  // Keeps the open chapter in view in the menu, which stays mounted (and keeps its scroll) while closed.
   useEffect(() => {
     currentRef.current?.scrollIntoView({ block: "nearest" });
-  }, [id, open]);
+  }, [id]);
 
   return (
-    // A closed drawer is off screen; `inert` keeps its links out of the tab order and away from screen readers.
-    <nav className={cx(styles.toc, open && styles.open)} aria-label={t.contents} inert={drawer && !open}>
-      <IconButton
-        ref={closeRef}
-        className={styles.tocClose}
-        icon={ICONS.close}
-        label={t.closeContents}
-        onClick={onClose}
-      />
+    <section className={styles.toc} aria-label={t.contents}>
       <div className={styles.tocHead}>
-        <div className={styles.tocLinks}>
-          <Link href="/" onClick={onClose}>
-            ← {t.library}
-          </Link>
-        </div>
         {lang === "ja" ? (
           <>
             <div className={cx(styles.novelMain, styles.ja)} lang="ja">
@@ -84,7 +52,7 @@ export function Toc({
           </>
         )}
         <div className={styles.meta}>{t.translated(done, novel.chapters.length)}</div>
-        <Link className={styles.tocContents} href={`/${novel.slug}`} onClick={onClose}>
+        <Link className={styles.tocContents} href={`/${novel.slug}`}>
           {t.contentsPage} →
         </Link>
       </div>
@@ -103,7 +71,6 @@ export function Toc({
                 className={className}
                 aria-current={current ? "page" : undefined}
                 ref={current ? currentRef : undefined}
-                onClick={onClose}
               >
                 <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
                 <span>{chapterTitle(chapter, lang)}</span>
@@ -117,6 +84,6 @@ export function Toc({
           );
         })}
       </ol>
-    </nav>
+    </section>
   );
 }

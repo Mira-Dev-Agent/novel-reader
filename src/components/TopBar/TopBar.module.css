@@ -1,5 +1,5 @@
 /* Top bar: always visible, spanning the full width of the reading area.
-   Row 1 holds the contents button, chapter title and controls; row 2 the novel's titles. */
+   Row 1 holds the menu and home buttons, page title and controls; row 2 the novel's titles. */
 header.bar {
   position: sticky;
   top: 0;
@@ -77,11 +77,5 @@ header.bar {
 @media (max-width: 420px) {
   .lang button {
     padding: 6px 9px;
-  }
-}
-/* Hides the contents button once the contents list is a fixed sidebar (the same breakpoint as the sidebar in Toc.module.css). */
-@media (min-width: 1100px) {
-  .tocBtn {
-    display: none !important;
   }
 }
