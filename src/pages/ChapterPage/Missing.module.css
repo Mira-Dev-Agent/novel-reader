@@ -1,4 +1,4 @@
-/* Chapter navigation at the end of a chapter. */
+/* Notice shown in place of a chapter that is not translated or not in the contents. */
 .missing {
   text-align: center;
   font-family: var(--ui);

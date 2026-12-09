@@ -132,7 +132,7 @@
     width: 130px;
   }
 }
-.page .back {
+.back {
   display: inline-block;
   margin: 0 4px 16px;
   color: var(--accent);
