@@ -10,6 +10,14 @@
   background: var(--bg);
   cursor: pointer;
   font-size: 13px;
+  /* Mobile browsers flash a square tap-highlight box over a tapped button, ignoring its rounded corners. The
+     aria-pressed style below already acknowledges the tap, so the box is turned off. */
+  -webkit-tap-highlight-color: transparent;
+}
+/* Keyboard focus ring that follows the button's rounded corners. */
+.seg button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .seg button[aria-pressed="true"] {
   border-color: var(--accent);
