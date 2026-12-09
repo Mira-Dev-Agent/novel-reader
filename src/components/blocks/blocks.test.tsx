@@ -35,6 +35,42 @@ describe("Blocks", () => {
     expect(container.querySelector(`#tl-1 .${tl.back}`)?.getAttribute("href")).toBe("#tlref-1");
   });
 
+  it("strikes through text and noted text marked `s`", () => {
+    const blocks: Block[] = [
+      {
+        t: "p",
+        c: [
+          { k: "t", text: "Limited edition", s: true, b: true },
+          { k: "t", text: " sold out" },
+          { k: "tl", n: 1, text: "bonus", s: true },
+        ],
+      },
+    ];
+    const { container } = render(<Blocks blocks={blocks} lang="en" />);
+    const struck = [...container.querySelectorAll("s")].map((s) => s.textContent);
+    expect(struck).toEqual(["Limited edition", "bonus"]);
+    expect(container.querySelector("b > s")?.textContent).toBe("Limited edition");
+  });
+
+  it("underlines text and noted text marked `u`", () => {
+    const blocks: Block[] = [
+      {
+        t: "p",
+        c: [
+          { k: "t", text: "Current thread", u: true },
+          { k: "t", text: " " },
+          { k: "tl", n: 1, text: "Likes", u: true, s: true },
+        ],
+      },
+    ];
+    const { container } = render(<Blocks blocks={blocks} lang="en" />);
+    expect([...container.querySelectorAll("u")].map((u) => u.textContent)).toEqual([
+      "Current thread",
+      "Likes",
+    ]);
+    expect(container.querySelector("u > s")?.textContent).toBe("Likes");
+  });
+
   it("renders links as new-tab links and never as HTML", () => {
     const blocks: Block[] = [
       {
