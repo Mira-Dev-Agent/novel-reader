@@ -12,15 +12,18 @@ import styles from "@/src/components/SiteMenu/SiteMenu.module.css";
  * The site menu: a drawer from the left with Home and a Library submenu (one link per novel), followed by
  * any page-specific `children` (a chapter page puts the novel's chapter list there).
  *
- * The drawer stays mounted while closed so its scroll position survives, and is `inert` then so its links
- * are out of the tab order and hidden from screen readers. While open it takes focus, and Escape or a
- * press on the scrim closes it.
+ * While open the drawer is a modal dialog: it takes focus, scrolls the current page's entry into view,
+ * keeps Tab within itself, and closes on Escape, a press on the scrim, or a chosen link (including a link
+ * to the page already shown, which doesn't navigate). While closed it stays mounted, so its scroll
+ * position survives, and is `inert`, so its links are out of the tab order and hidden from screen readers.
  */
 export function SiteMenu({
+  id,
   open,
   onClose,
   children,
 }: {
+  id: string;
   open: boolean;
   onClose: () => void;
   children?: ReactNode;
@@ -33,17 +36,23 @@ export function SiteMenu({
   // The Library submenu starts expanded unless the page adds its own list below, which then gets the room.
   const [libraryOpen, setLibraryOpen] = useState(children === undefined);
   const closeRef = useRef<HTMLButtonElement>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
   const libraryId = useId();
 
-  // Moves focus into the drawer when it opens.
+  // On opening: focus moves into the drawer, and the last entry marked current (the open chapter on a
+  // chapter page, otherwise the current novel or Home) is scrolled into view.
   useEffect(() => {
-    if (open) closeRef.current?.focus();
+    if (!open) return;
+    closeRef.current?.focus();
+    const currents = drawerRef.current?.querySelectorAll('[aria-current="page"]');
+    currents?.[currents.length - 1]?.scrollIntoView({ block: "nearest" });
   }, [open]);
 
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
+      if (e.key === "Tab") wrapFocus(e);
     };
     document.addEventListener("keydown", onKey);
     return () => {
@@ -54,59 +63,90 @@ export function SiteMenu({
   return (
     <>
       <div className={cx(styles.scrim, open && styles.show)} onClick={onClose} aria-hidden="true" />
-      <nav className={cx(styles.drawer, open && styles.open)} aria-label={t.menu} inert={!open}>
-        <IconButton
-          ref={closeRef}
-          className={styles.close}
-          icon={ICONS.close}
-          label={t.closeMenu}
-          onClick={onClose}
-        />
-        <ul className={styles.nav}>
-          <li>
-            <Link className={styles.item} href="/" aria-current={path === "/" ? "page" : undefined}>
-              <Icon d={ICONS.home} />
-              {t.home}
-            </Link>
-          </li>
-          <li>
-            <button
-              type="button"
-              className={styles.item}
-              aria-expanded={libraryOpen}
-              aria-controls={libraryId}
-              onClick={() => {
-                setLibraryOpen((o) => !o);
-              }}
-            >
-              <Icon d={ICONS.book} />
-              {t.library}
-              <span className={cx(styles.chevron, libraryOpen && styles.turned)}>
-                <Icon d={ICONS.chevron} />
-              </span>
-            </button>
-            <ul id={libraryId} className={styles.sub} hidden={!libraryOpen}>
-              {library ? (
-                library.novels.map((novel) => {
-                  const href = `/${novel.slug}`;
-                  // The novel counts as current on its contents page and on each of its chapters.
-                  const here = path === href || path.startsWith(`${href}/`);
-                  return (
-                    <li key={novel.slug}>
-                      <Link className={styles.item} href={href} aria-current={here ? "page" : undefined}>
-                        {lang === "ja" ? novel.title.ja : novel.title.en}
-                      </Link>
-                    </li>
-                  );
-                })
-              ) : (
-                <li className={styles.note}>{t.loading}</li>
-              )}
-            </ul>
-          </li>
-        </ul>
+      <div
+        ref={drawerRef}
+        id={id}
+        className={cx(styles.drawer, open && styles.open)}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.menu}
+        inert={!open}
+        // Any chosen link closes the menu; links to another page would also close it by navigating.
+        onClick={(e) => {
+          if (e.target instanceof Element && e.target.closest("a")) onClose();
+        }}
+      >
+        <nav aria-label={t.menu}>
+          <IconButton
+            ref={closeRef}
+            className={styles.close}
+            icon={ICONS.close}
+            label={t.closeMenu}
+            onClick={onClose}
+          />
+          <ul className={styles.nav}>
+            <li>
+              <Link className={styles.item} href="/" aria-current={path === "/" ? "page" : undefined}>
+                <Icon d={ICONS.home} />
+                {t.home}
+              </Link>
+            </li>
+            <li>
+              <button
+                type="button"
+                className={styles.item}
+                aria-expanded={libraryOpen}
+                aria-controls={libraryId}
+                onClick={() => {
+                  setLibraryOpen((o) => !o);
+                }}
+              >
+                <Icon d={ICONS.book} />
+                {t.library}
+                <span className={cx(styles.chevron, libraryOpen && styles.turned)}>
+                  <Icon d={ICONS.chevron} />
+                </span>
+              </button>
+              <ul id={libraryId} className={styles.sub} hidden={!libraryOpen}>
+                {typeof library === "object" ? (
+                  library.novels.map((novel) => {
+                    const href = `/${novel.slug}`;
+                    // The novel counts as current on its contents page and on each of its chapters.
+                    const here = path === href || path.startsWith(`${href}/`);
+                    return (
+                      <li key={novel.slug}>
+                        <Link className={styles.item} href={href} aria-current={here ? "page" : undefined}>
+                          {lang === "ja" ? novel.title.ja : novel.title.en}
+                        </Link>
+                      </li>
+                    );
+                  })
+                ) : (
+                  <li className={styles.note}>{library === "error" ? t.libraryUnavailable : t.loading}</li>
+                )}
+              </ul>
+            </li>
+          </ul>
+        </nav>
         {children}
-      </nav>
+      </div>
     </>
   );
+
+  // Keeps Tab and Shift+Tab inside the open drawer, wrapping between its first and last controls.
+  function wrapFocus(e: KeyboardEvent) {
+    const focusable = drawerRef.current?.querySelectorAll<HTMLElement>("a[href], button:not([disabled])");
+    const visible = [...(focusable ?? [])].filter((el) => !el.closest("[hidden]"));
+    const first = visible[0];
+    const last = visible[visible.length - 1];
+    if (!first || !last) return;
+    const inside = drawerRef.current?.contains(document.activeElement) ?? false;
+    if (e.shiftKey && (document.activeElement === first || !inside)) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !inside)) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 }

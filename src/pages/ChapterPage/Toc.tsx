@@ -1,4 +1,3 @@
-import { useEffect, useRef } from "react";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { chapterNumber, chapterTitle, strings } from "@/src/lib/i18n.ts";
@@ -14,12 +13,6 @@ export function Toc({ novel, id, lang }: { novel: NovelManifest; id: string; lan
   const t = strings(lang);
   const marks = useView().read[novel.slug] ?? {};
   const done = novel.chapters.filter((c) => c.langs.includes("en")).length;
-  const currentRef = useRef<HTMLAnchorElement>(null);
-
-  // Keeps the open chapter in view in the menu, which stays mounted (and keeps its scroll) while closed.
-  useEffect(() => {
-    currentRef.current?.scrollIntoView({ block: "nearest" });
-  }, [id]);
 
   return (
     <section className={styles.toc} aria-label={t.contents}>
@@ -70,7 +63,6 @@ export function Toc({ novel, id, lang }: { novel: NovelManifest; id: string; lan
                 href={`/${novel.slug}/chapters/${chapter.id}`}
                 className={className}
                 aria-current={current ? "page" : undefined}
-                ref={current ? currentRef : undefined}
               >
                 <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
                 <span>{chapterTitle(chapter, lang)}</span>

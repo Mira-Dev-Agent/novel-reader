@@ -24,11 +24,13 @@ const renderBar = (extra?: string) =>
       <TopBar title="Title" menu={extra === undefined ? undefined : <p>{extra}</p>} />
     </LibraryContext>,
   );
-const menu = () => screen.getByRole("navigation", { name: "Menu", hidden: true });
+const menu = () => screen.getByRole("dialog", { name: "Menu", hidden: true });
 
 beforeEach(() => {
   vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
   history.replaceState(null, "", "/second/chapters/1");
+  // jsdom has no layout, so it lacks scrollIntoView.
+  Element.prototype.scrollIntoView = () => undefined;
 });
 afterEach(() => {
   cleanup();
@@ -80,5 +82,37 @@ describe("site menu", () => {
       navigate("/first");
     });
     expect(menu().hasAttribute("inert")).toBe(true);
+  });
+
+  it("closes when a link to the page already shown is chosen, returning focus to the menu button", () => {
+    renderBar();
+    const button = screen.getByRole("button", { name: "Menu" });
+    history.replaceState(null, "", "/second");
+    fireEvent.click(button);
+    fireEvent.click(within(menu()).getByRole("link", { name: "Novel second" }));
+    expect(location.pathname).toBe("/second");
+    expect(menu().hasAttribute("inert")).toBe(true);
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("keeps Tab inside the open menu", () => {
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    const close = within(menu()).getByRole("button", { name: "Close menu" });
+    const last = within(menu()).getByRole("link", { name: "Novel second" });
+    last.focus();
+    fireEvent.keyDown(document, { key: "Tab" });
+    expect(document.activeElement).toBe(close);
+    fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
+    expect(document.activeElement).toBe(last);
+  });
+
+  it("says when the library couldn't load", () => {
+    render(
+      <LibraryContext value="error">
+        <TopBar title="Title" />
+      </LibraryContext>,
+    );
+    expect(within(menu()).getByText("Couldn't load the library.")).toBeTruthy();
   });
 });

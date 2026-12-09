@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import type { Lang, LibraryEntry } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
@@ -42,6 +42,7 @@ export function TopBar({
   // it and it never stays open over the new page.
   const [menuOpenAt, setMenuOpenAt] = useState<string | null>(null);
   const menuOpen = menuOpenAt === path;
+  const menuId = useId();
 
   // Returns focus to the menu button when the menu is dismissed, so keyboard users stay in place.
   const closeMenu = useCallback(() => {
@@ -61,6 +62,7 @@ export function TopBar({
           icon={ICONS.menu}
           label={t.menu}
           expanded={menuOpen}
+          controls={menuId}
           onClick={() => {
             setMenuOpenAt(path);
           }}
@@ -124,7 +126,7 @@ export function TopBar({
         )}
       </header>
       {/* Outside the bar: its backdrop filter would make the bar the containing block of these fixed panels. */}
-      <SiteMenu open={menuOpen} onClose={closeMenu}>
+      <SiteMenu id={menuId} open={menuOpen} onClose={closeMenu}>
         {menu}
       </SiteMenu>
       <SettingsSheet

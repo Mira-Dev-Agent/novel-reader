@@ -28,12 +28,14 @@ export function App() {
 
   if (library.status !== "ok")
     return (
-      <Frame lang={lang}>
-        <Status
-          lang={lang}
-          {...(library.status === "error" ? { error: library.error, retry: library.retry } : {})}
-        />
-      </Frame>
+      <LibraryContext value={library.status}>
+        <Frame lang={lang}>
+          <Status
+            lang={lang}
+            {...(library.status === "error" ? { error: library.error, retry: library.retry } : {})}
+          />
+        </Frame>
+      </LibraryContext>
     );
   // The library is shared through context so the site menu in every page's top bar can list the novels.
   return <LibraryContext value={library.value}>{page(library.value)}</LibraryContext>;
