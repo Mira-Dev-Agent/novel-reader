@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { usePath } from "@/src/lib/router.tsx";
-import { SCROLL_ROOT_ID, saveScroll, savedScroll } from "@/src/lib/scroll.ts";
+import { SCROLL_ROOT_ID, saveScroll, savedScroll, setPendingRestore } from "@/src/lib/scroll.ts";
 import styles from "@/src/components/PageShell/PageShell.module.css";
 
 /** How long a restored position keeps being re-applied while content (such as chapter text) loads. */
 const RESTORE_WINDOW_MS = 3000;
-/** Delay after the last scroll event before the position is written to the history entry. */
-const SAVE_DELAY_MS = 150;
+/** Most often the position is written to the history entry while the reader scrolls. */
+const SAVE_INTERVAL_MS = 200;
 /** Reader input that means they are acting themselves, so a pending restore should stop. */
 const INPUT_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
@@ -16,16 +16,16 @@ const INPUT_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
  *
  * Browsers only remember the document's own scroll position for Back/Forward and reload, so this area keeps
  * its position itself:
- * - while the reader scrolls (and when the page is hidden or unloaded), the position is written to the current
- *   history entry's state;
- * - on mount and on every Back/Forward, the entry's saved position is restored. Content that loads afterwards
- *   grows the page, so the position is re-applied as the content resizes, until it is reached, the reader
- *   acts anywhere on the page, or a few seconds pass. Saving is paused meanwhile, so a partly restored
- *   position doesn't overwrite the saved one.
+ * - while the reader scrolls (at most every SAVE_INTERVAL_MS, plus once when scrolling stops) and when the page
+ *   is hidden or unloaded, the position is written to the current history entry's state;
+ * - on mount and on every Back/Forward, the entry's saved position is restored; an entry with none (a page
+ *   never scrolled) opens at the top. Content that loads afterwards grows the page, so the position is
+ *   re-applied as the content resizes, until it is reached, the reader acts anywhere on the page, or a few
+ *   seconds pass. Meanwhile saves keep the target, so a partly restored position doesn't overwrite it.
  *
  * Keyboard scrolling (arrows, Page Up/Down, Space) only scrolls the focused scroller, so the area takes focus
  * whenever focus would otherwise rest on the page body: on mount, after navigation, and after the focused
- * element goes away.
+ * element goes away, except while a modal (the site menu drawer) is open.
  */
 export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNode }) {
   const area = useRef<HTMLDivElement>(null);
@@ -39,10 +39,11 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
     if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
     // Restores the saved position of the current history entry.
-    const restore = () => {
+    // `fromHistory`: a Back/Forward, where an entry without a saved position (never scrolled) means the top.
+    const restore = (fromHistory: boolean) => {
       restoring.current?.();
       const el = area.current;
-      const target = savedScroll();
+      const target = savedScroll() ?? (fromHistory ? 0 : null);
       if (!el || target === null) return;
       el.scrollTop = target;
       if (el.scrollTop >= target || typeof ResizeObserver === "undefined") return;
@@ -55,40 +56,63 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
         observer.disconnect();
         clearTimeout(timer);
         for (const type of INPUT_EVENTS) removeEventListener(type, stop, { capture: true });
-        if (restoring.current === stop) restoring.current = null;
+        if (restoring.current === stop) {
+          restoring.current = null;
+          setPendingRestore(null);
+        }
       };
       const timer = setTimeout(stop, RESTORE_WINDOW_MS);
       for (const child of el.children) observer.observe(child);
       // Window capture: input anywhere, including the top bar's language switch, ends the restore.
       for (const type of INPUT_EVENTS) addEventListener(type, stop, { passive: true, capture: true });
       restoring.current = stop;
+      setPendingRestore(target);
     };
 
-    restore();
+    restore(false);
 
+    // Throttled save: a write at most every SAVE_INTERVAL_MS while scrolling and a final one when it stops,
+    // so a Back/Forward in the middle of a long scroll still leaves a recent position on the entry.
     let saveTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastSave = 0;
+    const save = () => {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+      lastSave = Date.now();
+      saveScroll();
+    };
     const onScroll = () => {
       if (restoring.current) return;
-      clearTimeout(saveTimer);
-      saveTimer = setTimeout(saveScroll, SAVE_DELAY_MS);
+      const wait = SAVE_INTERVAL_MS - (Date.now() - lastSave);
+      if (wait <= 0) save();
+      else {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(save, wait);
+      }
     };
     const onHide = () => {
-      clearTimeout(saveTimer);
-      if (!restoring.current) saveScroll();
+      save();
+    };
+    // Mobile browsers may discard a hidden page without pagehide, so leaving the tab saves too.
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") save();
     };
     // Back/Forward within the same page (another chapter, or out of a note link's #hash entry).
     const onPop = () => {
+      // history.state already belongs to the entry arrived at, so a pending save can't go to the one left.
       clearTimeout(saveTimer);
-      restore();
+      restore(true);
     };
     scroller.addEventListener("scroll", onScroll, { passive: true });
     addEventListener("pagehide", onHide);
+    document.addEventListener("visibilitychange", onVisibility);
     addEventListener("popstate", onPop);
     return () => {
       clearTimeout(saveTimer);
       restoring.current?.();
       scroller.removeEventListener("scroll", onScroll);
       removeEventListener("pagehide", onHide);
+      document.removeEventListener("visibilitychange", onVisibility);
       removeEventListener("popstate", onPop);
     };
   }, []);
@@ -96,7 +120,9 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
   // Gives the area focus when nothing else holds it: on mount, after navigation, and after focus is lost.
   useEffect(() => {
     const focusIfIdle = () => {
-      if (document.activeElement === document.body || document.activeElement === null)
+      const idle = document.activeElement === document.body || document.activeElement === null;
+      // A click on a modal's background leaves focus on the body; keys should stay with the modal.
+      if (idle && !document.querySelector('[aria-modal="true"]:not([inert])'))
         area.current?.focus({ preventScroll: true });
     };
     focusIfIdle();

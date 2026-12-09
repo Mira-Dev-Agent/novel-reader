@@ -37,7 +37,22 @@ export function scrollToFraction(fraction: number): void {
 export function saveScroll(): void {
   const state: unknown = history.state;
   const base = state !== null && typeof state === "object" ? state : {};
-  history.replaceState({ ...base, scroll: scrollRoot().scrollTop }, "");
+  // While a restore is still bringing the page to its saved position, the saved target is the position
+  // to keep, not the partly restored one.
+  const scroll = pendingTarget ?? scrollRoot().scrollTop;
+  try {
+    history.replaceState({ ...base, scroll }, "");
+  } catch {
+    // Safari limits replaceState calls (SecurityError past ~100 in 30 s); a missed save only loses the
+    // position on this entry.
+  }
+}
+
+let pendingTarget: number | null = null;
+
+/** Marks a restore of the given position as in progress (null when it ends); see saveScroll. */
+export function setPendingRestore(target: number | null): void {
+  pendingTarget = target;
 }
 
 /** The scroll position saved on the current history entry, or null when there is none. */
