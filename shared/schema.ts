@@ -59,13 +59,19 @@ export const Hex = z.string().regex(/^#[0-9a-f]{6}$/i);
 
 /**
  * One piece of inline text.
- * - `t`: plain text, optionally bold and/or italic.
+ * - `t`: plain text, optionally bold, italic and/or struck through (`s`).
  * - `fn`: an author's footnote marker; its text is in the chapter's `notes` block.
  * - `tl`: text carrying a translator's note; `n` is the note's number in the chapter's `tlNotes`.
  * - `a`: an external link.
  */
 const TextRun = z
-  .object({ k: z.literal("t"), text: Text, b: z.literal(true).optional(), i: z.literal(true).optional() })
+  .object({
+    k: z.literal("t"),
+    text: Text,
+    b: z.literal(true).optional(),
+    i: z.literal(true).optional(),
+    s: z.literal(true).optional(),
+  })
   .strict();
 const FootnoteRun = z.object({ k: z.literal("fn"), n: z.int().min(1).max(999) }).strict();
 const NoteRun = z
@@ -75,6 +81,7 @@ const NoteRun = z
     text: Text,
     b: z.literal(true).optional(),
     i: z.literal(true).optional(),
+    s: z.literal(true).optional(),
   })
   .strict();
 const LinkRun = z

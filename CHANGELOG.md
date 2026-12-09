@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Strike-through text:** inline text and translator's-note anchors can be struck through (an optional `s` flag on text runs), for example sold-out items in an author's shop list. Chapters that use it need this version to be read.
+
 ## 1.1.0 — 2026-12-10
 
 - **Chapter parts:** a novel's chapter list can be split under part headings, such as the arcs on the source site's contents page. The headings show on the contents page and in the menu's chapter list. Manifests gain an optional `parts` list, which this version is needed to read.
