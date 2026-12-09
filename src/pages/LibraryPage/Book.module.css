@@ -1,5 +1,5 @@
 /* Expandable synopsis on the library card: hidden until the card has .expanded; the toggle sits above the
-   card-wide title link so it stays clickable. An expanded card spans the whole shelf row. */
+   card-wide title link so it stays clickable. */
 .book .full {
   display: none;
   margin-top: 10px;
@@ -32,9 +32,6 @@
 }
 .book .more::after {
   content: " ▾";
-}
-.book.expanded {
-  grid-column: 1 / -1;
 }
 .book.expanded .full {
   display: block;
@@ -85,6 +82,7 @@
   }
 }
 .book .info {
+  flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;

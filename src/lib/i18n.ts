@@ -7,6 +7,9 @@ import type { ChapterEntry, Lang } from "@/shared/schema.ts";
 const en = {
   library: "Library",
   librarySub: "Novels in translation",
+  searchLibrary: "Search titles and taglines",
+  matches: (n: number) => (n === 1 ? "1 novel" : `${String(n)} novels`),
+  noMatches: "No novels match the search.",
   contents: "Contents",
   contentsPage: "Contents page",
   chapters: "Chapters",
@@ -70,6 +73,9 @@ export type Strings = typeof en;
 const ja: Strings = {
   library: "ライブラリ",
   librarySub: "翻訳中の小説",
+  searchLibrary: "タイトルや紹介文で検索",
+  matches: (n: number) => `${String(n)}作品`,
+  noMatches: "一致する小説はありません。",
   contents: "目次",
   contentsPage: "目次ページ",
   chapters: "目次",
