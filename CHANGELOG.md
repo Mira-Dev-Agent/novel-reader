@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.0 — 2026-12-10
+
+- **Scrolling:** the top bar stays at the top of the window and only the page content scrolls, in its own area below it, so the scrollbar starts under the bar. Back, Forward and reload return to the place on the page where the reader left it, and keyboard scrolling works without clicking into the page first.
+- **Name:** the app is now called Arc's Library: in the browser tab and the library page heading. The top bar on every other page shows it before the page title, as a link to the library (hidden on narrow phones where the title needs the room).
+- **Cover viewer:** clicking a cover on a novel's contents page opens it full screen. It zooms with pinch, the mouse wheel or trackpad pinch, double tap or double click, the − and + buttons or the + − 0 keys, pans once zoomed, and closes with the X button, Escape or a click outside the image.
+
 ## 1.2.0 — 2026-12-10
 
 - **Strike-through text:** inline text and translator's-note anchors can be struck through (an optional `s` flag on text runs), for example sold-out items in an author's shop list. Chapters that use it need this version to be read.

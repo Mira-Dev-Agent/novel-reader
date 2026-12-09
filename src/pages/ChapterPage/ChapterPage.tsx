@@ -10,9 +10,11 @@
 import { useEffect, useRef } from "react";
 import { chapterNav } from "@/shared/content.ts";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
+import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
+import { scrollFraction } from "@/src/lib/scroll.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { ChapterNav } from "@/src/pages/ChapterPage/ChapterNav.tsx";
 import { ChapterText, type KeptScroll } from "@/src/pages/ChapterPage/ChapterText.tsx";
@@ -39,8 +41,7 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
   }, [novel.slug, id, lang]);
 
   const switchLang = (next: Lang) => {
-    const max = document.documentElement.scrollHeight - innerHeight;
-    keepFractionRef.current = { key: `${novel.slug}/${id}/${next}`, fraction: max > 0 ? scrollY / max : 0 };
+    keepFractionRef.current = { key: `${novel.slug}/${id}/${next}`, fraction: scrollFraction() };
     store.setSettings({ lang: next });
   };
 
@@ -50,15 +51,18 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
   }, [nav, lang, novel.title, t.notFound]);
 
   return (
-    <>
-      <main className={styles.main}>
-        <Progress />
+    <PageShell
+      bar={
         <TopBar
           title={nav ? chapterLabel(nav.chapter, lang) : t.contents}
           novel={novel.title}
           onLang={switchLang}
           menu={<Toc novel={novel} id={id} lang={lang} />}
         />
+      }
+    >
+      <Progress />
+      <main className={styles.main}>
         {nav ? (
           <>
             <ChapterNav slug={novel.slug} prev={nav.prev} next={nav.next} lang={lang} top />
@@ -81,6 +85,6 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
           </Missing>
         )}
       </main>
-    </>
+    </PageShell>
   );
 }

@@ -10,9 +10,10 @@ import { useEffect } from "react";
 import type { LibraryEntry, NovelManifest } from "@/shared/schema.ts";
 import { Cover } from "@/src/components/Cover/Cover.tsx";
 import { Titles } from "@/src/components/Titles/Titles.tsx";
+import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { cx } from "@/src/lib/cx.ts";
-import { chapterLabel, strings } from "@/src/lib/i18n.ts";
+import { APP_NAME, chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { store, useView } from "@/src/state/store.ts";
 import { ChapterList } from "@/src/pages/NovelPage/ChapterList.tsx";
@@ -34,14 +35,15 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   const coverVolumes = novel.volumes.filter((v) => v.cover);
   const chosen = coverVolumes.find((v) => v.key === view.covers[slug])?.key ?? novel.cover;
   const chosenVolume = novel.volumes.find((v) => v.key === chosen);
+  // Names the hero cover in the image viewer: its volume, or the novel when the cover isn't a volume's.
+  const heroName = chosenVolume?.title[lang] ?? (ja ? novel.title.ja : novel.title.en);
 
   useEffect(() => {
-    document.title = ja ? novel.title.ja : novel.title.en;
+    document.title = `${ja ? novel.title.ja : novel.title.en} · ${APP_NAME}`;
   }, [ja, novel.title]);
 
   return (
-    <>
-      <TopBar title={t.contents} />
+    <PageShell bar={<TopBar title={t.contents} />}>
       <section className="page narrow">
         <Link className={styles.back} href="/">
           ← {t.library}
@@ -52,6 +54,8 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
             cover={chosen}
             colors={novel.colors}
             titleJa={novel.title.ja}
+            alt={heroName}
+            viewLabel={t.viewCover(heroName)}
             className={styles.heroCover}
           />
           <div>
@@ -96,6 +100,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
                     titleJa={novel.title.ja}
                     alt={volume.title[lang]}
                     className={styles.volCover}
+                    viewLabel={t.viewCover(volume.title[lang])}
                     lazy
                   />
                   <div className={cx(styles.vl, ja && styles.ja)}>{volume.title[lang]}</div>
@@ -123,6 +128,6 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
 
         <ChapterList novel={novel} lang={lang} marks={marks} currentId={currentId} />
       </section>
-    </>
+    </PageShell>
   );
 }

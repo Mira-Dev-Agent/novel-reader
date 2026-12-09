@@ -1,8 +1,8 @@
 import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import type { Lang, LibraryEntry } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
-import { strings } from "@/src/lib/i18n.ts";
-import { usePath } from "@/src/lib/router.tsx";
+import { APP_NAME, strings } from "@/src/lib/i18n.ts";
+import { Link, usePath } from "@/src/lib/router.tsx";
 import { store, useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS } from "@/src/components/IconButton/icons.tsx";
@@ -14,8 +14,8 @@ import styles from "@/src/components/TopBar/TopBar.module.css";
 type Title = LibraryEntry["title"];
 
 /**
- * The sticky top bar on every page: the site menu button, the page title, the language switch
- * and the settings button. On chapter pages the novel's titles follow below, one per line.
+ * The top bar on every page, above the scrolling content: the site menu button, the app name (a link to the library)
+ * and page title, the language switch and the settings button. On chapter pages the novel's titles follow below, one per line.
  *
  * `menu` is page-specific content added to the site menu below its Home and Library links.
  */
@@ -66,7 +66,20 @@ export function TopBar({
             setMenuOpenAt(path);
           }}
         />
-        <div className={styles.chapter}>{title}</div>
+        <div className={cx(styles.heading, novel && styles.withNovel)}>
+          {/* The library page's own title is the app name, so it isn't repeated there. */}
+          {title !== APP_NAME && (
+            <>
+              <Link className={styles.brand} href="/">
+                {APP_NAME}
+              </Link>
+              <span className={styles.sep} aria-hidden="true">
+                /
+              </span>
+            </>
+          )}
+          <div className={styles.chapter}>{title}</div>
+        </div>
         <div className={styles.lang} role="group" aria-label={t.language}>
           {(["en", "ja"] as const).map((code) => (
             <button

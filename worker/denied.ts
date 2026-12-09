@@ -8,7 +8,7 @@ const PAGE = `<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<title>No access</title>
+<title>No access · Arc's Library</title>
 <style>
 :root { color-scheme: light dark; --bg: #faf8f4; --text: #22201c; --muted: #6f6a61; --accent: #b5573b; }
 @media (prefers-color-scheme: dark) { :root { --bg: #171614; --text: #e8e4dc; --muted: #9b958a; --accent: #e08a6c; } }

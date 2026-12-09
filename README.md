@@ -1,4 +1,4 @@
-# Novel Reader
+# Arc's Library
 
 A web reader for novel translations. The app is a React + TypeScript single-page app served by a Cloudflare Worker. The novels themselves are not in this repository: chapter content is stored as JSON in a private S3 bucket and loaded at runtime through the Worker, behind Cloudflare Access.
 

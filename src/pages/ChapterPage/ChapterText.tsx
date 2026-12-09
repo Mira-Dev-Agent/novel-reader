@@ -10,6 +10,7 @@ import { useResource } from "@/src/hooks/useResource.ts";
 import { loadChapter } from "@/src/lib/content.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { chapterTitle, strings } from "@/src/lib/i18n.ts";
+import { scrollToFraction } from "@/src/lib/scroll.ts";
 import { store } from "@/src/state/store.ts";
 import { Missing } from "@/src/pages/ChapterPage/Missing.tsx";
 import styles from "@/src/pages/ChapterPage/ChapterText.module.css";
@@ -59,7 +60,7 @@ export function ChapterText({
     if (kept?.key !== `${novel.slug}/${chapter.id}/${lang}` || (!ready && !missing)) return;
     const fraction = kept.fraction;
     keepFractionRef.current = null;
-    scrollTo(0, fraction * Math.max(0, document.documentElement.scrollHeight - innerHeight));
+    scrollToFraction(fraction);
   }, [ready, missing, keepFractionRef, novel.slug, chapter.id, lang]);
 
   const kicker = `${chapter.no ? (lang === "ja" ? `${chapter.no}話 · ` : `Chapter ${chapter.no} · `) : ""}${String(index + 1)} / ${String(total)}`;

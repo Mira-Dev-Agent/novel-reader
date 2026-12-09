@@ -116,3 +116,20 @@ describe("site menu", () => {
     expect(within(menu()).getByText("Couldn't load the library.")).toBeTruthy();
   });
 });
+
+describe("top bar app name", () => {
+  it("links to the library from other pages", () => {
+    renderBar();
+    const banner = screen.getByRole("banner");
+    expect(within(banner).getByRole("link", { name: "Arc's Library" }).getAttribute("href")).toBe("/");
+  });
+
+  it("isn't repeated where the page title is the app name", () => {
+    render(
+      <LibraryContext value={library}>
+        <TopBar title="Arc's Library" />
+      </LibraryContext>,
+    );
+    expect(within(screen.getByRole("banner")).queryByRole("link", { name: "Arc's Library" })).toBeNull();
+  });
+});
