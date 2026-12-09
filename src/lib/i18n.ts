@@ -136,10 +136,13 @@ const ja: Strings = {
 
 export const strings = (lang: Lang): Strings => (lang === "ja" ? ja : en);
 
-/** Number shown before a chapter in lists: the author's number, or a short mark for unnumbered entries. */
+/**
+ * Number shown before a chapter in lists: the author's number, or a dash for unnumbered entries such as
+ * a prologue or interlude, whose titles already say what they are.
+ */
 export function chapterNumber(entry: ChapterEntry, lang: Lang): string {
   if (entry.no) return lang === "ja" ? `${entry.no}話` : entry.no;
-  return lang === "ja" ? "序" : "P";
+  return "–";
 }
 
 /** Chapter title in the reading language, falling back to the Japanese title. */
