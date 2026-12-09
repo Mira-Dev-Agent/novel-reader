@@ -48,6 +48,8 @@ header.bar {
 }
 .bar .novel .romaji {
   font-style: italic;
+  /* The slanted last letter leans past the text box, which clips its overflow; this leaves it room. */
+  padding-right: 0.2em;
 }
 .bar .novel .ja {
   font-family: var(--font-ja);

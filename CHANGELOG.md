@@ -6,6 +6,7 @@
 - **Site menu:** a menu button in the top bar on every page. The menu opens a drawer with Home and a Library submenu listing each novel. On chapter pages the novel's chapter list follows below, replacing the separate contents sidebar and drawer.
 - **Library:** one full-width card per novel, and a search box that filters the novels by title (English, Japanese or rōmaji) or tagline.
 - **Chapter lists:** chapter numbers are flush left, and unnumbered chapters (prologues, interludes) show a dash instead of "P".
+- **Fix:** the last letter of the italic rōmaji title in the top bar is no longer clipped.
 
 ## 1.0.0 — 2026-12-09
 
