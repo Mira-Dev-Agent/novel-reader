@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **Site menu:** a menu button and a home button in the top bar on every page. The menu opens a drawer with Home and a Library submenu listing each novel. On chapter pages the novel's chapter list follows below, replacing the separate contents sidebar and drawer.
+- **Site menu:** a menu button in the top bar on every page. The menu opens a drawer with Home and a Library submenu listing each novel. On chapter pages the novel's chapter list follows below, replacing the separate contents sidebar and drawer.
 
 ## 1.0.0 — 2026-12-09
 

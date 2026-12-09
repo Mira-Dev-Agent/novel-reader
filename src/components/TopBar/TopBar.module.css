@@ -1,5 +1,5 @@
 /* Top bar: always visible, spanning the full width of the reading area.
-   Row 1 holds the menu and home buttons, page title and controls; row 2 the novel's titles. */
+   Row 1 holds the menu button, page title and controls; row 2 the novel's titles. */
 header.bar {
   position: sticky;
   top: 0;

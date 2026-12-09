@@ -2,11 +2,10 @@ import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import type { Lang, LibraryEntry } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
-import { Link, usePath } from "@/src/lib/router.tsx";
+import { usePath } from "@/src/lib/router.tsx";
 import { store, useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
-import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
-import iconButton from "@/src/components/IconButton/IconButton.module.css";
+import { ICONS } from "@/src/components/IconButton/icons.tsx";
 import { SettingsSheet } from "@/src/components/SettingsSheet/SettingsSheet.tsx";
 import { SiteMenu } from "@/src/components/SiteMenu/SiteMenu.tsx";
 
@@ -15,7 +14,7 @@ import styles from "@/src/components/TopBar/TopBar.module.css";
 type Title = LibraryEntry["title"];
 
 /**
- * The sticky top bar on every page: the site menu button, a home link, the page title, the language switch
+ * The sticky top bar on every page: the site menu button, the page title, the language switch
  * and the settings button. On chapter pages a second row shows the novel's titles.
  *
  * `menu` is page-specific content added to the site menu below its Home and Library links.
@@ -67,9 +66,6 @@ export function TopBar({
             setMenuOpenAt(path);
           }}
         />
-        <Link className={iconButton.iconBtn} href="/" aria-label={t.home}>
-          <Icon d={ICONS.home} />
-        </Link>
         <div className={styles.chapter}>{title}</div>
         <div className={styles.lang} role="group" aria-label={t.language}>
           {(["en", "ja"] as const).map((code) => (
