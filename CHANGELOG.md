@@ -3,6 +3,7 @@
 ## 1.3.0 — 2026-12-10
 
 - **Scrolling:** the top bar stays at the top of the window and only the page content scrolls, in its own area below it, so the scrollbar starts under the bar. Back, Forward and reload return to the place on the page where the reader left it, and keyboard scrolling works without clicking into the page first.
+- **Name:** the app is now called Arc's Library: in the browser tab, the library page heading and the top bar on the library page.
 
 ## 1.2.0 — 2026-12-10
 

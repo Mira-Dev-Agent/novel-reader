@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import type { Library } from "@/shared/schema.ts";
 import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
-import { strings } from "@/src/lib/i18n.ts";
+import { APP_NAME, strings } from "@/src/lib/i18n.ts";
 import { useView } from "@/src/state/store.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { Book } from "@/src/pages/LibraryPage/Book.tsx";
@@ -20,12 +20,12 @@ export function LibraryPage({ library }: { library: Library }) {
   const [query, setQuery] = useState("");
   const novels = filterNovels(library.novels, query);
   useEffect(() => {
-    document.title = t.library;
-  }, [t.library]);
+    document.title = APP_NAME;
+  }, []);
   return (
-    <PageShell bar={<TopBar title={t.library} />}>
+    <PageShell bar={<TopBar title={APP_NAME} />}>
       <section className={cx("page", styles.library)}>
-        <h1>{t.library}</h1>
+        <h1>{APP_NAME}</h1>
         <p className={styles.sub}>{t.librarySub}</p>
         {/* Filters as the query changes, so submitting (Enter) only keeps the page from reloading. */}
         <form
