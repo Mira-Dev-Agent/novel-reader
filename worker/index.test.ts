@@ -200,7 +200,28 @@ describe("sync API", () => {
 
   it("stores settings, covers, current chapters and read marks", async () => {
     const settings = { lang: "ja", theme: "dark", font: "sans", size: 20, leading: "2" };
-    expect((await put("/api/sync/settings", { mutationId: "mutation-01", settings })).status).toBe(204);
+    expect(
+      (
+        await put(
+          "/api/sync/settings",
+          { mutationId: "mutation-01", patch: { lang: "ja", theme: "dark" } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await put(
+          "/api/sync/settings",
+          { mutationId: "mutation-1b", patch: { font: "sans", size: 20 } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (await put("/api/sync/settings", { mutationId: "mutation-1c", patch: { leading: "2" } }, "PATCH"))
+        .status,
+    ).toBe(204);
     expect(
       (await put("/api/sync/novels/novel/cover", { mutationId: "mutation-02", cover: "vol2" })).status,
     ).toBe(204);
@@ -237,7 +258,13 @@ describe("sync API", () => {
   });
 
   it.each([
-    ["bad JSON", "/api/sync/settings", "{", 400],
+    ["bad JSON", "/api/sync/novels/novel/cover", "{", 400],
+    [
+      "empty settings patch",
+      "/api/sync/settings",
+      JSON.stringify({ mutationId: "mutation-08", patch: {} }),
+      422,
+    ],
     ["invalid body", "/api/sync/novels/novel/cover", JSON.stringify({ mutationId: "x", cover: "vol1" }), 422],
     [
       "bad chapter id",
@@ -246,12 +273,12 @@ describe("sync API", () => {
       422,
     ],
   ])("rejects %s", async (_name, path, body, status) => {
-    const res = await call(path, { method: "PUT", body });
+    const res = await call(path, { method: path.endsWith("/settings") ? "PATCH" : "PUT", body });
     expect(res.status).toBe(status);
   });
 
   it("rejects bodies over the size limit", async () => {
-    const res = await call("/api/sync/settings", { method: "PUT", body: "x".repeat(200 * 1024) });
+    const res = await call("/api/sync/settings", { method: "PATCH", body: "x".repeat(200 * 1024) });
     expect(res.status).toBe(413);
   });
 

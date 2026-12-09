@@ -12,6 +12,7 @@ import type { z } from "zod";
 import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "../shared/schema.ts";
 import {
   CoverBody,
+  DEFAULT_SETTINGS,
   CurrentBody,
   ReadBatchBody,
   SYNC_PATH,
@@ -94,15 +95,17 @@ export async function handleSync(request: Request, path: string, db: D1Database)
   }
 
   if (path === `${SYNC_PATH}/settings`) {
-    if (request.method !== "PUT") return json(405, { error: "method_not_allowed" });
+    if (request.method !== "PATCH") return json(405, { error: "method_not_allowed" });
     const body = await readBody(request, SettingsBody);
     if (body instanceof Response) return body;
+    // The patch holds only the changed fields; json_patch merges it into the stored settings (or into the
+    // defaults the first time), so fields changed on other devices are kept.
     await guarded(
       db,
       body.mutationId,
-      `INSERT INTO settings (id, value, updated_at) SELECT 1, ?3, ?5 WHERE ${GUARD}
-       ON CONFLICT (id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-      [JSON.stringify(body.settings), ""],
+      `INSERT INTO settings (id, value, updated_at) SELECT 1, json_patch(?3, ?4), ?5 WHERE ${GUARD}
+       ON CONFLICT (id) DO UPDATE SET value = json_patch(settings.value, ?4), updated_at = excluded.updated_at`,
+      [JSON.stringify(DEFAULT_SETTINGS), JSON.stringify(body.patch)],
     );
     return noContent();
   }
