@@ -7,7 +7,7 @@ import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 
 export default defineConfig(
-  { ignores: ["dist", "node_modules", ".wrangler", "coverage"] },
+  { ignores: ["**/*.module.css.d.ts", "dist", "node_modules", ".wrangler", "coverage"] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   {
