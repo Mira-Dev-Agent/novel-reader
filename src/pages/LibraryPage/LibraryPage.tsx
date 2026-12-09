@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from "react";
 import type { Library } from "@/shared/schema.ts";
+import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { strings } from "@/src/lib/i18n.ts";
 import { useView } from "@/src/state/store.ts";
@@ -22,8 +23,7 @@ export function LibraryPage({ library }: { library: Library }) {
     document.title = t.library;
   }, [t.library]);
   return (
-    <>
-      <TopBar title={t.library} />
+    <PageShell bar={<TopBar title={t.library} />}>
       <section className={cx("page", styles.library)}>
         <h1>{t.library}</h1>
         <p className={styles.sub}>{t.librarySub}</p>
@@ -55,6 +55,6 @@ export function LibraryPage({ library }: { library: Library }) {
           ))}
         </div>
       </section>
-    </>
+    </PageShell>
   );
 }

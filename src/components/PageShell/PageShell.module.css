@@ -1,0 +1,17 @@
+/* Full-window column: the top bar keeps its natural height and the content area takes the rest. */
+.shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+}
+.scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+/* Focus is only taken so keys scroll the content; it isn't a control, so no focus ring. */
+.scroll:focus {
+  outline: none;
+}

@@ -84,7 +84,7 @@
 }
 .tlNotes li {
   margin: 0 0 9px;
-  scroll-margin-top: 90px;
+  scroll-margin-top: 16px;
 }
 .tlNotes li::marker {
   color: var(--accent);
