@@ -76,7 +76,7 @@ export function SiteMenu({
           if (e.target instanceof Element && e.target.closest("a")) onClose();
         }}
       >
-        <nav aria-label={t.menu}>
+        <nav aria-label={t.siteLinks}>
           <IconButton
             ref={closeRef}
             className={styles.close}

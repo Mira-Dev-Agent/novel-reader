@@ -15,7 +15,7 @@ export function Toc({ novel, id, lang }: { novel: NovelManifest; id: string; lan
   const done = novel.chapters.filter((c) => c.langs.includes("en")).length;
 
   return (
-    <section className={styles.toc} aria-label={t.contents}>
+    <nav className={styles.toc} aria-label={t.contents}>
       <div className={styles.tocHead}>
         {lang === "ja" ? (
           <>
@@ -76,6 +76,6 @@ export function Toc({ novel, id, lang }: { novel: NovelManifest; id: string; lan
           );
         })}
       </ol>
-    </section>
+    </nav>
   );
 }
