@@ -43,8 +43,8 @@ export function ChapterNav({
       <Link
         className={styles.contents}
         href={`/${slug}`}
-        // The tooltip spells out the short label; where both are the same (目次) it would only repeat it.
-        title={t.tableOfContents === t.contents ? undefined : t.tableOfContents}
+        // The tooltip names the link where the compact bar shows only its icon.
+        title={t.tableOfContents}
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d={ICONS.list} />
