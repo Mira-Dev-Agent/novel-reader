@@ -10,6 +10,7 @@ export function IconButton({
   className,
   ref,
   expanded,
+  controls,
 }: {
   icon: string;
   label: string;
@@ -17,6 +18,7 @@ export function IconButton({
   className?: string;
   ref?: Ref<HTMLButtonElement> | undefined;
   expanded?: boolean;
+  controls?: string;
 }) {
   return (
     <button
@@ -25,6 +27,7 @@ export function IconButton({
       className={cx(styles.iconBtn, className)}
       aria-label={label}
       aria-expanded={expanded}
+      aria-controls={controls}
       onClick={onClick}
     >
       <Icon d={icon} />

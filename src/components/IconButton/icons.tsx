@@ -3,6 +3,9 @@ export const ICONS = {
   home: "M4 11 12 4l8 7M6 10v10h12V10",
   menu: "M4 6h16M4 12h16M4 18h10",
   close: "M6 6l12 12M18 6 6 18",
+  book: "M5 4h10a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h10",
+  chevron: "M9 6l6 6-6 6",
+  list: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
   type: "M4 19 9 5l5 14M6 14h6M15 19l3-8 3 8M16 17h4",
 };
 

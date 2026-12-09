@@ -1,40 +1,6 @@
-nav.toc {
-  position: fixed;
-  inset: 0 auto 0 0;
-  width: min(320px, 86vw);
-  z-index: 40;
-  background: var(--surface);
-  border-right: 1px solid var(--line);
-  transform: translateX(-100%);
-  transition: transform 0.25s ease;
-  display: flex;
-  flex-direction: column;
-}
-nav.toc.open {
-  transform: none;
-}
 .tocHead {
   padding: 18px 16px 12px;
   border-bottom: 1px solid var(--line);
-}
-/* Drawer close button sits exactly where the ☰ button is in the top bar (bar padding 8px top, 12px left). */
-.tocClose {
-  position: absolute;
-  top: max(8px, env(safe-area-inset-top));
-  left: 12px;
-  z-index: 1;
-}
-nav.toc .tocHead {
-  padding-top: 60px;
-}
-@media (min-width: 1100px) {
-  /* Outranks the icon button's own display rule regardless of stylesheet order. */
-  nav.toc .tocClose {
-    display: none;
-  }
-  nav.toc .tocHead {
-    padding-top: 18px;
-  }
 }
 /* Novel title block: the reading language's title leads; the other forms sit below with small labels. */
 .tocHead .novelMain {
@@ -68,9 +34,21 @@ nav.toc .tocHead {
 .toc ol {
   list-style: none;
   margin: 0;
-  padding: 8px;
-  overflow-y: auto;
-  flex: 1;
+  padding: 0 8px 8px;
+}
+/* A group without a heading keeps a gap below the novel header. */
+.toc .group > ol:first-child {
+  padding-top: 8px;
+}
+/* Part heading above each run of chapters in the menu. */
+.partHeading {
+  margin: 0;
+  padding: 14px 18px 6px;
+  font: 600 12.5px var(--ui);
+  color: var(--muted);
+}
+.partHeading.ja {
+  font-family: var(--font-ja);
 }
 .toc li a {
   display: flex;
@@ -81,8 +59,11 @@ nav.toc .tocHead {
   color: inherit;
   font-size: 14px;
 }
-.toc li a:hover {
-  background: var(--accent-soft);
+/* Hover highlight only on devices with a real pointer. */
+@media (hover: hover) {
+  .toc li a:hover {
+    background: var(--accent-soft);
+  }
 }
 .toc li a.current {
   background: var(--accent-soft);
@@ -98,32 +79,11 @@ nav.toc .tocHead {
   flex: none;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
-  text-align: right;
+  text-align: left;
 }
 .toc li .read {
   margin-left: auto;
   color: var(--accent);
-}
-@media (min-width: 1100px) {
-  nav.toc {
-    position: sticky;
-    top: 0;
-    height: 100vh;
-    transform: none;
-    flex: none;
-  }
-}
-/* Links from the drawer/sidebar back to the library and the contents page. */
-.tocLinks {
-  display: flex;
-  gap: 14px;
-  margin-bottom: 10px;
-  font-size: 12.5px;
-}
-.tocLinks a {
-  color: var(--accent);
-  text-decoration: none;
-  font-weight: 500;
 }
 .tocContents {
   display: block;
@@ -133,7 +93,6 @@ nav.toc .tocHead {
   text-decoration: none;
   font-weight: 500;
 }
-.tocContents:hover,
-.tocLinks a:hover {
+.tocContents:hover {
   text-decoration: underline;
 }

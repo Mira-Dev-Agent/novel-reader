@@ -1,9 +1,13 @@
 # Changelog
 
-## Unreleased
+## 1.1.0 — 2026-12-10
 
-- **Changed:** the app's source is split into one component per file with CSS Modules; no visible changes.
-- **Changed:** imports between project files use the `@/` alias for the repository root (e.g. `@/src/lib/i18n.ts`) instead of relative paths.
+- **Chapter parts:** a novel's chapter list can be split under part headings, such as the arcs on the source site's contents page. The headings show on the contents page and in the menu's chapter list. Manifests gain an optional `parts` list, which this version is needed to read.
+- **Site menu:** a menu button in the top bar on every page. The menu opens a drawer with Home and a Library submenu listing each novel. On chapter pages the novel's chapter list follows below, replacing the separate contents sidebar and drawer.
+- **Library:** one full-width card per novel, and a search box that filters the novels by title (English, Japanese or rōmaji) or tagline.
+- **Chapter lists:** chapter numbers are flush left, and unnumbered chapters (prologues, interludes) show a dash instead of "P".
+- **Chapter pages:** a Table of Contents link between Previous and Next goes to the novel's contents page. The novel's titles under the top bar each get their own line, ending in an ellipsis where the screen is too narrow.
+- **Fix:** the last letter of the italic rōmaji title in the top bar is no longer clipped.
 
 ## 1.0.0 — 2026-12-09
 
@@ -15,3 +19,4 @@ First release.
 - **Worker:** checks the Cloudflare Access token and owner list on every API request, serves content from private storage with ETags, and keeps reading state in a SQLite-backed Durable Object that applies each change once.
 - **Security:** same-origin JSON-only writes, size limits, a strict Content Security Policy and other security headers, and an access-denied page.
 - Lint, format, type-check and test command, and CI on pull requests.
+- **Code structure:** one component per file with CSS Modules, and imports through the `@/` alias for the repository root.

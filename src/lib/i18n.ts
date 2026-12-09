@@ -2,13 +2,17 @@
  * Interface text in English and Japanese. The interface follows the reading language, so switching
  * between EN and 日本語 also switches these strings.
  */
-import type { ChapterEntry, Lang } from "@/shared/schema.ts";
+import type { ChapterEntry, Lang, Part } from "@/shared/schema.ts";
 
 const en = {
   library: "Library",
   librarySub: "Novels in translation",
+  searchLibrary: "Search titles and taglines",
+  matches: (n: number) => (n === 1 ? "1 novel matches" : `${String(n)} novels match`),
+  noMatches: "No novels match the search.",
   contents: "Contents",
   contentsPage: "Contents page",
+  tableOfContents: "Table of Contents",
   chapters: "Chapters",
   synopsis: "Synopsis",
   volumes: "Volumes",
@@ -42,8 +46,11 @@ const en = {
   fonts: { serif: "Serif", sans: "Sans" },
   textSize: "Text size",
   lineSpacing: "Line spacing",
-  openContents: "Contents",
-  closeContents: "Close contents",
+  menu: "Menu",
+  closeMenu: "Close menu",
+  home: "Home",
+  libraryUnavailable: "Couldn't load the library.",
+  siteLinks: "Site",
   language: "Language",
   loading: "Loading…",
   loadError: "Couldn't load this page. Check the connection and try again.",
@@ -67,8 +74,12 @@ export type Strings = typeof en;
 const ja: Strings = {
   library: "ライブラリ",
   librarySub: "翻訳中の小説",
+  searchLibrary: "タイトルや紹介文で検索",
+  matches: (n: number) => `${String(n)}作品が一致`,
+  noMatches: "一致する小説はありません。",
   contents: "目次",
   contentsPage: "目次ページ",
+  tableOfContents: "目次",
   chapters: "目次",
   synopsis: "あらすじ",
   volumes: "書籍",
@@ -102,8 +113,11 @@ const ja: Strings = {
   fonts: { serif: "明朝", sans: "ゴシック" },
   textSize: "文字サイズ",
   lineSpacing: "行間",
-  openContents: "目次",
-  closeContents: "目次を閉じる",
+  menu: "メニュー",
+  closeMenu: "メニューを閉じる",
+  home: "ホーム",
+  libraryUnavailable: "ライブラリを読み込めませんでした。",
+  siteLinks: "サイト",
   language: "言語",
   loading: "読み込み中…",
   loadError: "読み込めませんでした。接続を確認してもう一度お試しください。",
@@ -124,15 +138,28 @@ const ja: Strings = {
 
 export const strings = (lang: Lang): Strings => (lang === "ja" ? ja : en);
 
-/** Number shown before a chapter in lists: the author's number, or a short mark for unnumbered entries. */
+/**
+ * Number shown before a chapter in lists: the author's number, or a dash for unnumbered entries such as
+ * a prologue or interlude, whose titles already say what they are.
+ */
 export function chapterNumber(entry: ChapterEntry, lang: Lang): string {
   if (entry.no) return lang === "ja" ? `${entry.no}話` : entry.no;
-  return lang === "ja" ? "序" : "P";
+  return "–";
 }
 
 /** Chapter title in the reading language, falling back to the Japanese title. */
 export function chapterTitle(entry: ChapterEntry, lang: Lang): string {
   return lang === "en" ? (entry.title.en ?? entry.title.ja) : entry.title.ja;
+}
+
+/** A part heading in the reading language, falling back to the Japanese title. */
+export function partTitle(part: Part, lang: Lang): string {
+  return lang === "en" ? (part.title.en ?? part.title.ja) : part.title.ja;
+}
+
+/** Whether `partTitle` gives the Japanese title, so the heading can be marked `lang="ja"`. */
+export function partIsJa(part: Part, lang: Lang): boolean {
+  return lang === "ja" || part.title.en === undefined;
 }
 
 /** Full chapter label, e.g. "Chapter 7: A Title" or "7話　題名". */
