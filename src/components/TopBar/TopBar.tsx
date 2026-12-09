@@ -15,7 +15,7 @@ type Title = LibraryEntry["title"];
 
 /**
  * The sticky top bar on every page: the site menu button, the page title, the language switch
- * and the settings button. On chapter pages a second row shows the novel's titles.
+ * and the settings button. On chapter pages the novel's titles follow below, one per line.
  *
  * `menu` is page-specific content added to the site menu below its Home and Library links.
  */
