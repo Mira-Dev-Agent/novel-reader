@@ -33,13 +33,17 @@ import {
   type Settings,
 } from "../shared/sync.ts";
 
+/** When the change was made on this device (milliseconds); absent in older entries. */
+const Stamp = z.number().optional();
+
 const Mutation = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("settings"), id: z.string(), patch: SettingsPatch }),
-  z.object({ kind: z.literal("cover"), id: z.string(), slug: Slug, cover: CoverKey }),
-  z.object({ kind: z.literal("current"), id: z.string(), slug: Slug, chapter: ChapterId }),
+  z.object({ kind: z.literal("settings"), id: z.string(), at: Stamp, patch: SettingsPatch }),
+  z.object({ kind: z.literal("cover"), id: z.string(), at: Stamp, slug: Slug, cover: CoverKey }),
+  z.object({ kind: z.literal("current"), id: z.string(), at: Stamp, slug: Slug, chapter: ChapterId }),
   z.object({
     kind: z.literal("read"),
     id: z.string(),
+    at: Stamp,
     slug: Slug,
     changes: z.array(z.object({ id: ChapterId, state: ReadState })),
   }),
@@ -69,6 +73,11 @@ const SEND_LOCK = "novel-reader:send";
 const STATE_LOCK = "novel-reader:state";
 const MIN_RETRY = 2_000;
 const MAX_RETRY = 60_000;
+/**
+ * Changes older than this are dropped instead of sent. The server remembers applied mutation ids for longer
+ * (60 days), so a change it already applied can never be replayed over newer state after it forgets the id.
+ */
+const MAX_CHANGE_AGE = 30 * 24 * 60 * 60 * 1000;
 
 const empty = (): Saved => ({
   v: 1,
@@ -179,7 +188,8 @@ export class SyncStore {
 
   /** Shows changes at once, then saves them to the shared outbox under the state lock and syncs. */
   private add(mutations: Mutation[]): void {
-    this.pending.push(...mutations);
+    const now = Date.now();
+    this.pending.push(...mutations.map((m) => ({ ...m, at: m.at ?? now })));
     this.refresh();
     void this.withLock(STATE_LOCK, () => {
       const batch = this.pending;
@@ -279,7 +289,8 @@ export class SyncStore {
   private async drain(): Promise<boolean> {
     for (let head = this.load().outbox[0]; head; head = this.load().outbox[0]) {
       const sent = head;
-      const result = await this.send(sent);
+      const expired = sent.at !== undefined && Date.now() - sent.at > MAX_CHANGE_AGE;
+      const result = expired ? "drop" : await this.send(sent);
       if (result === "retry") return false;
       if (result === "drop") console.warn("Sync change rejected and dropped", sent);
       await this.locked((saved) => {

@@ -241,6 +241,25 @@ describe("SyncStore saving", () => {
   });
 });
 
+describe("SyncStore expiry", () => {
+  it("drops a change older than 30 days instead of sending it", async () => {
+    const storage = memoryStorage();
+    const offline = server({ fail: true });
+    const old = new SyncStore({ fetch: offline.fetch, storage, newId, withLock });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    old.setCover("novel", "vol9");
+    vi.setSystemTime(new Date("2026-03-01T00:00:00Z"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const online = server();
+    const store = new SyncStore({ fetch: online.fetch, storage, newId, withLock });
+    await store.sync();
+    expect(online.calls.map((c) => c.method)).toEqual(["GET"]);
+    expect(store.getView().covers).toEqual({});
+    warn.mockRestore();
+  });
+});
+
 describe("compact", () => {
   it("reduces accepted changes to their combined effect", () => {
     const result = compact([
