@@ -3,7 +3,7 @@
 ## Unreleased
 
 - **Changed:** the app's source is split into one component per file with CSS Modules; no visible changes.
-- **Changed:** imports between project files use `@/`, `@shared/`, `@worker/` and `@root/` path aliases instead of relative paths.
+- **Changed:** imports between project files use the `@/` alias for the repository root (e.g. `@/src/lib/i18n.ts`) instead of relative paths.
 
 ## 1.0.0 — 2026-12-09
 

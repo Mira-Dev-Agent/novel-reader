@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { Block, Rich } from "@shared/schema.ts";
-import { AnchorScope, firstAnchors } from "@/components/blocks/anchors.tsx";
-import { Blocks } from "@/components/blocks/Blocks.tsx";
-import styles from "@/components/blocks/blocks.module.css";
-import { TlNotes } from "@/components/blocks/TlNotes.tsx";
-import tl from "@/components/blocks/tl.module.css";
+import type { Block, Rich } from "@/shared/schema.ts";
+import { AnchorScope, firstAnchors } from "@/src/components/blocks/anchors.tsx";
+import { Blocks } from "@/src/components/blocks/Blocks.tsx";
+import styles from "@/src/components/blocks/blocks.module.css";
+import { TlNotes } from "@/src/components/blocks/TlNotes.tsx";
+import tl from "@/src/components/blocks/tl.module.css";
 
 afterEach(cleanup);
 

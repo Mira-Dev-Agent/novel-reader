@@ -9,8 +9,8 @@ import {
   parseChapter,
   parseLibrary,
   parseManifest,
-} from "@shared/content.ts";
-import { SCHEMA_VERSION, type Library, type NovelManifest } from "@shared/schema.ts";
+} from "@/shared/content.ts";
+import { SCHEMA_VERSION, type Library, type NovelManifest } from "@/shared/schema.ts";
 
 const t = (text: string) => ({ k: "t" as const, text });
 

@@ -1,7 +1,7 @@
-import type { ChatMsg } from "@shared/schema.ts";
-import { RichText } from "@/components/blocks/RichText.tsx";
-import { SuperChat } from "@/components/blocks/SuperChat.tsx";
-import styles from "@/components/blocks/blocks.module.css";
+import type { ChatMsg } from "@/shared/schema.ts";
+import { RichText } from "@/src/components/blocks/RichText.tsx";
+import { SuperChat } from "@/src/components/blocks/SuperChat.tsx";
+import styles from "@/src/components/blocks/blocks.module.css";
 
 /** One live-chat message: plain inline text or a Super Chat. */
 export function ChatMessage({ msg }: { msg: ChatMsg }) {

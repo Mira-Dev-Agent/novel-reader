@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
-import { parseRoute, routePath } from "@/lib/router.tsx";
+import { parseRoute, routePath } from "@/src/lib/router.tsx";
 
 describe("parseRoute", () => {
   it.each([

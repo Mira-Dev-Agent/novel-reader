@@ -1,11 +1,11 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { FONTS, LEADINGS, THEMES } from "@shared/sync.ts";
-import { cx } from "@/lib/cx.ts";
-import { strings } from "@/lib/i18n.ts";
-import { APP_VERSION } from "@/lib/version.ts";
-import { store, useView } from "@/state/store.ts";
-import { Segmented } from "@/components/Segmented/Segmented.tsx";
-import styles from "@/components/SettingsSheet/SettingsSheet.module.css";
+import { FONTS, LEADINGS, THEMES } from "@/shared/sync.ts";
+import { cx } from "@/src/lib/cx.ts";
+import { strings } from "@/src/lib/i18n.ts";
+import { APP_VERSION } from "@/src/lib/version.ts";
+import { store, useView } from "@/src/state/store.ts";
+import { Segmented } from "@/src/components/Segmented/Segmented.tsx";
+import styles from "@/src/components/SettingsSheet/SettingsSheet.module.css";
 
 /** Reading settings: a bottom sheet on phones and a popover under the bar on wider screens. */
 export function SettingsSheet({

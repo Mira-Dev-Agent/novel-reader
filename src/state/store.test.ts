@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MAX_BATCH, type SyncState } from "@shared/sync.ts";
-import { SyncStore, compact } from "@/state/store.ts";
+import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
+import { SyncStore, compact } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
 

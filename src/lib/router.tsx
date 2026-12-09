@@ -7,7 +7,7 @@
  * and Back/Forward re-render from the new address.
  */
 import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "react";
-import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "@shared/schema.ts";
+import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "@/shared/schema.ts";
 
 export type Route =
   { page: "library" } | { page: "novel"; slug: string } | { page: "chapter"; slug: string; id: string };

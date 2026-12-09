@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import styles from "@/pages/ChapterPage/Progress.module.css";
+import styles from "@/src/pages/ChapterPage/Progress.module.css";
 
 /** Reading progress along the top edge of the window. */
 export function Progress() {

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
-import type * as Content from "@shared/content.ts";
+import type * as Content from "@/shared/content.ts";
 
 const here = (p: string) => path.resolve(import.meta.dirname, p);
 
@@ -13,7 +13,7 @@ const here = (p: string) => path.resolve(import.meta.dirname, p);
  * request can't read files outside the folder.
  *
  * The key check is loaded through the dev server (`ssrLoadModule`) rather than imported here: the config file
- * is bundled before any alias exists, so a static import of `shared/` code, which uses `@shared/` paths,
+ * is bundled before any alias exists, so a static import of `shared/` code, which uses `@/` paths,
  * wouldn't resolve. Vite caches the loaded module, so this costs one load per server start.
  */
 function devContent(): Plugin {
@@ -41,7 +41,7 @@ function devContent(): Plugin {
         } catch {
           // Malformed percent-encoding names no file.
         }
-        void (server.ssrLoadModule("@shared/content.ts") as Promise<typeof Content>).then(
+        void (server.ssrLoadModule("@/shared/content.ts") as Promise<typeof Content>).then(
           ({ isContentKey }) => {
             if (!root || !isContentKey(key)) {
               reply(404, "application/json", '{"error":"not_found"}');
@@ -68,14 +68,9 @@ function devContent(): Plugin {
 
 export default defineConfig({
   plugins: [react(), devContent()],
-  // Project imports use these aliases instead of relative paths; they mirror `paths` in tsconfig.base.json.
+  // Project imports use `@/` (the repository root) instead of relative paths; mirrors `paths` in tsconfig.base.json.
   resolve: {
-    alias: [
-      { find: /^@\//, replacement: here("src") + "/" },
-      { find: /^@shared\//, replacement: here("shared") + "/" },
-      { find: /^@worker\//, replacement: here("worker") + "/" },
-      { find: /^@root\//, replacement: here(".") + "/" },
-    ],
+    alias: [{ find: /^@\//, replacement: here(".") + "/" }],
   },
   build: { outDir: "dist", sourcemap: true },
   // Class names are used from TypeScript as `styles.camelCase`; this must match the `--camelCase` option of the

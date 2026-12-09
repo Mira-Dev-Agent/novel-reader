@@ -4,17 +4,17 @@
  * in the address bar by the novel's own slug or by the library.
  */
 import { useEffect } from "react";
-import { findNovel } from "@shared/content.ts";
-import { Status } from "@/components/Status/Status.tsx";
-import { useResource } from "@/hooks/useResource.ts";
-import { loadLibrary } from "@/lib/content.ts";
-import { parseRoute, usePath } from "@/lib/router.tsx";
-import { LibraryPage } from "@/pages/LibraryPage/LibraryPage.tsx";
-import { store, useView } from "@/state/store.ts";
-import { Frame } from "@/app/Frame.tsx";
-import { NovelRoute } from "@/app/NovelRoute.tsx";
-import { Redirect } from "@/app/Redirect.tsx";
-import { useApplySettings } from "@/app/useApplySettings.ts";
+import { findNovel } from "@/shared/content.ts";
+import { Status } from "@/src/components/Status/Status.tsx";
+import { useResource } from "@/src/hooks/useResource.ts";
+import { loadLibrary } from "@/src/lib/content.ts";
+import { parseRoute, usePath } from "@/src/lib/router.tsx";
+import { LibraryPage } from "@/src/pages/LibraryPage/LibraryPage.tsx";
+import { store, useView } from "@/src/state/store.ts";
+import { Frame } from "@/src/app/Frame.tsx";
+import { NovelRoute } from "@/src/app/NovelRoute.tsx";
+import { Redirect } from "@/src/app/Redirect.tsx";
+import { useApplySettings } from "@/src/app/useApplySettings.ts";
 
 export function App() {
   const view = useView();

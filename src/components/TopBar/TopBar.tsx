@@ -1,15 +1,15 @@
 import { useRef, useState, type Ref } from "react";
-import type { Lang, LibraryEntry } from "@shared/schema.ts";
-import { cx } from "@/lib/cx.ts";
-import { strings } from "@/lib/i18n.ts";
-import { Link } from "@/lib/router.tsx";
-import { store, useView } from "@/state/store.ts";
-import { IconButton } from "@/components/IconButton/IconButton.tsx";
-import { ICONS, Icon } from "@/components/IconButton/icons.tsx";
-import iconButton from "@/components/IconButton/IconButton.module.css";
-import { SettingsSheet } from "@/components/SettingsSheet/SettingsSheet.tsx";
+import type { Lang, LibraryEntry } from "@/shared/schema.ts";
+import { cx } from "@/src/lib/cx.ts";
+import { strings } from "@/src/lib/i18n.ts";
+import { Link } from "@/src/lib/router.tsx";
+import { store, useView } from "@/src/state/store.ts";
+import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
+import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
+import iconButton from "@/src/components/IconButton/IconButton.module.css";
+import { SettingsSheet } from "@/src/components/SettingsSheet/SettingsSheet.tsx";
 
-import styles from "@/components/TopBar/TopBar.module.css";
+import styles from "@/src/components/TopBar/TopBar.module.css";
 
 type Title = LibraryEntry["title"];
 
