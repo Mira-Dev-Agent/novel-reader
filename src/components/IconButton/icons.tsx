@@ -7,6 +7,8 @@ export const ICONS = {
   chevron: "M9 6l6 6-6 6",
   list: "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01",
   type: "M4 19 9 5l5 14M6 14h6M15 19l3-8 3 8M16 17h4",
+  plus: "M12 5v14M5 12h14",
+  minus: "M5 12h14",
 };
 
 export const Icon = ({ d }: { d: string }) => (
