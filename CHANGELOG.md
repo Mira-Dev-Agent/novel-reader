@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Chapter parts:** a novel's chapter list can be split under part headings, such as the arcs on the source site's contents page. The headings show on the contents page and in the menu's chapter list. Manifests gain an optional `parts` list, which this version is needed to read.
 - **Site menu:** a menu button in the top bar on every page. The menu opens a drawer with Home and a Library submenu listing each novel. On chapter pages the novel's chapter list follows below, replacing the separate contents sidebar and drawer.
 - **Library:** one full-width card per novel, and a search box that filters the novels by title (English, Japanese or rōmaji) or tagline.
 

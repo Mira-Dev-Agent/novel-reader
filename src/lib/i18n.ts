@@ -2,7 +2,7 @@
  * Interface text in English and Japanese. The interface follows the reading language, so switching
  * between EN and 日本語 also switches these strings.
  */
-import type { ChapterEntry, Lang } from "@/shared/schema.ts";
+import type { ChapterEntry, Lang, Part } from "@/shared/schema.ts";
 
 const en = {
   library: "Library",
@@ -136,15 +136,28 @@ const ja: Strings = {
 
 export const strings = (lang: Lang): Strings => (lang === "ja" ? ja : en);
 
-/** Number shown before a chapter in lists: the author's number, or a short mark for unnumbered entries. */
+/**
+ * Number shown before a chapter in lists: the author's number, or a dash for unnumbered entries such as
+ * a prologue or interlude, whose titles already say what they are.
+ */
 export function chapterNumber(entry: ChapterEntry, lang: Lang): string {
   if (entry.no) return lang === "ja" ? `${entry.no}話` : entry.no;
-  return lang === "ja" ? "序" : "P";
+  return "–";
 }
 
 /** Chapter title in the reading language, falling back to the Japanese title. */
 export function chapterTitle(entry: ChapterEntry, lang: Lang): string {
   return lang === "en" ? (entry.title.en ?? entry.title.ja) : entry.title.ja;
+}
+
+/** A part heading in the reading language, falling back to the Japanese title. */
+export function partTitle(part: Part, lang: Lang): string {
+  return lang === "en" ? (part.title.en ?? part.title.ja) : part.title.ja;
+}
+
+/** Whether `partTitle` gives the Japanese title, so the heading can be marked `lang="ja"`. */
+export function partIsJa(part: Part, lang: Lang): boolean {
+  return lang === "ja" || part.title.en === undefined;
 }
 
 /** Full chapter label, e.g. "Chapter 7: A Title" or "7話　題名". */

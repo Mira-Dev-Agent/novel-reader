@@ -251,6 +251,15 @@ export const Volume = z
   .strict();
 export type Volume = z.infer<typeof Volume>;
 
+/**
+ * A titled run of consecutive chapters, such as an arc on the source site's contents page. It starts at
+ * the chapter `first` and runs up to the chapter before the next part's `first`.
+ */
+export const Part = z
+  .object({ title: z.object({ en: Label.optional(), ja: Label }).strict(), first: ChapterId })
+  .strict();
+export type Part = z.infer<typeof Part>;
+
 export const NovelTitle = z.object({ en: Label, ja: Label, romaji: Label.optional() }).strict();
 
 export const Synopsis = z
@@ -290,6 +299,8 @@ export const NovelManifest = z
     /** Two colours for the placeholder cover when no image exists. */
     colors: z.tuple([Hex, Hex]).optional(),
     chapters: z.array(ChapterEntry).max(10_000),
+    /** Headings that split the chapter list, in reading order. Chapters before the first part have none. */
+    parts: z.array(Part).max(1_000).optional(),
   })
   .strict();
 export type NovelManifest = z.infer<typeof NovelManifest>;

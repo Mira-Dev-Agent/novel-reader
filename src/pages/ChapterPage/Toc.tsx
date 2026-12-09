@@ -1,13 +1,15 @@
+import { chapterGroups } from "@/shared/content.ts";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
-import { chapterNumber, chapterTitle, strings } from "@/src/lib/i18n.ts";
+import { chapterNumber, chapterTitle, partIsJa, partTitle, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { useView } from "@/src/state/store.ts";
 import styles from "@/src/pages/ChapterPage/Toc.module.css";
 
 /**
  * A chapter page's section of the site menu: the novel's titles, translation progress, a link to the
- * contents page and the chapter list with the open chapter marked and read chapters ticked.
+ * contents page and the chapter list, under its part headings, with the open chapter marked and read
+ * chapters ticked.
  */
 export function Toc({ novel, id, lang }: { novel: NovelManifest; id: string; lang: Lang }) {
   const t = strings(lang);
@@ -49,33 +51,45 @@ export function Toc({ novel, id, lang }: { novel: NovelManifest; id: string; lan
           {t.contentsPage} →
         </Link>
       </div>
-      <ol>
-        {novel.chapters.map((chapter) => {
-          const current = chapter.id === id;
-          const className = current
-            ? styles.current
-            : chapter.langs.includes(lang)
-              ? undefined
-              : styles.pending;
-          return (
-            <li key={chapter.id}>
-              <Link
-                href={`/${novel.slug}/chapters/${chapter.id}`}
-                className={className}
-                aria-current={current ? "page" : undefined}
-              >
-                <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
-                <span>{chapterTitle(chapter, lang)}</span>
-                {marks[chapter.id] === "read" && (
-                  <span className={styles.read} aria-label={t.readTick} role="img">
-                    ✓
-                  </span>
-                )}
-              </Link>
-            </li>
-          );
-        })}
-      </ol>
+      {chapterGroups(novel).map((group) => (
+        <div key={group.part?.first ?? ""} className={styles.group}>
+          {group.part && (
+            <h2
+              className={cx(styles.partHeading, partIsJa(group.part, lang) && styles.ja)}
+              lang={partIsJa(group.part, lang) ? "ja" : undefined}
+            >
+              {partTitle(group.part, lang)}
+            </h2>
+          )}
+          <ol>
+            {group.chapters.map(({ chapter }) => {
+              const current = chapter.id === id;
+              const className = current
+                ? styles.current
+                : chapter.langs.includes(lang)
+                  ? undefined
+                  : styles.pending;
+              return (
+                <li key={chapter.id}>
+                  <Link
+                    href={`/${novel.slug}/chapters/${chapter.id}`}
+                    className={className}
+                    aria-current={current ? "page" : undefined}
+                  >
+                    <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
+                    <span>{chapterTitle(chapter, lang)}</span>
+                    {marks[chapter.id] === "read" && (
+                      <span className={styles.read} aria-label={t.readTick} role="img">
+                        ✓
+                      </span>
+                    )}
+                  </Link>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      ))}
     </nav>
   );
 }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   chapterKey,
+  chapterGroups,
   chapterNav,
   coverKey,
   findNovel,
@@ -340,5 +341,45 @@ describe("isContentKey", () => {
     "library.json/",
   ])("rejects %j", (key) => {
     expect(isContentKey(key)).toBe(false);
+  });
+});
+
+describe("parts", () => {
+  const part = (first: string, ja: string) => ({ title: { en: ja.toUpperCase(), ja }, first });
+
+  it("accepts parts that start at listed chapters in order", () => {
+    const withParts = { ...manifest, parts: [part("001-prologue", "a"), part("007", "b")] };
+    expect(parseManifest(withParts).ok).toBe(true);
+  });
+
+  it("rejects a part at an unlisted chapter or out of order", () => {
+    const result = parseManifest({
+      ...manifest,
+      parts: [part("007", "b"), part("006-4.5-a", "a"), part("x", "c")],
+    });
+    expect(!result.ok && result.errors).toEqual([
+      "parts.1: starts before or at the previous part",
+      "parts.2: chapter x is not listed",
+    ]);
+  });
+
+  it("rejects two parts starting at the same chapter and an empty title, and accepts no parts", () => {
+    expect(parseManifest({ ...manifest, parts: [part("007", "a"), part("007", "b")] }).ok).toBe(false);
+    expect(parseManifest({ ...manifest, parts: [part("007", "")] }).ok).toBe(false);
+    expect(parseManifest({ ...manifest, parts: [] }).ok).toBe(true);
+  });
+
+  it("groups chapters under parts, with leading chapters untitled", () => {
+    const groups = chapterGroups({ ...manifest, parts: [part("006-4.5-a", "a")] });
+    expect(groups.map((g) => [g.part?.title.ja ?? null, g.chapters.map((c) => c.index)])).toEqual([
+      [null, [0]],
+      ["a", [1, 2]],
+    ]);
+  });
+
+  it("keeps one untitled group without parts, and none before a part on the first chapter", () => {
+    expect(chapterGroups(manifest).map((g) => g.part)).toEqual([null]);
+    const groups = chapterGroups({ ...manifest, parts: [part("001-prologue", "a")] });
+    expect(groups.map((g) => g.chapters.length)).toEqual([3]);
   });
 });
