@@ -304,9 +304,11 @@ describe("sync API", () => {
     let pulls = 0;
     const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
     const body = new ReadableStream<Uint8Array>({
+      // Ends after 20 chunks (1.25 MiB), so a handler that reads the whole body still finishes and fails.
       pull(controller) {
         pulls += 1;
         controller.enqueue(chunk);
+        if (pulls === 20) controller.close();
       },
     });
     const res = await call("/api/sync/settings", { method: "PATCH", body });
