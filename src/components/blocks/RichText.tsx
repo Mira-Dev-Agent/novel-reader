@@ -8,8 +8,13 @@ import { FirstAnchors } from "@/src/components/blocks/anchors.tsx";
 import styles from "@/src/components/blocks/blocks.module.css";
 import tl from "@/src/components/blocks/tl.module.css";
 
-function styled(node: ReactNode, run: { b?: true | undefined; i?: true | undefined }): ReactNode {
+function styled(
+  node: ReactNode,
+  run: { b?: true | undefined; i?: true | undefined; s?: true | undefined },
+): ReactNode {
   let out = node;
+  // Struck-through text, such as sold-out items in an afterword's shop list.
+  if (run.s) out = <s>{out}</s>;
   if (run.i) out = <i>{out}</i>;
   if (run.b) out = <b>{out}</b>;
   return out;
