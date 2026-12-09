@@ -1,0 +1,13 @@
+/** Line icons: an SVG path per name, drawn by `Icon` in the current text colour. */
+export const ICONS = {
+  home: "M4 11 12 4l8 7M6 10v10h12V10",
+  menu: "M4 6h16M4 12h16M4 18h10",
+  close: "M6 6l12 12M18 6 6 18",
+  type: "M4 19 9 5l5 14M6 14h6M15 19l3-8 3 8M16 17h4",
+};
+
+export const Icon = ({ d }: { d: string }) => (
+  <svg viewBox="0 0 24 24" aria-hidden="true">
+    <path d={d} />
+  </svg>
+);

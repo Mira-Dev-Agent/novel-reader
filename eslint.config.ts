@@ -1,11 +1,13 @@
 import { defineConfig } from "eslint/config";
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
+import { createTypeScriptImportResolver } from "eslint-import-resolver-typescript";
+import { importX } from "eslint-plugin-import-x";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 
 export default defineConfig(
-  { ignores: ["dist", "node_modules", ".wrangler", "coverage"] },
+  { ignores: ["**/*.module.css.d.ts", "dist", "node_modules", ".wrangler", "coverage"] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   {
@@ -14,9 +16,32 @@ export default defineConfig(
     },
   },
   {
+    // Japanese text uses the ideographic space (U+3000) inside strings and templates.
+    rules: {
+      "no-irregular-whitespace": [
+        "error",
+        { skipStrings: true, skipTemplates: true, skipRegExps: true, skipComments: true, skipJSXText: true },
+      ],
+    },
+  },
+  {
     files: ["src/**/*.{ts,tsx}"],
     languageOptions: { globals: globals.browser },
     extends: [reactHooks.configs.flat["recommended-latest"]],
+  },
+  {
+    // Modules must not import each other in a loop: a cycle makes evaluation order depend on which file loads first.
+    files: ["src/**/*.{ts,tsx}", "shared/**/*.ts", "worker/**/*.ts"],
+    plugins: { "import-x": importX },
+    settings: {
+      ...importX.flatConfigs.typescript.settings,
+      "import-x/resolver-next": [
+        createTypeScriptImportResolver({
+          project: "./tsconfig.json",
+        }),
+      ],
+    },
+    rules: { "import-x/no-cycle": "error" },
   },
   {
     files: ["worker/**/*.ts"],

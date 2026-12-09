@@ -1,28 +1,343 @@
-import { describe, expect, it } from "vitest";
-import worker, { type Env } from "./index.ts";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetAccessKeys } from "@/worker/access.ts";
+import worker, { type Env } from "@/worker/index.ts";
+import { StateStore } from "@/worker/state.ts";
+import { testStorage } from "@/worker/test-runtime.ts";
 
-// Stand-in for the assets binding: records that the request reached it.
-const env = {
-  ASSETS: { fetch: () => Promise.resolve(new Response("app shell", { status: 200 })) },
-} as unknown as Env;
+const TEAM = "https://team.example.test";
+const AUD = "test-audience";
+const OWNER = "owner@example.test";
 
-describe("worker routing", () => {
-  it("answers unknown API paths with a JSON 404, not the app shell", async () => {
-    for (const path of ["/api", "/api/", "/api/unknown", "/api/content/x"]) {
-      const res = await worker.fetch(new Request(`https://example.test${path}`), env);
-      expect(res.status).toBe(404);
-      expect(res.headers.get("content-type")).toContain("application/json");
-      expect(res.headers.get("cache-control")).toBe("no-store");
+let privateKey: CryptoKey;
+let publicJwk: JsonWebKey;
+
+beforeAll(async () => {
+  const pair = (await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  )) as CryptoKeyPair;
+  privateKey = pair.privateKey;
+  publicJwk = (await crypto.subtle.exportKey("jwk", pair.publicKey)) as JsonWebKey;
+});
+
+function b64url(data: Uint8Array | string): string {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+async function token(claims: Record<string, unknown>, kid = "k1"): Promise<string> {
+  const head = b64url(JSON.stringify({ alg: "RS256", kid }));
+  const body = b64url(JSON.stringify(claims));
+  const signature = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    privateKey,
+    new TextEncoder().encode(`${head}.${body}`),
+  );
+  return `${head}.${body}.${b64url(new Uint8Array(signature))}`;
+}
+
+const goodClaims = () => ({
+  iss: TEAM,
+  aud: [AUD],
+  email: OWNER,
+  exp: Math.floor(Date.now() / 1000) + 600,
+  nbf: Math.floor(Date.now() / 1000) - 10,
+});
+
+let s3: (url: string, init?: RequestInit) => Response;
+
+function makeEnv(): Env {
+  // The namespace hands out one in-process state object, standing in for the RPC stub.
+  const state = new StateStore(testStorage());
+  return {
+    ASSETS: { fetch: () => Promise.resolve(new Response("app shell", { status: 200 })) },
+    SYNC: { idFromName: () => "owner", get: () => state },
+    ACCESS_TEAM_DOMAIN: TEAM,
+    ACCESS_AUD: AUD,
+    OWNER_EMAILS: `Other@example.test, ${OWNER.toUpperCase()}`,
+    S3_ACCESS_KEY_ID: "AKIDEXAMPLE",
+    S3_SECRET_ACCESS_KEY: "secret",
+    S3_BUCKET: "test-bucket",
+    S3_REGION: "ap-southeast-1",
+  } as unknown as Env;
+}
+
+let env: Env;
+let s3Requests: Request[];
+
+beforeEach(() => {
+  resetAccessKeys();
+  env = makeEnv();
+  s3Requests = [];
+  s3 = () => new Response("{}", { status: 200, headers: { etag: '"abc"' } });
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const request = new Request(input, init);
+    if (request.url === `${TEAM}/cdn-cgi/access/certs`)
+      return Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k1", alg: "RS256" }] }));
+    s3Requests.push(request);
+    return Promise.resolve(s3(request.url, init));
+  });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+async function call(path: string, init: RequestInit & { claims?: Record<string, unknown> | null } = {}) {
+  const headers = new Headers(init.headers);
+  if (init.claims !== null) headers.set("cf-access-jwt-assertion", await token(init.claims ?? goodClaims()));
+  // Same-origin JSON, as the app sends, unless a test sets its own headers.
+  if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
+  if (init.body && !headers.has("origin")) headers.set("origin", "https://reader.example.test");
+  const request = new Request(`https://reader.example.test${path}`, {
+    ...(init.method ? { method: init.method } : {}),
+    // A streamed body needs half-duplex mode in Node's Request.
+    ...(init.body ? { body: init.body, ...(typeof init.body === "string" ? {} : { duplex: "half" }) } : {}),
+    headers,
+  });
+  return worker.fetch(request, env);
+}
+
+describe("routing", () => {
+  it("passes non-API paths to the assets layer", async () => {
+    for (const path of ["/", "/some-novel/chapters/1", "/apiary"]) {
+      const res = await worker.fetch(new Request(`https://reader.example.test${path}`), env);
+      expect(await res.text()).toBe("app shell");
     }
   });
 
-  it("passes non-API paths to the assets layer", async () => {
-    const res = await worker.fetch(new Request("https://example.test/some-novel/chapters/1"), env);
-    expect(await res.text()).toBe("app shell");
+  it("serves the access-denied page without a token", async () => {
+    const res = await worker.fetch(new Request("https://reader.example.test/access-denied"), env);
+    expect(res.status).toBe(403);
+    expect(res.headers.get("content-type")).toContain("text/html");
+    expect(await res.text()).toContain("This reader is private");
   });
 
-  it("does not treat paths that only start with 'api' as API paths", async () => {
-    const res = await worker.fetch(new Request("https://example.test/apiary"), env);
-    expect(await res.text()).toBe("app shell");
+  it("never serves the app under the access-denied path", async () => {
+    const res = await worker.fetch(new Request("https://reader.example.test/access-denied/x"), env);
+    expect(res.status).toBe(404);
+  });
+
+  it("answers unknown API paths with a JSON 404", async () => {
+    const res = await call("/api/unknown");
+    expect(res.status).toBe(404);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+});
+
+describe("Access check", () => {
+  it.each([
+    ["no token", null],
+    ["wrong audience", { ...goodClaims(), aud: ["other"] }],
+    ["wrong issuer", { ...goodClaims(), iss: "https://evil.example.test" }],
+    ["expired", { ...goodClaims(), exp: Math.floor(Date.now() / 1000) - 600 }],
+    ["not yet valid", { ...goodClaims(), nbf: Math.floor(Date.now() / 1000) + 600 }],
+    ["not an owner", { ...goodClaims(), email: "someone@example.test" }],
+  ])("refuses a request with %s", async (_name, claims) => {
+    const res = await call("/api/sync", { claims });
+    expect(res.status).toBe(403);
+  });
+
+  it("refuses a token with a tampered payload", async () => {
+    const good = await token(goodClaims());
+    const [head, , sig] = good.split(".");
+    const forged = `${head ?? ""}.${b64url(JSON.stringify({ ...goodClaims(), email: OWNER }))}x.${sig ?? ""}`;
+    const res = await worker.fetch(
+      new Request("https://reader.example.test/api/sync", { headers: { "cf-access-jwt-assertion": forged } }),
+      env,
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it("accepts an owner email case-insensitively", async () => {
+    const res = await call("/api/sync", { claims: { ...goodClaims(), email: "OWNER@example.test" } });
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("content proxy", () => {
+  it("signs a request for a valid key and passes the ETag through", async () => {
+    const res = await call("/api/content/novels/novel/chapters/001-prologue.en.json", {
+      headers: { "if-none-match": '"old"' },
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("etag")).toBe('"abc"');
+    expect(res.headers.get("cache-control")).toBe("private, no-cache");
+    const upstream = s3Requests[0];
+    expect(upstream?.url).toBe(
+      "https://test-bucket.s3.ap-southeast-1.amazonaws.com/novels/novel/chapters/001-prologue.en.json",
+    );
+    expect(upstream?.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
+    expect(upstream?.headers.get("if-none-match")).toBe('"old"');
+  });
+
+  it("forwards HEAD to S3 as HEAD and answers without a body", async () => {
+    const res = await call("/api/content/library.json", { method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(s3Requests[0]?.method).toBe("HEAD");
+    expect(await res.text()).toBe("");
+  });
+
+  it("returns 304 when S3 does", async () => {
+    s3 = () => new Response(null, { status: 304, headers: { etag: '"abc"' } });
+    const res = await call("/api/content/library.json");
+    expect(res.status).toBe(304);
+  });
+
+  it.each([403, 404])("maps S3 %i to 404", async (status) => {
+    s3 = () => new Response("<Error/>", { status });
+    expect((await call("/api/content/library.json")).status).toBe(404);
+  });
+
+  it("never requests keys outside the content layout", async () => {
+    for (const key of [
+      "secrets.json",
+      "novels/novel/../../x",
+      "novels%2F..%2Fx",
+      "novels/novel/covers/a.png",
+    ]) {
+      const res = await call(`/api/content/${key}`);
+      expect(res.status).toBe(404);
+    }
+    expect(s3Requests).toHaveLength(0);
+  });
+});
+
+describe("sync API", () => {
+  const put = (path: string, body: unknown, method = "PUT") =>
+    call(path, { method, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
+  const state = async () => (await call("/api/sync")).json<Record<string, unknown[]>>();
+
+  it("stores settings, covers, current chapters and read marks", async () => {
+    const settings = { lang: "ja", theme: "dark", font: "sans", size: 20, leading: "2" };
+    expect(
+      (
+        await put(
+          "/api/sync/settings",
+          { mutationId: "mutation-01", patch: { lang: "ja", theme: "dark" } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (
+        await put(
+          "/api/sync/settings",
+          { mutationId: "mutation-1b", patch: { font: "sans", size: 20 } },
+          "PATCH",
+        )
+      ).status,
+    ).toBe(204);
+    expect(
+      (await put("/api/sync/settings", { mutationId: "mutation-1c", patch: { leading: "2" } }, "PATCH"))
+        .status,
+    ).toBe(204);
+    expect(
+      (await put("/api/sync/novels/novel/cover", { mutationId: "mutation-02", cover: "vol2" })).status,
+    ).toBe(204);
+    expect(
+      (await put("/api/sync/novels/novel/current", { mutationId: "mutation-03", chapter: "011-8" })).status,
+    ).toBe(204);
+    const read = {
+      mutationId: "mutation-04",
+      changes: [
+        { id: "001-prologue", state: "read" },
+        { id: "011-8", state: "unread" },
+      ],
+    };
+    expect((await put("/api/sync/novels/novel/read", read, "POST")).status).toBe(204);
+
+    const s = await state();
+    expect(s.settings).toMatchObject({ value: settings });
+    expect(s.covers).toMatchObject([{ slug: "novel", cover: "vol2" }]);
+    expect(s.current).toMatchObject([{ slug: "novel", chapter: "011-8" }]);
+    expect(s.read).toMatchObject([
+      { slug: "novel", id: "001-prologue", state: "read" },
+      { slug: "novel", id: "011-8", state: "unread" },
+    ]);
+  });
+
+  it("ignores a retried change instead of overwriting a newer one", async () => {
+    await put("/api/sync/novels/novel/cover", { mutationId: "mutation-a1", cover: "vol1" });
+    await put("/api/sync/novels/novel/cover", { mutationId: "mutation-b2", cover: "vol2" });
+    // The first change arrives again (a retry after a lost reply).
+    expect(
+      (await put("/api/sync/novels/novel/cover", { mutationId: "mutation-a1", cover: "vol1" })).status,
+    ).toBe(204);
+    expect((await state()).covers).toMatchObject([{ cover: "vol2" }]);
+  });
+
+  it.each([
+    ["bad JSON", "/api/sync/novels/novel/cover", "{", 400],
+    [
+      "empty settings patch",
+      "/api/sync/settings",
+      JSON.stringify({ mutationId: "mutation-08", patch: {} }),
+      422,
+    ],
+    ["invalid body", "/api/sync/novels/novel/cover", JSON.stringify({ mutationId: "x", cover: "vol1" }), 422],
+    [
+      "bad chapter id",
+      "/api/sync/novels/novel/current",
+      JSON.stringify({ mutationId: "mutation-09", chapter: "../x" }),
+      422,
+    ],
+  ])("rejects %s", async (_name, path, body, status) => {
+    const res = await call(path, { method: path.endsWith("/settings") ? "PATCH" : "PUT", body });
+    expect(res.status).toBe(status);
+  });
+
+  it("rejects bodies over the size limit", async () => {
+    const res = await call("/api/sync/settings", { method: "PATCH", body: "x".repeat(200 * 1024) });
+    expect(res.status).toBe(413);
+  });
+
+  it("stops reading a streamed body without a length once it passes the limit", async () => {
+    let pulls = 0;
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    const body = new ReadableStream<Uint8Array>({
+      // Ends after 20 chunks (1.25 MiB), so a handler that reads the whole body still finishes and fails.
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(chunk);
+        if (pulls === 20) controller.close();
+      },
+    });
+    const res = await call("/api/sync/settings", { method: "PATCH", body });
+    expect(res.status).toBe(413);
+    expect(pulls).toBeLessThan(10);
+  });
+
+  it("refuses changes that aren't same-origin JSON", async () => {
+    const body = JSON.stringify({ mutationId: "mutation-20", cover: "vol1" });
+    const plain = await call("/api/sync/novels/novel/cover", {
+      method: "PUT",
+      body,
+      headers: { "content-type": "text/plain", origin: "https://reader.example.test" },
+    });
+    expect(plain.status).toBe(415);
+    const foreign = await call("/api/sync/novels/novel/cover", {
+      method: "PUT",
+      body,
+      headers: { "content-type": "application/json", origin: "https://evil.example.test" },
+    });
+    expect(foreign.status).toBe(403);
+    expect((await state()).covers).toEqual([]);
+  });
+
+  it("rejects wrong methods and bad slugs", async () => {
+    expect((await call("/api/sync", { method: "POST", body: "{}" })).status).toBe(405);
+    expect((await call("/api/sync/novels/novel/read", { method: "PUT", body: "{}" })).status).toBe(405);
+    expect(
+      (await put("/api/sync/novels/Bad_Slug/cover", { mutationId: "mutation-10", cover: "v" })).status,
+    ).toBe(404);
   });
 });

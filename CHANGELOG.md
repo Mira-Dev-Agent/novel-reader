@@ -2,4 +2,16 @@
 
 ## Unreleased
 
-- Project scaffold: Vite + React + TypeScript app, Cloudflare Worker with assets routing, lint/format/type-check/test command, CI.
+- **Changed:** the app's source is split into one component per file with CSS Modules; no visible changes.
+- **Changed:** imports between project files use the `@/` alias for the repository root (e.g. `@/src/lib/i18n.ts`) instead of relative paths.
+
+## 1.0.0 — 2026-12-09
+
+First release.
+
+- **Reader app:** library, contents page with read marks and an Edit mode for marking ranges, chapter reader with table of contents, progress, previous/next navigation, English and Japanese views, translator's notes, live-chat, Super Chat, forum and panel blocks.
+- **Settings:** language, theme, font, text size and line spacing.
+- **Sync:** settings, chosen covers, current chapters and read marks sync across devices through the Worker. Changes show at once, are queued while offline (for up to 30 days), and are sent oldest first; the latest change to reach the server wins.
+- **Worker:** checks the Cloudflare Access token and owner list on every API request, serves content from private storage with ETags, and keeps reading state in a SQLite-backed Durable Object that applies each change once.
+- **Security:** same-origin JSON-only writes, size limits, a strict Content Security Policy and other security headers, and an access-denied page.
+- Lint, format, type-check and test command, and CI on pull requests.

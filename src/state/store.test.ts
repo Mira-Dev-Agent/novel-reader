@@ -1,0 +1,449 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
+import { SyncStore, compact } from "@/src/state/store.ts";
+
+type Call = { method: string; path: string; body: unknown };
+
+/** A fake server: records requests, answers mutations with `status`, and `GET /api/sync` with `state`. */
+function server(options: { status?: number; state?: SyncState; fail?: boolean } = {}) {
+  const calls: Call[] = [];
+  const state: SyncState = options.state ?? { settings: null, covers: [], current: [], read: [] };
+  // The store always calls fetch with a path string and a JSON string body.
+  const fetchImpl = vi.fn((path: string, init?: { method?: string; body?: string }) => {
+    const method = init?.method ?? "GET";
+    calls.push({ method, path, body: init?.body ? JSON.parse(init.body) : undefined });
+    if (options.fail) return Promise.reject(new TypeError("offline"));
+    if (method === "GET") return Promise.resolve(Response.json(state));
+    return Promise.resolve(new Response(null, { status: options.status ?? 204 }));
+  });
+  return { calls, fetch: fetchImpl as unknown as typeof fetch };
+}
+
+function memoryStorage() {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      data.set(key, value);
+    },
+  };
+}
+
+let ids = 0;
+const newId = () => `mutation-${String(++ids)}`;
+/** Runs lock tasks at once, so saves happen synchronously in tests. */
+const withLock = <T>(_name: string, task: () => Promise<T>) => task();
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("SyncStore", () => {
+  it("shows a change at once and sends it", async () => {
+    const fake = server();
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    store.setCover("novel", "vol2");
+    expect(store.getView().covers).toEqual({ novel: "vol2" });
+    await vi.waitFor(() => {
+      expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
+    });
+    expect(fake.calls[0]).toMatchObject({ method: "PUT", path: "/api/sync/novels/novel/cover" });
+    expect(fake.calls[0]?.body).toMatchObject({ cover: "vol2" });
+  });
+
+  it("lays queued changes over the server state until the server accepts them", () => {
+    const fake = server({ fail: true });
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    store.setRead("novel", ["a", "b"], "read");
+    store.setCurrent("novel", "b");
+    expect(store.getView().read).toEqual({ novel: { a: "read", b: "read" } });
+
+    // A reload while offline keeps the queued changes.
+    const reloaded = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    expect(reloaded.getView().read).toEqual({ novel: { a: "read", b: "read" } });
+    expect(reloaded.getView().current).toEqual({ novel: "b" });
+  });
+
+  it("replaces the server view once the outbox is empty", async () => {
+    const state: SyncState = {
+      settings: { value: { lang: "ja", theme: "dark", font: "sans", size: 20, leading: "2" }, updatedAt: 5 },
+      covers: [],
+      current: [{ slug: "novel", chapter: "c", updatedAt: 9 }],
+      read: [{ slug: "novel", id: "c", state: "read", updatedAt: 9 }],
+    };
+    const fake = server({ state });
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    await store.sync();
+    expect(store.getView().settings.lang).toBe("ja");
+    expect(store.getView().current).toEqual({ novel: "c" });
+    expect(store.getView().read).toEqual({ novel: { c: "read" } });
+  });
+
+  it("shows unsent settings changes combined and sends each one", async () => {
+    const offline = server({ fail: true });
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: offline.fetch, storage, newId, withLock });
+    store.setSettings({ size: 20 });
+    store.setSettings({ theme: "sepia" });
+    expect(store.getView().settings).toMatchObject({ size: 20, theme: "sepia" });
+
+    const online = server();
+    const reloaded = new SyncStore({ fetch: online.fetch, storage, newId, withLock });
+    await reloaded.sync();
+    expect(online.calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toMatchObject([
+      { patch: { size: 20 } },
+      { patch: { theme: "sepia" } },
+    ]);
+  });
+
+  it("drops a change the server rejects as malformed and keeps going", async () => {
+    const fake = server({ status: 422 });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
+    });
+    expect(store.getView().covers).toEqual({});
+    warn.mockRestore();
+  });
+
+  it("keeps a change after a server error and retries later", async () => {
+    vi.useFakeTimers();
+    let status = 503;
+    const calls: string[] = [];
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(init?.method ?? "GET");
+      if ((init?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      return Promise.resolve(new Response(null, { status }));
+    }) as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage: null, newId, withLock });
+    store.setCurrent("novel", "a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toEqual(["PUT"]);
+    expect(store.getView().current).toEqual({ novel: "a" });
+    status = 204;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(calls).toEqual(["PUT", "PUT", "GET"]);
+  });
+
+  it("splits large read-mark changes into batches", () => {
+    const fake = server({ fail: true });
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const chapters = Array.from({ length: MAX_BATCH + 3 }, (_, i) => `c${String(i)}`);
+    store.setRead("novel", chapters, "read");
+    expect(Object.keys(store.getView().read.novel ?? {})).toHaveLength(MAX_BATCH + 3);
+  });
+
+  it("does not mark a chapter read automatically after it was marked unread by hand", () => {
+    const fake = server({ fail: true });
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    store.setRead("novel", ["a"], "read");
+    store.setRead("novel", ["a"], "unread");
+    store.autoMarkRead("novel", "a");
+    expect(store.getView().read.novel?.a).toBe("unread");
+    store.autoMarkRead("novel", "b");
+    expect(store.getView().read.novel?.b).toBe("read");
+  });
+
+  it("keeps changes from two tabs sharing one saved state", () => {
+    const fake = server({ fail: true });
+    const storage = memoryStorage();
+    const tabA = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    const tabB = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    tabA.setCurrent("novel", "b");
+    tabB.setRead("novel", ["a"], "read");
+    const reloaded = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    expect(reloaded.getView().current).toEqual({ novel: "b" });
+    expect(reloaded.getView().read).toEqual({ novel: { a: "read" } });
+  });
+
+  it("keeps an accepted change visible until a fresh snapshot replaces it", async () => {
+    const storage = memoryStorage();
+    let pulls = 0;
+    const fetchImpl = ((_path: string, init?: { method?: string }) => {
+      if ((init?.method ?? "GET") !== "GET") return Promise.resolve(new Response(null, { status: 204 }));
+      pulls += 1;
+      return Promise.reject(new TypeError("offline"));
+    }) as unknown as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    store.setCurrent("novel", "c");
+    await vi.waitFor(() => {
+      expect(pulls).toBe(1);
+    });
+    // The write was accepted but the pull failed; a reload still shows the change.
+    const reloaded = new SyncStore({ fetch: fetchImpl, storage: storage, newId, withLock });
+    expect(reloaded.getView().current).toEqual({ novel: "c" });
+  });
+
+  it("sends settings changes as patches", async () => {
+    const fake = server();
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    store.setSettings({ theme: "dark" });
+    await vi.waitFor(() => {
+      expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
+    });
+    expect(fake.calls[0]).toMatchObject({ method: "PATCH", path: "/api/sync/settings" });
+    expect(fake.calls[0]?.body).toMatchObject({ patch: { theme: "dark" } });
+  });
+
+  it("sends a hand-made mark even when this device already shows that state", async () => {
+    const fake = server();
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    store.setRead("novel", ["a"], "unread");
+    await vi.waitFor(() => {
+      expect(fake.calls.some((c) => c.method === "POST")).toBe(true);
+    });
+    expect(fake.calls.find((c) => c.method === "POST")?.body).toMatchObject({
+      changes: [{ id: "a", state: "unread" }],
+    });
+  });
+
+  it("keeps a change it can't save pending and saves and sends it once saving works", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const shared = memoryStorage();
+    let blocked = true;
+    const flaky = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    const fake = server();
+    const store = new SyncStore({ fetch: fake.fetch, storage: flaky, newId, withLock });
+    store.setCurrent("novel", "d");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getView().current).toEqual({ novel: "d" });
+    expect(fake.calls.filter((c) => c.method === "PUT")).toHaveLength(0);
+    blocked = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(fake.calls.find((c) => c.method === "PUT")).toMatchObject({
+      path: "/api/sync/novels/novel/current",
+    });
+    warn.mockRestore();
+  });
+});
+
+describe("SyncStore saving", () => {
+  it("saves a pending change when storage recovers while still offline", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const shared = memoryStorage();
+    let blocked = true;
+    const flaky = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    const offline = server({ fail: true });
+    const tabA = new SyncStore({ fetch: offline.fetch, storage: flaky, newId, withLock });
+    const tabB = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
+    tabA.setCurrent("novel", "a1");
+    tabB.setCover("novel", "vol2");
+    await vi.advanceTimersByTimeAsync(0);
+    blocked = false;
+    // The retry saves the pending change even though sending still fails.
+    await vi.advanceTimersByTimeAsync(2_000);
+    const reloaded = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
+    expect(reloaded.getView()).toMatchObject({ covers: { novel: "vol2" }, current: { novel: "a1" } });
+    warn.mockRestore();
+  });
+
+  it("doesn't replay a snapshot it couldn't save over a newer one", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const shared = memoryStorage();
+    let blocked = false;
+    const flaky = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    const older = server({
+      state: {
+        settings: null,
+        covers: [],
+        current: [{ slug: "novel", chapter: "a", updatedAt: 1 }],
+        read: [],
+      },
+    });
+    const tabA = new SyncStore({ fetch: older.fetch, storage: flaky, newId, withLock });
+    blocked = true;
+    await tabA.sync();
+    blocked = false;
+    const newer = server({
+      state: {
+        settings: null,
+        covers: [],
+        current: [{ slug: "novel", chapter: "b", updatedAt: 2 }],
+        read: [],
+      },
+    });
+    const tabB = new SyncStore({ fetch: newer.fetch, storage: shared, newId, withLock });
+    await tabB.sync();
+    // Tab A saves a later change; its unsaved snapshot must not replace tab B's newer one.
+    tabA.setCover("novel", "vol2");
+    const reloaded = new SyncStore({ fetch: newer.fetch, storage: shared, newId, withLock });
+    expect(reloaded.getView().current).toEqual({ novel: "b" });
+    warn.mockRestore();
+  });
+});
+
+describe("SyncStore failed writes while syncing", () => {
+  function flakyStorage() {
+    const shared = memoryStorage();
+    const flags = { blocked: false };
+    const storage = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (flags.blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    return { shared, flags, storage };
+  }
+
+  it("saves a pending change on wake while an earlier request is still in flight", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { shared, flags, storage } = flakyStorage();
+    let release: (r: Response) => void = () => undefined;
+    const stalled = new Promise<Response>((resolve) => {
+      release = resolve;
+    });
+    const fetchImpl = (() => stalled) as unknown as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    const first = store.sync();
+    flags.blocked = true;
+    store.setCurrent("novel", "a1");
+    await Promise.resolve();
+    flags.blocked = false;
+    await store.sync();
+    const reloaded = new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock });
+    expect(reloaded.getView().current).toEqual({ novel: "a1" });
+    release(new Response(null, { status: 503 }));
+    await first;
+    warn.mockRestore();
+  });
+
+  it("resends the same change when recording its acceptance fails", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { flags, storage } = flakyStorage();
+    const bodies: unknown[] = [];
+    let failNextRecord = true;
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      bodies.push(JSON.parse(init?.body as string));
+      if (failNextRecord) {
+        failNextRecord = false;
+        flags.blocked = true;
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    }) as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    store.setCurrent("novel", "a");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(bodies).toHaveLength(1);
+    flags.blocked = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(bodies).toHaveLength(2);
+    expect((bodies[0] as { mutationId?: string }).mutationId).toMatch(/^mutation-\d+$/);
+    expect((bodies[1] as { mutationId: string }).mutationId).toBe(
+      (bodies[0] as { mutationId: string }).mutationId,
+    );
+    warn.mockRestore();
+  });
+
+  it("keeps the saved snapshot when a pulled one can't be saved, and saves the next pull", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { shared, flags, storage } = flakyStorage();
+    let chapter = "a";
+    const fetchImpl = (() => {
+      const state = {
+        settings: null,
+        covers: [],
+        current: [{ slug: "novel", chapter, updatedAt: 1 }],
+        read: [],
+      };
+      return Promise.resolve(Response.json(state));
+    }) as unknown as typeof fetch;
+    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    await store.sync();
+    expect(store.getView().current).toEqual({ novel: "a" });
+    chapter = "b";
+    flags.blocked = true;
+    await store.sync();
+    const meanwhile = new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock });
+    expect(meanwhile.getView().current).toEqual({ novel: "a" });
+    // The retry fetches again rather than saving the earlier response.
+    chapter = "c";
+    flags.blocked = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock }).getView().current).toEqual({
+      novel: "c",
+    });
+    warn.mockRestore();
+  });
+});
+
+describe("SyncStore expiry", () => {
+  it("drops a change older than 30 days instead of sending it", async () => {
+    const storage = memoryStorage();
+    const offline = server({ fail: true });
+    const old = new SyncStore({ fetch: offline.fetch, storage, newId, withLock });
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+    old.setCover("novel", "vol9");
+    vi.setSystemTime(new Date("2026-03-01T00:00:00Z"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const online = server();
+    const store = new SyncStore({ fetch: online.fetch, storage, newId, withLock });
+    await store.sync();
+    expect(online.calls.map((c) => c.method)).toEqual(["GET"]);
+    expect(store.getView().covers).toEqual({});
+    warn.mockRestore();
+  });
+});
+
+describe("compact", () => {
+  it("reduces accepted changes to their combined effect", () => {
+    const result = compact([
+      { kind: "settings", id: "s1", patch: { theme: "dark" } },
+      { kind: "cover", id: "c1", slug: "novel", cover: "vol1" },
+      { kind: "read", id: "r1", slug: "novel", changes: [{ id: "a", state: "read" }] },
+      { kind: "settings", id: "s2", patch: { size: 20 } },
+      { kind: "cover", id: "c2", slug: "novel", cover: "vol2" },
+      {
+        kind: "read",
+        id: "r2",
+        slug: "novel",
+        changes: [
+          { id: "a", state: "unread" },
+          { id: "b", state: "read" },
+        ],
+      },
+    ]);
+    expect(result).toEqual([
+      { kind: "settings", id: "s2", patch: { theme: "dark", size: 20 } },
+      { kind: "cover", id: "c2", slug: "novel", cover: "vol2" },
+      {
+        kind: "read",
+        id: "r2",
+        slug: "novel",
+        changes: [
+          { id: "a", state: "unread" },
+          { id: "b", state: "read" },
+        ],
+      },
+    ]);
+  });
+});

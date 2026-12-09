@@ -2,29 +2,86 @@
  * Cloudflare Worker entry point.
  *
  * Static assets (the built app) are served by the Workers assets layer with single-page-app fallback;
- * `run_worker_first` in wrangler.jsonc routes every `/api` path here first, so API paths never fall
- * through to the app shell. Access verification, the S3 content proxy and the D1 sync API are added
- * on top of this routing.
+ * `run_worker_first` in wrangler.jsonc sends every `/api` path and the access-denied page here first, so they
+ * never fall through to the app shell.
+ *
+ * API routes, all behind the Access token check in access.ts:
+ * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
+ * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
+import { verifyAccess } from "@/worker/access.ts";
+import { serveContent } from "@/worker/content.ts";
+import { deniedPage } from "@/worker/denied.ts";
+import { json } from "@/worker/http.ts";
+import type { ReadingState } from "@/worker/state.ts";
+import { handleSync, type StateApi } from "@/worker/sync.ts";
+
+export { ReadingState } from "@/worker/state.ts";
 
 export interface Env {
   ASSETS: Fetcher;
+  SYNC: DurableObjectNamespace<ReadingState>;
+  /** Access team domain with scheme, e.g. `https://<team>.cloudflareaccess.com`. */
+  ACCESS_TEAM_DOMAIN: string;
+  ACCESS_AUD: string;
+  /** Comma-separated owner emails. */
+  OWNER_EMAILS: string;
+  S3_ACCESS_KEY_ID: string;
+  S3_SECRET_ACCESS_KEY: string;
+  S3_BUCKET: string;
+  S3_REGION: string;
 }
 
-/** JSON response with no caching, used for every API reply. */
-export function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+export { json };
+
+export const DENIED_PATH = "/access-denied";
+const CONTENT_PREFIX = "/api/content/";
+
+async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
+  const email = await verifyAccess(request, {
+    teamDomain: env.ACCESS_TEAM_DOMAIN,
+    audience: env.ACCESS_AUD,
+    ownerEmails: env.OWNER_EMAILS,
   });
+  if (!email) return json(403, { error: "forbidden" });
+
+  const path = url.pathname;
+  if (path.startsWith(CONTENT_PREFIX)) {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return json(405, { error: "method_not_allowed" });
+    let key: string;
+    try {
+      key = decodeURIComponent(path.slice(CONTENT_PREFIX.length));
+    } catch {
+      return json(404, { error: "not_found" });
+    }
+    return serveContent(key, request, {
+      accessKeyId: env.S3_ACCESS_KEY_ID,
+      secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+      bucket: env.S3_BUCKET,
+      region: env.S3_REGION,
+    });
+  }
+
+  // One state object holds the single owner's reading state.
+  const state = env.SYNC.get(env.SYNC.idFromName("owner")) as unknown as StateApi;
+  const sync = await handleSync(request, path, state);
+  return sync ?? json(404, { error: "not_found" });
 }
 
 export default {
-  fetch(request: Request, env: Env): Response | Promise<Response> {
+  async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (url.pathname === DENIED_PATH) return deniedPage();
+    // Paths under the denied page share its Access bypass, so they must never reach the app shell.
+    if (url.pathname.startsWith(`${DENIED_PATH}/`)) return new Response("Not found", { status: 404 });
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-      // No API routes exist yet; unknown API paths answer with a JSON 404 instead of the app shell.
-      return json(404, { error: "not_found" });
+      try {
+        return await handleApi(request, url, env);
+      } catch (error) {
+        console.error("API error", error);
+        return json(500, { error: "internal" });
+      }
     }
     return env.ASSETS.fetch(request);
   },

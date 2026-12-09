@@ -1,0 +1,31 @@
+/* Layout: persistent contents sidebar on wide screens, drawer on narrow ones. */
+.layout {
+  display: flex;
+}
+.scrim {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.35);
+  z-index: 35;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s;
+}
+.scrim.show {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (min-width: 1100px) {
+  .scrim {
+    display: none !important;
+  }
+  .main {
+    flex: 1;
+  }
+}
+/* min-width: 0 lets the flex item shrink below its no-wrap title width, preventing sideways scroll on phones. */
+.main {
+  padding: 0 0 120px;
+  flex: 1;
+  min-width: 0;
+}
