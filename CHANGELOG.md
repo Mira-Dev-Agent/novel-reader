@@ -1,10 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- **Changed:** the app's source is split into one component per file with CSS Modules; no visible changes.
-- **Changed:** imports between project files use the `@/` alias for the repository root (e.g. `@/src/lib/i18n.ts`) instead of relative paths.
-
 ## 1.0.0 — 2026-12-09
 
 First release.
@@ -15,3 +10,4 @@ First release.
 - **Worker:** checks the Cloudflare Access token and owner list on every API request, serves content from private storage with ETags, and keeps reading state in a SQLite-backed Durable Object that applies each change once.
 - **Security:** same-origin JSON-only writes, size limits, a strict Content Security Policy and other security headers, and an access-denied page.
 - Lint, format, type-check and test command, and CI on pull requests.
+- **Code structure:** one component per file with CSS Modules, and imports through the `@/` alias for the repository root.
