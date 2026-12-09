@@ -49,10 +49,20 @@ export function saveScroll(): void {
 }
 
 let pendingTarget: number | null = null;
+let pendingStop: (() => void) | null = null;
 
-/** Marks a restore of the given position as in progress (null when it ends); see saveScroll. */
-export function setPendingRestore(target: number | null): void {
+/**
+ * Marks a restore of the given position as in progress, with the function that ends it, or clears the mark
+ * (null) when it ends; see saveScroll and endRestore.
+ */
+export function setPendingRestore(target: number | null, stop: (() => void) | null = null): void {
   pendingTarget = target;
+  pendingStop = target === null ? null : stop;
+}
+
+/** Ends a restore still in progress, so it doesn't carry over to the page navigated to. */
+export function endRestore(): void {
+  pendingStop?.();
 }
 
 /** The scroll position saved on the current history entry, or null when there is none. */

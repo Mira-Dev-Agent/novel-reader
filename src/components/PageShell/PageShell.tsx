@@ -66,7 +66,7 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
       // Window capture: input anywhere, including the top bar's language switch, ends the restore.
       for (const type of INPUT_EVENTS) addEventListener(type, stop, { passive: true, capture: true });
       restoring.current = stop;
-      setPendingRestore(target);
+      setPendingRestore(target, stop);
     };
 
     restore(false);
