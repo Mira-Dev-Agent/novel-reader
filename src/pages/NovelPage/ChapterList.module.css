@@ -85,8 +85,21 @@
 .chapters .tick {
   color: var(--accent);
 }
-.chapters.editing {
+.chapterGroups.editing {
   margin-bottom: 72px;
+}
+/* Part heading above each run of chapters; the first part sits directly under the Chapters heading. */
+.partHeading {
+  margin: 28px 0 8px;
+  padding: 0 6px;
+  font: 600 14px var(--ui);
+  color: var(--muted);
+}
+.group:first-child .partHeading {
+  margin-top: 0;
+}
+.partHeading.ja {
+  font-family: var(--font-ja);
 }
 .editBar {
   position: fixed;

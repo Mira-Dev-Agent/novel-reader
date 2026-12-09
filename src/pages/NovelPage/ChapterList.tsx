@@ -1,7 +1,8 @@
 import { useState, type ChangeEvent } from "react";
+import { chapterGroups } from "@/shared/content.ts";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
-import { chapterNumber, chapterTitle, strings } from "@/src/lib/i18n.ts";
+import { chapterNumber, chapterTitle, partTitle, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { store } from "@/src/state/store.ts";
 import { SectionHeading } from "@/src/pages/NovelPage/SectionHeading.tsx";
@@ -24,6 +25,7 @@ export function ChapterList({
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
   const chapters = novel.chapters;
+  const groups = chapterGroups(novel);
 
   const toggle = (index: number, checked: boolean, range: boolean) => {
     const next = new Set(selected);
@@ -78,45 +80,56 @@ export function ChapterList({
           {editing ? t.done : t.edit}
         </button>
       </div>
-      <ul className={cx(styles.chapters, editing && styles.editing)}>
-        {chapters.map((chapter, index) => {
-          const has = chapter.langs.includes(lang);
-          const read = marks[chapter.id] === "read";
-          const className = cx(chapter.id === currentId && styles.current, !has && styles.pending);
-          const inner = (
-            <>
-              <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
-              <span>{chapterTitle(chapter, lang)}</span>
-              {read && (
-                <span className={styles.tick} aria-label={t.readTick} role="img">
-                  ✓
-                </span>
-              )}
-            </>
-          );
-          return (
-            <li key={chapter.id}>
-              {editing ? (
-                <label className={className}>
-                  <input
-                    type="checkbox"
-                    checked={selected.has(chapter.id)}
-                    onChange={(e) => {
-                      // React reports checkbox changes from the click event, which carries the Shift key.
-                      toggle(index, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey);
-                    }}
-                  />
-                  {inner}
-                </label>
-              ) : (
-                <Link href={`/${novel.slug}/chapters/${chapter.id}`} className={className || undefined}>
-                  {inner}
-                </Link>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      <div className={cx(styles.chapterGroups, editing && styles.editing)}>
+        {groups.map((group) => (
+          <section key={group.part?.first ?? ""} className={styles.group}>
+            {group.part && (
+              <h3 className={cx(styles.partHeading, lang === "ja" && styles.ja)}>
+                {partTitle(group.part, lang)}
+              </h3>
+            )}
+            <ul className={styles.chapters}>
+              {group.chapters.map(({ chapter, index }) => {
+                const has = chapter.langs.includes(lang);
+                const read = marks[chapter.id] === "read";
+                const className = cx(chapter.id === currentId && styles.current, !has && styles.pending);
+                const inner = (
+                  <>
+                    <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
+                    <span>{chapterTitle(chapter, lang)}</span>
+                    {read && (
+                      <span className={styles.tick} aria-label={t.readTick} role="img">
+                        ✓
+                      </span>
+                    )}
+                  </>
+                );
+                return (
+                  <li key={chapter.id}>
+                    {editing ? (
+                      <label className={className}>
+                        <input
+                          type="checkbox"
+                          checked={selected.has(chapter.id)}
+                          onChange={(e) => {
+                            // React reports checkbox changes from the click event, which carries the Shift key.
+                            toggle(index, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey);
+                          }}
+                        />
+                        {inner}
+                      </label>
+                    ) : (
+                      <Link href={`/${novel.slug}/chapters/${chapter.id}`} className={className || undefined}>
+                        {inner}
+                      </Link>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ))}
+      </div>
       {editing && (
         <div className={styles.editBar} role="toolbar" aria-label={t.chapters}>
           <select aria-label={t.selectAll} defaultValue="" onChange={onSelect}>

@@ -34,7 +34,21 @@
 .toc ol {
   list-style: none;
   margin: 0;
-  padding: 8px;
+  padding: 0 8px 8px;
+}
+/* A group without a heading keeps a gap below the novel header. */
+.toc .group > ol:first-child {
+  padding-top: 8px;
+}
+/* Part heading above each run of chapters in the menu. */
+.partHeading {
+  margin: 0;
+  padding: 14px 18px 6px;
+  font: 600 12.5px var(--ui);
+  color: var(--muted);
+}
+.partHeading.ja {
+  font-family: var(--font-ja);
 }
 .toc li a {
   display: flex;

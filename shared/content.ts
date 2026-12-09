@@ -15,6 +15,8 @@ import {
   SCHEMA_VERSION,
   SLUG_PATTERN,
   type Block,
+  type ChapterEntry,
+  type Part,
   type Rich,
 } from "@/shared/schema.ts";
 
@@ -203,7 +205,10 @@ export function parseChapter(data: unknown): ParseResult<ChapterFile> {
   });
 }
 
-/** Checks a novel manifest: unique chapter ids and volume keys, aliases distinct from the slug, a valid default cover. */
+/**
+ * Checks a novel manifest: unique chapter ids and volume keys, aliases distinct from the slug, a valid
+ * default cover, and parts that each start at a listed chapter, in reading order.
+ */
 export function parseManifest(data: unknown): ParseResult<NovelManifest> {
   return parseWith(NovelManifest, data, (novel) => {
     const errors: string[] = [];
@@ -216,6 +221,14 @@ export function parseManifest(data: unknown): ParseResult<NovelManifest> {
     });
     if (novel.cover !== undefined && !novel.volumes.some((v) => v.key === novel.cover && v.cover === true))
       errors.push(`default cover ${novel.cover} is not a volume with a cover`);
+    const position = new Map(novel.chapters.map((c, index) => [c.id, index]));
+    let previous = -1;
+    (novel.parts ?? []).forEach((part, index) => {
+      const at = position.get(part.first);
+      if (at === undefined) errors.push(`parts.${String(index)}: chapter ${part.first} is not listed`);
+      else if (at <= previous) errors.push(`parts.${String(index)}: starts before or at the previous part`);
+      else previous = at;
+    });
     return errors;
   });
 }
@@ -245,6 +258,28 @@ export function findNovel(
     if (entry.aliases.includes(slug)) return { entry, canonical: false };
   }
   return null;
+}
+
+/** A run of chapters under one part heading; `part` is null for chapters before the first part. */
+export interface ChapterGroup {
+  part: Part | null;
+  /** The group's chapters with their positions in the whole list. */
+  chapters: { chapter: ChapterEntry; index: number }[];
+}
+
+/**
+ * The chapter list split at each part's first chapter. A novel without parts is one untitled group. An
+ * untitled leading group is left out when it would be empty.
+ */
+export function chapterGroups(novel: NovelManifest): ChapterGroup[] {
+  const starts = new Map((novel.parts ?? []).map((part) => [part.first, part]));
+  const groups: ChapterGroup[] = [{ part: null, chapters: [] }];
+  novel.chapters.forEach((chapter, index) => {
+    const part = starts.get(chapter.id);
+    if (part) groups.push({ part, chapters: [] });
+    groups[groups.length - 1]?.chapters.push({ chapter, index });
+  });
+  return groups.filter((group, index) => index > 0 || group.chapters.length > 0);
 }
 
 /** Position of a chapter in reading order with its neighbours, or null when the id isn't in the manifest. */
