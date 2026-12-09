@@ -4,12 +4,13 @@
   max-width: 38em;
   margin: 3em auto 0;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  /* Previous and Next share the width; the contents link between them takes what its label needs. */
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: 10px;
   font-family: var(--ui);
 }
 .chapterNav a,
-.chapterNav span {
+.chapterNav > span {
   display: block;
   padding: 14px;
   border-radius: 12px;
@@ -19,11 +20,34 @@
   background: var(--surface);
 }
 .chapterNav a small,
-.chapterNav span small {
+.chapterNav > span small {
   display: block;
   color: var(--muted);
   font-size: 12px;
   margin-bottom: 2px;
+}
+.chapterNav a.contents {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.chapterNav a.contents svg {
+  width: 20px;
+  height: 20px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+}
+/* Hover highlight only on devices with a real pointer. */
+@media (hover: hover) {
+  .chapterNav a.contents:hover {
+    color: var(--accent);
+  }
 }
 .chapterNav a.next {
   text-align: right;
@@ -38,7 +62,7 @@
   gap: 8px;
 }
 .chapterNav.top a,
-.chapterNav.top span {
+.chapterNav.top > span {
   padding: 8px 12px;
   border-radius: 10px;
   font-size: 13px;
@@ -47,7 +71,24 @@
   text-overflow: ellipsis;
 }
 .chapterNav.top a small,
-.chapterNav.top span small {
+.chapterNav.top > span small {
   font-size: 11px;
   margin-bottom: 0;
+}
+/* The compact contents link shows only its icon; its label stays readable by screen readers. */
+.chapterNav.top a.contents {
+  padding: 8px 10px;
+  gap: 0;
+}
+.chapterNav.top a.contents .label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.chapterNav.top a.contents svg {
+  width: 18px;
+  height: 18px;
 }
