@@ -1,0 +1,75 @@
+/* Side padding sits on the content, not on <main>, so the sticky bar reaches both edges. */
+article {
+  padding-left: 16px;
+  padding-right: 16px;
+}
+article {
+  max-width: 38em;
+  margin: 0 auto;
+  font-size: var(--size);
+  line-height: var(--leading);
+}
+article.en {
+  font-family: var(--font-en);
+}
+article.ja {
+  font-family: var(--font-ja);
+  max-width: 36em;
+  line-break: strict;
+}
+.chHead {
+  text-align: center;
+  padding: 56px 0 28px;
+}
+.chHead .num {
+  font-family: var(--ui);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+.chHead h1 {
+  font-size: 1.9em;
+  line-height: 1.25;
+  margin: 10px 0 6px;
+  font-weight: 600;
+}
+.chHead .orig {
+  font-family: var(--font-ja);
+  color: var(--muted);
+  font-size: 0.85em;
+}
+/* Long unbroken words (e.g. drawn-out shouts) wrap instead of widening the page. */
+article {
+  overflow-wrap: anywhere;
+}
+article p {
+  margin: 0 0 1em;
+}
+article.ja p {
+  text-indent: 1em;
+  margin-bottom: 0.6em;
+}
+.afterword {
+  margin-top: 3em;
+  border-top: 1px solid var(--line);
+  padding-top: 1em;
+  font-family: var(--ui);
+  font-size: 0.88em;
+}
+.afterword.foreword {
+  margin: 0 0 2em;
+  border-top: 0;
+  padding-top: 0;
+}
+.afterword summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-weight: 500;
+}
+.afterword p {
+  margin: 0.5em 0;
+}
+.textEnd {
+  height: 1px;
+}

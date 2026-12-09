@@ -6,10 +6,24 @@ A web reader for novel translations. The app is a React + TypeScript single-page
 
 | Path             | Purpose                                                            |
 | ---------------- | ------------------------------------------------------------------ |
-| `src/`           | React app (library, contents page, chapter reader)                 |
+| `src/`           | React app (library, contents page, chapter reader); see below      |
 | `worker/`        | Cloudflare Worker: serves the app, API routes for content and sync |
 | `shared/`        | Content schema shared by the app and the Worker                    |
 | `wrangler.jsonc` | Worker configuration                                               |
+
+### App layout (`src/`)
+
+| Folder        | Contents                                                                                       |
+| ------------- | ---------------------------------------------------------------------------------------------- |
+| `app/`        | Root component, routing between pages, load states and the hook that applies reading settings  |
+| `pages/`      | One folder per page (library, contents page, chapter), each with its own components and styles |
+| `components/` | Components shared by the pages, one folder each; `blocks/` renders chapter content blocks      |
+| `hooks/`      | Shared hooks                                                                                   |
+| `state/`      | The sync store holding settings, reading position and read marks                               |
+| `lib/`        | Content loading, router, strings, version and small helpers                                    |
+| `styles/`     | Global stylesheets: theme tokens, base element rules and the few app-wide shared classes       |
+
+Every component has its own `*.module.css` (CSS Modules) next to it. Class names are used in TypeScript as `styles.camelCase`; `npm run css:types` generates the typings (`*.module.css.d.ts`, not committed) and runs automatically before `lint`, `typecheck` and `build`, so a misspelled class fails `npm run check`. After adding or renaming a class, run it once so the editor sees the change.
 
 ## Development
 

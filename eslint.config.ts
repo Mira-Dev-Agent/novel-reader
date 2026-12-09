@@ -1,11 +1,13 @@
 import { defineConfig } from "eslint/config";
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
+import { createTypeScriptImportResolver } from "eslint-import-resolver-typescript";
+import { importX } from "eslint-plugin-import-x";
 import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 
 export default defineConfig(
-  { ignores: ["dist", "node_modules", ".wrangler", "coverage"] },
+  { ignores: ["**/*.module.css.d.ts", "dist", "node_modules", ".wrangler", "coverage"] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   {
@@ -26,6 +28,16 @@ export default defineConfig(
     files: ["src/**/*.{ts,tsx}"],
     languageOptions: { globals: globals.browser },
     extends: [reactHooks.configs.flat["recommended-latest"]],
+  },
+  {
+    // Modules must not import each other in a loop: a cycle makes evaluation order depend on which file loads first.
+    files: ["src/**/*.{ts,tsx}"],
+    plugins: { "import-x": importX },
+    settings: {
+      ...importX.flatConfigs.typescript.settings,
+      "import-x/resolver-next": [createTypeScriptImportResolver({ project: "./tsconfig.app.json" })],
+    },
+    rules: { "import-x/no-cycle": "error" },
   },
   {
     files: ["worker/**/*.ts"],

@@ -1,0 +1,10 @@
+/* Loading and error states. */
+.status {
+  text-align: center;
+  font-family: var(--ui);
+  color: var(--muted);
+  padding: 48px 16px;
+}
+.status p {
+  margin: 0 0 12px;
+}

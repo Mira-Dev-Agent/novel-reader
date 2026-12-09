@@ -1,0 +1,87 @@
+/* Top bar: always visible, spanning the full width of the reading area.
+   Row 1 holds the contents button, chapter title and controls; row 2 the novel's titles. */
+header.bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 8px;
+  padding: 8px 12px;
+  padding-top: max(8px, env(safe-area-inset-top));
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+}
+.bar .chapter {
+  flex: 1;
+  min-width: 0;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bar .novel {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+  padding: 0 4px 2px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+  min-width: 0;
+}
+.bar .novel > span {
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+.bar .novel .txt {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bar .novel .romaji {
+  font-style: italic;
+}
+.bar .novel .ja {
+  font-family: var(--font-ja);
+}
+.lang {
+  display: flex;
+  background: var(--line);
+  border-radius: 999px;
+  padding: 3px;
+}
+.lang button {
+  border: 0;
+  background: transparent;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  color: var(--muted);
+}
+.lang button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+}
+/* Narrow phones: tighter language buttons leave room for the chapter title. */
+@media (max-width: 420px) {
+  .lang button {
+    padding: 6px 9px;
+  }
+}
+/* Hides the contents button once the contents list is a fixed sidebar (the same breakpoint as the sidebar in Toc.module.css). */
+@media (min-width: 1100px) {
+  .tocBtn {
+    display: none !important;
+  }
+}

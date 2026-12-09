@@ -1,0 +1,7 @@
+import type { ReactNode } from "react";
+import styles from "./Missing.module.css";
+
+/** Centred notice for a chapter or translation that doesn't exist, with its follow-up link or button. */
+export function Missing({ children }: { children: ReactNode }) {
+  return <div className={styles.missing}>{children}</div>;
+}

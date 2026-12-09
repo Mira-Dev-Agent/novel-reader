@@ -1,0 +1,139 @@
+nav.toc {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: min(320px, 86vw);
+  z-index: 40;
+  background: var(--surface);
+  border-right: 1px solid var(--line);
+  transform: translateX(-100%);
+  transition: transform 0.25s ease;
+  display: flex;
+  flex-direction: column;
+}
+nav.toc.open {
+  transform: none;
+}
+.tocHead {
+  padding: 18px 16px 12px;
+  border-bottom: 1px solid var(--line);
+}
+/* Drawer close button sits exactly where the ☰ button is in the top bar (bar padding 8px top, 12px left). */
+.tocClose {
+  position: absolute;
+  top: max(8px, env(safe-area-inset-top));
+  left: 12px;
+  z-index: 1;
+}
+nav.toc .tocHead {
+  padding-top: 60px;
+}
+@media (min-width: 1100px) {
+  /* Outranks the icon button's own display rule regardless of stylesheet order. */
+  nav.toc .tocClose {
+    display: none;
+  }
+  nav.toc .tocHead {
+    padding-top: 18px;
+  }
+}
+/* Novel title block: the reading language's title leads; the other forms sit below with small labels. */
+.tocHead .novelMain {
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.35;
+}
+.tocHead .novelMain.ja {
+  font-family: var(--font-ja);
+}
+.tocHead .alt {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.tocHead .alt .romaji {
+  font-style: italic;
+}
+.tocHead .alt .ja {
+  font-family: var(--font-ja);
+}
+.tocHead .meta {
+  margin-top: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.toc ol {
+  list-style: none;
+  margin: 0;
+  padding: 8px;
+  overflow-y: auto;
+  flex: 1;
+}
+.toc li a {
+  display: flex;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  text-decoration: none;
+  color: inherit;
+  font-size: 14px;
+}
+.toc li a:hover {
+  background: var(--accent-soft);
+}
+.toc li a.current {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.toc li a.pending {
+  color: var(--muted);
+}
+.toc li .n {
+  width: 44px;
+  white-space: nowrap;
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.toc li .read {
+  margin-left: auto;
+  color: var(--accent);
+}
+@media (min-width: 1100px) {
+  nav.toc {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    transform: none;
+    flex: none;
+  }
+}
+/* Links from the drawer/sidebar back to the library and the contents page. */
+.tocLinks {
+  display: flex;
+  gap: 14px;
+  margin-bottom: 10px;
+  font-size: 12.5px;
+}
+.tocLinks a {
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+.tocContents {
+  display: block;
+  margin-top: 12px;
+  font-size: 12.5px;
+  color: var(--accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+.tocContents:hover,
+.tocLinks a:hover {
+  text-decoration: underline;
+}

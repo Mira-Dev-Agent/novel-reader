@@ -1,0 +1,42 @@
+/**
+ * Root component: applies the reading settings to the document, starts syncing, and picks the page for the
+ * current address. Novel slugs are resolved through the library, so an alias or an unknown slug is replaced
+ * in the address bar by the novel's own slug or by the library.
+ */
+import { useEffect } from "react";
+import { findNovel } from "../../shared/content.ts";
+import { Status } from "../components/Status/Status.tsx";
+import { useResource } from "../hooks/useResource.ts";
+import { loadLibrary } from "../lib/content.ts";
+import { parseRoute, usePath } from "../lib/router.tsx";
+import { LibraryPage } from "../pages/LibraryPage/LibraryPage.tsx";
+import { store, useView } from "../state/store.ts";
+import { Frame } from "./Frame.tsx";
+import { NovelRoute } from "./NovelRoute.tsx";
+import { Redirect } from "./Redirect.tsx";
+import { useApplySettings } from "./useApplySettings.ts";
+
+export function App() {
+  const view = useView();
+  useApplySettings(view.settings);
+  useEffect(() => store.start(), []);
+  const route = parseRoute(usePath());
+  const library = useResource("library", loadLibrary);
+  const lang = view.settings.lang;
+
+  if (library.status !== "ok")
+    return (
+      <Frame lang={lang}>
+        <Status
+          lang={lang}
+          {...(library.status === "error" ? { error: library.error, retry: library.retry } : {})}
+        />
+      </Frame>
+    );
+  if (route.page === "library") return <LibraryPage library={library.value} />;
+
+  const found = findNovel(library.value, route.slug);
+  if (!found) return <Redirect to={{ page: "library" }} />;
+  if (!found.canonical) return <Redirect to={{ ...route, slug: found.entry.slug }} />;
+  return <NovelRoute route={route} entry={found.entry} lang={lang} />;
+}

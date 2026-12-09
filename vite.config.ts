@@ -55,6 +55,9 @@ function devContent(): Plugin {
 export default defineConfig({
   plugins: [react(), devContent()],
   build: { outDir: "dist", sourcemap: true },
+  // Class names are used from TypeScript as `styles.camelCase`; this must match the `--camelCase` option of the
+  // `css:types` script that generates the typings.
+  css: { modules: { localsConvention: "camelCaseOnly" } },
   test: {
     // Worker tests run in Node; app tests opt into jsdom per file with a `@vitest-environment jsdom` comment.
     environment: "node",

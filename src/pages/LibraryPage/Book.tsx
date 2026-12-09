@@ -1,0 +1,86 @@
+import { useState } from "react";
+import type { Lang, LibraryEntry } from "../../../shared/schema.ts";
+import { Cover } from "../../components/Cover/Cover.tsx";
+import { Titles } from "../../components/Titles/Titles.tsx";
+import { useResource } from "../../hooks/useResource.ts";
+import { loadManifest } from "../../lib/content.ts";
+import { cx } from "../../lib/cx.ts";
+import { chapterLabel, strings } from "../../lib/i18n.ts";
+import { Link } from "../../lib/router.tsx";
+import { useView } from "../../state/store.ts";
+import styles from "./Book.module.css";
+
+/** A library card for one novel. */
+export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
+  const t = strings(lang);
+  const view = useView();
+  const [expanded, setExpanded] = useState(false);
+  const currentId = view.current[entry.slug];
+  // The manifest supplies the current chapter's title and the first chapter for the card's link.
+  const manifest = useResource(entry.slug, () => loadManifest(entry.slug));
+  const chapters = manifest.status === "ok" ? manifest.value.chapters : [];
+  const current = currentId ? chapters.find((c) => c.id === currentId) : undefined;
+  const first = chapters[0];
+  const synopsis = entry.synopsis?.[lang];
+  const percent = entry.chapterCount ? (100 * entry.translatedCount) / entry.chapterCount : 0;
+  return (
+    <div className={cx(styles.book, expanded && styles.expanded)}>
+      <Cover
+        slug={entry.slug}
+        cover={view.covers[entry.slug] ?? entry.cover}
+        colors={entry.colors}
+        titleJa={entry.title.ja}
+        lazy
+        className={styles.bookCover}
+      />
+      <div className={styles.info}>
+        <Link className={styles.open} href={`/${entry.slug}`}>
+          <Titles title={entry.title} lang={lang} variant="card" />
+        </Link>
+        {entry.tagline && (
+          <div className={cx(styles.blurb, lang === "ja" && styles.ja)} lang={lang}>
+            {entry.tagline[lang]}
+          </div>
+        )}
+        {synopsis && (
+          <>
+            <div className={cx(styles.full, lang === "ja" && styles.ja)} lang={lang} hidden={!expanded}>
+              {synopsis.map((paragraph, index) => (
+                <p key={index}>{paragraph}</p>
+              ))}
+              {entry.synopsis?.source && <div className={styles.from}>{entry.synopsis.source[lang]}</div>}
+            </div>
+            <button
+              type="button"
+              className={styles.more}
+              aria-expanded={expanded}
+              onClick={() => {
+                setExpanded((open) => !open);
+              }}
+            >
+              {expanded ? t.showLess : t.fullSynopsis}
+            </button>
+          </>
+        )}
+        <div className={styles.meta}>
+          {t.translated(entry.translatedCount, entry.chapterCount)}
+          <div className={styles.barTrack} aria-hidden="true">
+            <span style={{ width: `${percent.toFixed(1)}%` }} />
+          </div>
+        </div>
+        {currentId ? (
+          <Link className={styles.continue} href={`/${entry.slug}/chapters/${currentId}`}>
+            {current ? t.continueAt(chapterLabel(current, lang)) : t.continueAt("…")} →
+          </Link>
+        ) : (
+          <Link
+            className={styles.continue}
+            href={first ? `/${entry.slug}/chapters/${first.id}` : `/${entry.slug}`}
+          >
+            {t.startReading} →
+          </Link>
+        )}
+      </div>
+    </div>
+  );
+}

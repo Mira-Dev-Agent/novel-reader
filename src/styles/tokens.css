@@ -1,0 +1,70 @@
+/* Theme tokens; data-theme on <html> overrides the system preference. */
+:root {
+  --bg: #faf8f4;
+  --surface: #ffffff;
+  --text: #22201c;
+  --muted: #6f6a61;
+  --line: #e6e1d8;
+  --accent: #b5573b;
+  --accent-soft: #f4e4dd;
+  --chat-bg: #f7eaea;
+  --chat-text: #3b2a2a;
+  --thread-bg: #ececea;
+  --thread-name: #1f4fd1;
+  --thread-sister: #148a3c;
+  --thread-num: #7a7a7a;
+  --stream-bg: #1d1b19;
+  --stream-text: #f3efe9;
+  --size: 18px;
+  --leading: 1.75;
+  --font-en: "Literata", Georgia, serif;
+  --font-ja: "Noto Serif JP", serif;
+  --ui: "Inter", system-ui, sans-serif;
+}
+:root[data-theme="sepia"] {
+  --bg: #f3ead8;
+  --surface: #f8f1e3;
+  --text: #3a2f22;
+  --muted: #7d6c55;
+  --line: #e0d3bb;
+  --chat-bg: #ecdccb;
+  --thread-bg: #e6dccb;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]):not([data-theme="sepia"]) {
+    --bg: #171614;
+    --surface: #1f1e1b;
+    --text: #e8e4dc;
+    --muted: #9b958a;
+    --line: #34312c;
+    --accent: #e08a6c;
+    --accent-soft: #3a2820;
+    --chat-bg: #33292a;
+    --chat-text: #f0dede;
+    --thread-bg: #24231f;
+    --thread-name: #8fb0ff;
+    --thread-sister: #6ad08f;
+    --thread-num: #8d8a83;
+    --stream-bg: #0f0e0d;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #171614;
+  --surface: #1f1e1b;
+  --text: #e8e4dc;
+  --muted: #9b958a;
+  --line: #34312c;
+  --accent: #e08a6c;
+  --accent-soft: #3a2820;
+  --chat-bg: #33292a;
+  --chat-text: #f0dede;
+  --thread-bg: #24231f;
+  --thread-name: #8fb0ff;
+  --thread-sister: #6ad08f;
+  --thread-num: #8d8a83;
+  --stream-bg: #0f0e0d;
+}
+:root[data-font="sans"] {
+  --font-en: "Inter", system-ui, sans-serif;
+  --font-ja: "Noto Sans JP", sans-serif;
+}
