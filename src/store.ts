@@ -10,9 +10,12 @@
  * appears at once, survives a reload while offline, and stays visible after the server accepts it until a
  * fresh snapshot (which includes it) replaces it.
  *
- * Every change to the saved state re-reads it first and writes it back in the same task, so tabs add to one
- * shared outbox instead of overwriting each other's; other tabs pick the change up from the `storage` event.
- * Only one tab sends at a time (a Web Lock), always the oldest change first. A change the server rejects as
+ * Every write to the saved state happens while holding a short cross-tab Web Lock and re-reads the state
+ * first, so tabs add to one shared outbox instead of overwriting each other's; other tabs pick the change
+ * up from the `storage` event. A new change shows at once from memory while it waits for that lock. Network
+ * requests never run under that lock. A second lock lets only one tab send at a time, always the oldest
+ * change first. If the state can't be saved (storage full or blocked), this tab keeps working from its
+ * in-memory copy. Accepted changes are compacted to the latest value per field, so the list stays bounded. A change the server rejects as
  * malformed (400, 413, 422) is dropped; any other failure leaves it queued and retries with a growing delay.
  * Once the outbox is empty the store fetches the server state, which also brings in other devices' changes.
  */
@@ -38,7 +41,7 @@ const Mutation = z.discriminatedUnion("kind", [
     kind: z.literal("read"),
     id: z.string(),
     slug: Slug,
-    changes: z.array(z.object({ id: ChapterId, state: ReadState })).max(MAX_BATCH),
+    changes: z.array(z.object({ id: ChapterId, state: ReadState })),
   }),
 ]);
 type Mutation = z.infer<typeof Mutation>;
@@ -46,8 +49,8 @@ type Mutation = z.infer<typeof Mutation>;
 const Saved = z.object({
   v: z.literal(1),
   snapshot: SyncState,
-  acked: z.array(Mutation).max(10_000),
-  outbox: z.array(Mutation).max(10_000),
+  acked: z.array(Mutation),
+  outbox: z.array(Mutation),
 });
 type Saved = z.infer<typeof Saved>;
 
@@ -62,7 +65,8 @@ export interface View {
 }
 
 const STORAGE_KEY = "novel-reader:sync";
-const LOCK_NAME = "novel-reader:sync";
+const SEND_LOCK = "novel-reader:send";
+const STATE_LOCK = "novel-reader:state";
 const MIN_RETRY = 2_000;
 const MAX_RETRY = 60_000;
 
@@ -81,13 +85,12 @@ export interface StoreOptions {
   /** Shared saved state; null keeps it in memory only. */
   storage?: KeyValueStorage | null;
   newId?: () => string;
-  /** Runs `task` while holding the cross-tab sync lock and returns its result. */
-  withLock?: (task: () => Promise<boolean>) => Promise<boolean>;
+  /** Runs `task` while holding the named cross-tab lock and returns its result. */
+  withLock?: <T>(name: string, task: () => Promise<T>) => Promise<T>;
 }
 
-function webLock(task: () => Promise<boolean>): Promise<boolean> {
-  if (typeof navigator !== "undefined" && "locks" in navigator)
-    return navigator.locks.request(LOCK_NAME, task);
+function webLock<T>(name: string, task: () => Promise<T>): Promise<T> {
+  if (typeof navigator !== "undefined" && "locks" in navigator) return navigator.locks.request(name, task);
   return task();
 }
 
@@ -98,6 +101,10 @@ export class SyncStore {
   private retryDelay = MIN_RETRY;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private memory: Saved = empty();
+  /** Set while the shared state can't be saved; this tab then works from this copy. */
+  private unsaved: Saved | null = null;
+  /** Changes made in this tab that are waiting for the state lock to be saved. */
+  private pending: Mutation[] = [];
   private view: View;
   private readonly listeners = new Set<() => void>();
   /** Chapters marked unread by hand during this session (`slug/id`); automatic read marks skip them. */
@@ -105,14 +112,14 @@ export class SyncStore {
   private readonly fetchImpl: typeof fetch;
   private readonly storage: KeyValueStorage | null;
   private readonly newId: () => string;
-  private readonly withLock: (task: () => Promise<boolean>) => Promise<boolean>;
+  private readonly withLock: <T>(name: string, task: () => Promise<T>) => Promise<T>;
 
   constructor(options: StoreOptions = {}) {
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
     this.storage = options.storage === undefined ? safeLocalStorage() : options.storage;
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.withLock = options.withLock ?? webLock;
-    this.view = compute(this.load());
+    this.view = compute(this.load(), []);
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -154,10 +161,7 @@ export class SyncStore {
       const changes = ids.slice(start, start + MAX_BATCH).map((id) => ({ id, state }));
       batches.push({ kind: "read", id: this.newId(), slug, changes });
     }
-    if (batches.length)
-      this.update((saved) => {
-        saved.outbox.push(...batches);
-      });
+    if (batches.length) this.add(batches);
   }
 
   /** Marks a chapter read on reaching its end, unless it was marked unread by hand this session. */
@@ -166,31 +170,29 @@ export class SyncStore {
     this.queue({ kind: "read", id: this.newId(), slug, changes: [{ id, state: "read" }] });
   }
 
-  /**
-   * Adds a change to the outbox. When the newest queued change is of the same kind for the same novel, the
-   * two are merged instead (settings patches combine; a cover or current chapter replaces the older one).
-   * The oldest entry is never merged into, because it may be on its way to the server.
-   */
   private queue(mutation: Mutation): void {
-    this.update((saved) => {
-      const last = saved.outbox.length > 1 ? saved.outbox[saved.outbox.length - 1] : undefined;
-      if (last && last.kind === "settings" && mutation.kind === "settings")
-        last.patch = { ...last.patch, ...mutation.patch };
-      else if (
-        last &&
-        (mutation.kind === "cover" || mutation.kind === "current") &&
-        last.kind === mutation.kind &&
-        last.slug === mutation.slug
-      )
-        saved.outbox[saved.outbox.length - 1] = mutation;
-      else saved.outbox.push(mutation);
-    });
+    this.add([mutation]);
+  }
+
+  /** Shows changes at once, then saves them to the shared outbox under the state lock and syncs. */
+  private add(mutations: Mutation[]): void {
+    this.pending.push(...mutations);
+    this.refresh();
+    void this.withLock(STATE_LOCK, () => {
+      const batch = this.pending;
+      this.pending = [];
+      this.write((saved) => {
+        for (const m of batch) enqueue(saved.outbox, m);
+      });
+      return Promise.resolve();
+    }).then(() => this.sync());
   }
 
   // -------------------------------------------------------------------------------------------------------
   // Saved state
 
   private load(): Saved {
+    if (this.unsaved) return structuredClone(this.unsaved);
     if (!this.storage) return structuredClone(this.memory);
     try {
       const raw = this.storage.getItem(STORAGE_KEY);
@@ -203,25 +205,37 @@ export class SyncStore {
     }
   }
 
-  /** Re-reads the saved state, changes it and writes it back in one task, then refreshes the view. */
-  private update(change: (saved: Saved) => void, sync = true): void {
+  /**
+   * Re-reads the saved state, changes it and writes it back, then refreshes the view. Callers hold the
+   * state lock, so no other tab writes in between.
+   */
+  private write(change: (saved: Saved) => void): void {
     const saved = this.load();
     change(saved);
     if (this.storage) {
       try {
         this.storage.setItem(STORAGE_KEY, JSON.stringify(saved));
+        this.unsaved = null;
       } catch {
-        // Storage is full or blocked: the change still shows in this tab until the next reload.
+        // Storage is full or blocked: keep this tab's state in memory so nothing queued is lost.
         console.warn("Couldn't save the reading state");
+        this.unsaved = saved;
       }
     } else this.memory = saved;
     this.refresh(saved);
-    if (sync) void this.sync();
+  }
+
+  /** Runs `change` on the saved state while holding the state lock. */
+  private locked(change: (saved: Saved) => void): Promise<void> {
+    return this.withLock(STATE_LOCK, () => {
+      this.write(change);
+      return Promise.resolve();
+    });
   }
 
   /** Recomputes the view from the saved state (also called when another tab changed it). */
   refresh(saved: Saved = this.load()): void {
-    this.view = compute(saved);
+    this.view = compute(saved, this.pending);
     for (const listener of this.listeners) listener();
   }
 
@@ -239,7 +253,7 @@ export class SyncStore {
     this.clearRetry();
     let ok: boolean;
     try {
-      ok = await this.withLock(() => this.drain());
+      ok = await this.withLock(SEND_LOCK, () => this.drain());
     } finally {
       this.draining = false;
     }
@@ -259,19 +273,19 @@ export class SyncStore {
       const result = await this.send(sent);
       if (result === "retry") return false;
       if (result === "drop") console.warn("Sync change rejected and dropped", sent);
-      this.update((saved) => {
+      await this.locked((saved) => {
         saved.outbox = saved.outbox.filter((m) => m.id !== sent.id);
-        if (result === "ok") saved.acked.push(sent);
-      }, false);
+        if (result === "ok") saved.acked = compact([...saved.acked, sent]);
+      });
     }
     // Accepted changes recorded before this request are in the state it returns.
     const included = new Set(this.load().acked.map((m) => m.id));
     const state = await this.pull();
     if (!state) return false;
-    this.update((saved) => {
+    await this.locked((saved) => {
       saved.snapshot = state;
       saved.acked = saved.acked.filter((m) => !included.has(m.id));
-    }, false);
+    });
     return true;
   }
 
@@ -359,7 +373,63 @@ export function applyPatch(settings: Settings, patch: SettingsPatch): Settings {
   return next;
 }
 
-function compute(saved: Saved): View {
+/**
+ * Adds a change to an outbox. When the newest queued change is of the same kind for the same novel, the
+ * two are merged instead (settings patches combine; a cover or current chapter replaces the older one).
+ * The oldest entry is never merged into, because it may be on its way to the server.
+ */
+function enqueue(outbox: Mutation[], mutation: Mutation): void {
+  const last = outbox.length > 1 ? outbox[outbox.length - 1] : undefined;
+  if (last?.kind === "settings" && mutation.kind === "settings")
+    last.patch = { ...last.patch, ...mutation.patch };
+  else if (
+    last &&
+    (mutation.kind === "cover" || mutation.kind === "current") &&
+    last.kind === mutation.kind &&
+    last.slug === mutation.slug
+  )
+    outbox[outbox.length - 1] = mutation;
+  else outbox.push(mutation);
+}
+
+/**
+ * Accepted changes reduced to their combined effect: one settings patch, the latest cover and current
+ * chapter per novel, and one read-mark change per novel with the latest state per chapter. The id kept for
+ * each is the newest contributing change's, so a pull clears it only once it includes all of them.
+ */
+export function compact(acked: readonly Mutation[]): Mutation[] {
+  let settingsId: string | null = null;
+  let settingsPatch: SettingsPatch = {};
+  const singles = new Map<string, Mutation>();
+  const reads = new Map<string, { id: string; marks: Map<string, ReadState> }>();
+  for (const m of acked) {
+    if (m.kind === "settings") {
+      settingsId = m.id;
+      settingsPatch = { ...settingsPatch, ...m.patch };
+    } else if (m.kind === "cover" || m.kind === "current") singles.set(`${m.kind}/${m.slug}`, m);
+    else {
+      const entry = reads.get(m.slug) ?? { id: m.id, marks: new Map<string, ReadState>() };
+      entry.id = m.id;
+      for (const change of m.changes) {
+        entry.marks.delete(change.id);
+        entry.marks.set(change.id, change.state);
+      }
+      reads.set(m.slug, entry);
+    }
+  }
+  return [
+    ...(settingsId ? [{ kind: "settings" as const, id: settingsId, patch: settingsPatch }] : []),
+    ...singles.values(),
+    ...[...reads].map(([slug, entry]): Mutation => ({
+      kind: "read",
+      id: entry.id,
+      slug,
+      changes: [...entry.marks].map(([id, state]) => ({ id, state })),
+    })),
+  ];
+}
+
+function compute(saved: Saved, pending: readonly Mutation[]): View {
   const s = saved.snapshot;
   let settings: Settings = s.settings?.value ?? DEFAULT_SETTINGS;
   const covers: Record<string, string> = {};
@@ -368,7 +438,7 @@ function compute(saved: Saved): View {
   for (const c of s.covers) covers[c.slug] = c.cover;
   for (const c of s.current) current[c.slug] = c.chapter;
   for (const r of s.read) (read[r.slug] ??= {})[r.id] = r.state;
-  for (const m of [...saved.acked, ...saved.outbox]) {
+  for (const m of [...saved.acked, ...saved.outbox, ...pending]) {
     if (m.kind === "settings") settings = applyPatch(settings, m.patch);
     else if (m.kind === "cover") covers[m.slug] = m.cover;
     else if (m.kind === "current") current[m.slug] = m.chapter;

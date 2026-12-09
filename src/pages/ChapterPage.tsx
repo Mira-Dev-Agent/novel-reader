@@ -7,7 +7,7 @@
  * - it is marked read when the end of the text is on screen while the page is visible, unless it was
  *   marked unread by hand during this session. Placeholder pages (no text in this language) never mark.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { chapterNav, richOf } from "../../shared/content.ts";
 import type { ChapterEntry, ChapterFile, Lang, NovelManifest } from "../../shared/schema.ts";
 import { AnchorScope, Blocks, TlNotes, firstAnchors } from "../blocks.tsx";
@@ -64,22 +64,24 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
     document.title = `${label} · ${lang === "ja" ? novel.title.ja : novel.title.en}`;
   }, [nav, lang, novel.title, t.notFound]);
 
+  // Returns focus to the contents button when the drawer closes, so keyboard users stay in place.
+  const closeToc = useCallback(() => {
+    setTocOpen((open) => {
+      if (open) tocButtonRef.current?.focus();
+      return false;
+    });
+  }, []);
+
   useEffect(() => {
     if (!tocOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setTocOpen(false);
+      if (e.key === "Escape") closeToc();
     };
     document.addEventListener("keydown", onKey);
     return () => {
       document.removeEventListener("keydown", onKey);
     };
-  }, [tocOpen]);
-
-  // Returns focus to the contents button when the drawer closes, so keyboard users stay in place.
-  const closeToc = () => {
-    if (tocOpen) tocButtonRef.current?.focus();
-    setTocOpen(false);
-  };
+  }, [tocOpen, closeToc]);
 
   return (
     <div className="layout">
@@ -159,6 +161,15 @@ function ChapterText({
     keepFractionRef.current = null;
     scrollTo(0, fraction * Math.max(0, document.documentElement.scrollHeight - innerHeight));
   }, [ready, missing, keepFractionRef, novel.slug, chapter.id, lang]);
+
+  // Leaving this chapter (or language) before its text arrived drops a position kept for it, so a later
+  // visit doesn't jump to it.
+  useEffect(() => {
+    const key = `${novel.slug}/${chapter.id}/${lang}`;
+    return () => {
+      if (keepFractionRef.current?.key === key) keepFractionRef.current = null;
+    };
+  }, [keepFractionRef, novel.slug, chapter.id, lang]);
 
   const kicker = `${chapter.no ? (lang === "ja" ? `${chapter.no}話 · ` : `Chapter ${chapter.no} · `) : ""}${String(index + 1)} / ${String(total)}`;
   const other: Lang = lang === "en" ? "ja" : "en";
