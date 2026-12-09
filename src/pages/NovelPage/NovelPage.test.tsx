@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { SCHEMA_VERSION, type LibraryEntry, type NovelManifest } from "../../../shared/schema.ts";
-import { store } from "../../state/store.ts";
-import { NovelPage } from "./NovelPage.tsx";
-import { quickSelect } from "./quickSelect.ts";
+import { SCHEMA_VERSION, type LibraryEntry, type NovelManifest } from "@shared/schema.ts";
+import { store } from "@/state/store.ts";
+import { NovelPage } from "@/pages/NovelPage/NovelPage.tsx";
+import { quickSelect } from "@/pages/NovelPage/quickSelect.ts";
 
 const chapters = ["a", "b", "c", "d", "e"].map((id, index) => ({
   id,

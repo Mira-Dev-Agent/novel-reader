@@ -1,7 +1,7 @@
-import type { Lang, NovelManifest } from "../../../shared/schema.ts";
-import { strings } from "../../lib/i18n.ts";
-import { SectionHeading } from "./SectionHeading.tsx";
-import styles from "./Sources.module.css";
+import type { Lang, NovelManifest } from "@shared/schema.ts";
+import { strings } from "@/lib/i18n.ts";
+import { SectionHeading } from "@/pages/NovelPage/SectionHeading.tsx";
+import styles from "@/pages/NovelPage/Sources.module.css";
 
 export function Sources({ novel, lang }: { novel: NovelManifest; lang: Lang }) {
   const t = strings(lang);

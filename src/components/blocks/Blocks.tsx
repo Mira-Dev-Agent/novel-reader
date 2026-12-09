@@ -1,6 +1,6 @@
 /** Renders a chapter's content blocks. */
-import type { Block, Lang } from "../../../shared/schema.ts";
-import { BlockView } from "./BlockView.tsx";
+import type { Block, Lang } from "@shared/schema.ts";
+import { BlockView } from "@/components/blocks/BlockView.tsx";
 
 export function Blocks({ blocks, lang }: { blocks: readonly Block[]; lang: Lang }) {
   return (

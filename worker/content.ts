@@ -6,8 +6,8 @@
  * ETag back as `If-None-Match`, which S3 answers with 304 when the file hasn't changed.
  */
 import { AwsClient } from "aws4fetch";
-import { isContentKey } from "../shared/content.ts";
-import { json } from "./http.ts";
+import { isContentKey } from "@shared/content.ts";
+import { json } from "@worker/http.ts";
 
 export interface S3Config {
   accessKeyId: string;

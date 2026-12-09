@@ -1,5 +1,5 @@
 import { createContext, type ReactNode } from "react";
-import type { Rich, Run } from "../../../shared/schema.ts";
+import type { Rich, Run } from "@shared/schema.ts";
 
 /**
  * The run objects that carry the page's element id for their translator's note. A note can be referenced

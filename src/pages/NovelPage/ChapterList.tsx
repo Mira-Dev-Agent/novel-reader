@@ -1,12 +1,12 @@
 import { useState, type ChangeEvent } from "react";
-import type { Lang, NovelManifest } from "../../../shared/schema.ts";
-import { cx } from "../../lib/cx.ts";
-import { chapterNumber, chapterTitle, strings } from "../../lib/i18n.ts";
-import { Link } from "../../lib/router.tsx";
-import { store } from "../../state/store.ts";
-import { SectionHeading } from "./SectionHeading.tsx";
-import styles from "./ChapterList.module.css";
-import { SELECT_ACTIONS, quickSelect, type SelectAction } from "./quickSelect.ts";
+import type { Lang, NovelManifest } from "@shared/schema.ts";
+import { cx } from "@/lib/cx.ts";
+import { chapterNumber, chapterTitle, strings } from "@/lib/i18n.ts";
+import { Link } from "@/lib/router.tsx";
+import { store } from "@/state/store.ts";
+import { SectionHeading } from "@/pages/NovelPage/SectionHeading.tsx";
+import styles from "@/pages/NovelPage/ChapterList.module.css";
+import { SELECT_ACTIONS, quickSelect, type SelectAction } from "@/pages/NovelPage/quickSelect.ts";
 
 export function ChapterList({
   novel,

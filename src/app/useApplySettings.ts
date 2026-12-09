@@ -1,5 +1,5 @@
 import { useLayoutEffect } from "react";
-import type { Settings } from "../../shared/sync.ts";
+import type { Settings } from "@shared/sync.ts";
 
 /**
  * Mirrors the reading settings onto the document: theme and font as `data-` attributes on `<html>` (the

@@ -1,6 +1,6 @@
 import { Fragment } from "react";
-import type { Rich } from "../../../shared/schema.ts";
-import { RichText } from "./RichText.tsx";
+import type { Rich } from "@shared/schema.ts";
+import { RichText } from "@/components/blocks/RichText.tsx";
 
 /** Several lines of inline text separated by line breaks. */
 export function Lines({ lines }: { lines: readonly Rich[] }) {

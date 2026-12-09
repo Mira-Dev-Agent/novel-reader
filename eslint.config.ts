@@ -31,11 +31,15 @@ export default defineConfig(
   },
   {
     // Modules must not import each other in a loop: a cycle makes evaluation order depend on which file loads first.
-    files: ["src/**/*.{ts,tsx}"],
+    files: ["src/**/*.{ts,tsx}", "shared/**/*.ts", "worker/**/*.ts"],
     plugins: { "import-x": importX },
     settings: {
       ...importX.flatConfigs.typescript.settings,
-      "import-x/resolver-next": [createTypeScriptImportResolver({ project: "./tsconfig.app.json" })],
+      "import-x/resolver-next": [
+        createTypeScriptImportResolver({
+          project: "./tsconfig.json",
+        }),
+      ],
     },
     rules: { "import-x/no-cycle": "error" },
   },

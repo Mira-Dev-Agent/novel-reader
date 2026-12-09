@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetAccessKeys } from "./access.ts";
-import worker, { type Env } from "./index.ts";
-import { StateStore } from "./state.ts";
-import { testStorage } from "./test-runtime.ts";
+import { resetAccessKeys } from "@worker/access.ts";
+import worker, { type Env } from "@worker/index.ts";
+import { StateStore } from "@worker/state.ts";
+import { testStorage } from "@worker/test-runtime.ts";
 
 const TEAM = "https://team.example.test";
 const AUD = "test-audience";

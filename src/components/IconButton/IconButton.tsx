@@ -1,7 +1,7 @@
 import type { Ref } from "react";
-import { cx } from "../../lib/cx.ts";
-import { Icon } from "./icons.tsx";
-import styles from "./IconButton.module.css";
+import { cx } from "@/lib/cx.ts";
+import { Icon } from "@/components/IconButton/icons.tsx";
+import styles from "@/components/IconButton/IconButton.module.css";
 
 export function IconButton({
   icon,

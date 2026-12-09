@@ -25,6 +25,8 @@ A web reader for novel translations. The app is a React + TypeScript single-page
 
 Every component has its own `*.module.css` (CSS Modules) next to it. Class names are used in TypeScript as `styles.camelCase`; `npm run css:types` generates the typings (`*.module.css.d.ts`, not committed) and runs automatically before `lint`, `typecheck` and `build`, so a misspelled class fails `npm run check`. After adding or renaming a class, run it once so the editor sees the change.
 
+Imports between project files always use path aliases, never relative paths: `@/` for `src/`, `@shared/` for `shared/`, `@worker/` for `worker/` and `@root/` for files at the repository root (such as `package.json`). They are defined once in `tsconfig.base.json` and mirrored in `vite.config.ts` (app, dev server and tests); the Worker bundler reads them through `tsconfig.worker.json`. `vite.config.ts` itself can't use them in static imports, because it is bundled before they exist.
+
 ## Development
 
 Requires Node.js 24.

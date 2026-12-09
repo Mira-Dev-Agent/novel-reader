@@ -7,18 +7,18 @@
  * marks the selected chapters read or unread.
  */
 import { useEffect } from "react";
-import type { LibraryEntry, NovelManifest } from "../../../shared/schema.ts";
-import { Cover } from "../../components/Cover/Cover.tsx";
-import { Titles } from "../../components/Titles/Titles.tsx";
-import { TopBar } from "../../components/TopBar/TopBar.tsx";
-import { cx } from "../../lib/cx.ts";
-import { chapterLabel, strings } from "../../lib/i18n.ts";
-import { Link } from "../../lib/router.tsx";
-import { store, useView } from "../../state/store.ts";
-import { ChapterList } from "./ChapterList.tsx";
-import { SectionHeading } from "./SectionHeading.tsx";
-import { Sources } from "./Sources.tsx";
-import styles from "./NovelPage.module.css";
+import type { LibraryEntry, NovelManifest } from "@shared/schema.ts";
+import { Cover } from "@/components/Cover/Cover.tsx";
+import { Titles } from "@/components/Titles/Titles.tsx";
+import { TopBar } from "@/components/TopBar/TopBar.tsx";
+import { cx } from "@/lib/cx.ts";
+import { chapterLabel, strings } from "@/lib/i18n.ts";
+import { Link } from "@/lib/router.tsx";
+import { store, useView } from "@/state/store.ts";
+import { ChapterList } from "@/pages/NovelPage/ChapterList.tsx";
+import { SectionHeading } from "@/pages/NovelPage/SectionHeading.tsx";
+import { Sources } from "@/pages/NovelPage/Sources.tsx";
+import styles from "@/pages/NovelPage/NovelPage.module.css";
 
 export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelManifest }) {
   const view = useView();
