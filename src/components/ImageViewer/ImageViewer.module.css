@@ -1,0 +1,100 @@
+/* Full-screen image viewer over a dark backdrop, the same in every theme so the image is judged on black. */
+.viewer {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgb(0 0 0 / 0.88);
+  animation: fade 0.15s ease;
+  /* The viewer handles pinch, drag and double tap itself, so the browser mustn't scroll or zoom the page,
+     including over the buttons. */
+  touch-action: none;
+  overscroll-behavior: contain;
+}
+@keyframes fade {
+  from {
+    opacity: 0;
+  }
+}
+.stage {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.img {
+  display: block;
+  max-width: none;
+  box-shadow: 0 10px 40px rgb(0 0 0 / 0.5);
+  transform-origin: center;
+  will-change: transform;
+  -webkit-user-drag: none;
+  -webkit-touch-callout: none;
+}
+/* Only a zoomed image can be dragged. */
+.img.zoomed {
+  cursor: grab;
+}
+.stage:active .img.zoomed {
+  cursor: grabbing;
+}
+.img.loading {
+  visibility: hidden;
+}
+.img.animate {
+  transition: transform 0.2s ease;
+}
+/* Light controls on a dark disc, legible over both the backdrop and the image. */
+.viewer .close,
+.viewer .zoom {
+  position: absolute;
+  color: #fff;
+  background: rgb(0 0 0 / 0.55);
+}
+.viewer .close {
+  top: max(12px, env(safe-area-inset-top));
+  right: max(12px, env(safe-area-inset-right));
+  border-radius: 999px;
+}
+.viewer .zoom {
+  bottom: max(16px, env(safe-area-inset-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 999px;
+}
+.viewer .zoom button {
+  border-radius: 999px;
+  color: inherit;
+  background: transparent;
+}
+/* Light hover on the dark controls; on touch screens :hover would stay stuck after a tap. */
+@media (hover: hover) {
+  .viewer .close:hover,
+  .viewer .zoom button:hover {
+    background: rgb(255 255 255 / 0.18);
+  }
+}
+/* Loading and error messages, centred where the image would be. */
+.status {
+  position: absolute;
+  margin: 0;
+  color: rgb(255 255 255 / 0.8);
+  font-size: 14px;
+}
+/* Shown only if loading takes a moment, so a cached image doesn't flash the message. */
+.status.pending {
+  animation: fade 0.2s ease 0.4s both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .viewer {
+    animation: none;
+  }
+  .img.animate {
+    transition: none;
+  }
+}

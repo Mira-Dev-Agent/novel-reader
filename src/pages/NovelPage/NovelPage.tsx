@@ -35,6 +35,8 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   const coverVolumes = novel.volumes.filter((v) => v.cover);
   const chosen = coverVolumes.find((v) => v.key === view.covers[slug])?.key ?? novel.cover;
   const chosenVolume = novel.volumes.find((v) => v.key === chosen);
+  // Names the hero cover in the image viewer: its volume, or the novel when the cover isn't a volume's.
+  const heroName = chosenVolume?.title[lang] ?? (ja ? novel.title.ja : novel.title.en);
 
   useEffect(() => {
     document.title = `${ja ? novel.title.ja : novel.title.en} · ${APP_NAME}`;
@@ -52,6 +54,8 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
             cover={chosen}
             colors={novel.colors}
             titleJa={novel.title.ja}
+            alt={heroName}
+            viewLabel={t.viewCover(heroName)}
             className={styles.heroCover}
           />
           <div>
@@ -96,6 +100,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
                     titleJa={novel.title.ja}
                     alt={volume.title[lang]}
                     className={styles.volCover}
+                    viewLabel={t.viewCover(volume.title[lang])}
                     lazy
                   />
                   <div className={cx(styles.vl, ja && styles.ja)}>{volume.title[lang]}</div>
