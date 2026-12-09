@@ -195,7 +195,7 @@ export class SyncStore {
       const batch = this.pending;
       this.pending = [];
       this.write((saved) => {
-        for (const m of batch) enqueue(saved.outbox, m);
+        saved.outbox.push(...batch);
       });
       return Promise.resolve();
     }).then(() => this.sync());
@@ -225,9 +225,11 @@ export class SyncStore {
 
   /**
    * Re-reads the saved state, changes it and writes it back, then refreshes the view. Callers hold the
-   * state lock, so no other tab writes in between.
+   * state lock, so no other tab writes in between. A change that can't be saved is journalled and replayed
+   * on later reads unless `journal` is false; that is for changes that are safe to lose, such as a pulled
+   * snapshot, which could otherwise be replayed over a newer one another tab saved since.
    */
-  private write(change: (saved: Saved) => void): void {
+  private write(change: (saved: Saved) => void, journal = true): void {
     const saved = this.load();
     change(saved);
     if (this.storage) {
@@ -238,16 +240,16 @@ export class SyncStore {
       } catch {
         // Storage is full or blocked: remember the change so it is replayed on later reads.
         console.warn("Couldn't save the reading state");
-        this.journal.push(change);
+        if (journal) this.journal.push(change);
       }
     } else this.memory = saved;
     this.refresh(saved);
   }
 
   /** Runs `change` on the saved state while holding the state lock. */
-  private locked(change: (saved: Saved) => void): Promise<void> {
+  private locked(change: (saved: Saved) => void, journal = true): Promise<void> {
     return this.withLock(STATE_LOCK, () => {
-      this.write(change);
+      this.write(change, journal);
       return Promise.resolve();
     });
   }
@@ -302,10 +304,12 @@ export class SyncStore {
     const included = new Set(this.load().acked.map((m) => m.id));
     const state = await this.pull();
     if (!state) return false;
+    // Not journalled: if this can't be saved, the stored snapshot and acked list stay consistent with each
+    // other, and the next pull fetches the state again.
     await this.locked((saved) => {
       saved.snapshot = state;
       saved.acked = saved.acked.filter((m) => !included.has(m.id));
-    });
+    }, false);
     return true;
   }
 
@@ -391,25 +395,6 @@ export function applyPatch(settings: Settings, patch: SettingsPatch): Settings {
   ][])
     if (value !== undefined) Object.assign(next, { [key]: value });
   return next;
-}
-
-/**
- * Adds a change to an outbox. When the newest queued change is of the same kind for the same novel, the
- * two are merged instead (settings patches combine; a cover or current chapter replaces the older one).
- * The oldest entry is never merged into, because it may be on its way to the server.
- */
-function enqueue(outbox: Mutation[], mutation: Mutation): void {
-  const last = outbox.length > 1 ? outbox[outbox.length - 1] : undefined;
-  if (last?.kind === "settings" && mutation.kind === "settings")
-    last.patch = { ...last.patch, ...mutation.patch };
-  else if (
-    last &&
-    (mutation.kind === "cover" || mutation.kind === "current") &&
-    last.kind === mutation.kind &&
-    last.slug === mutation.slug
-  )
-    outbox[outbox.length - 1] = mutation;
-  else outbox.push(mutation);
 }
 
 /**

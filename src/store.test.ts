@@ -80,12 +80,21 @@ describe("SyncStore", () => {
     expect(store.getView().read).toEqual({ novel: { c: "read" } });
   });
 
-  it("merges an unsent settings change into the queued one", () => {
-    const fake = server({ fail: true });
-    const store = new SyncStore({ fetch: fake.fetch, storage: memoryStorage(), newId, withLock });
+  it("shows unsent settings changes combined and sends each one", async () => {
+    const offline = server({ fail: true });
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: offline.fetch, storage, newId, withLock });
     store.setSettings({ size: 20 });
     store.setSettings({ theme: "sepia" });
     expect(store.getView().settings).toMatchObject({ size: 20, theme: "sepia" });
+
+    const online = server();
+    const reloaded = new SyncStore({ fetch: online.fetch, storage, newId, withLock });
+    await reloaded.sync();
+    expect(online.calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toMatchObject([
+      { patch: { size: 20 } },
+      { patch: { theme: "sepia" } },
+    ]);
   });
 
   it("drops a change the server rejects as malformed and keeps going", async () => {
@@ -237,6 +246,46 @@ describe("SyncStore saving", () => {
       current: { novel: "a1" },
       read: { novel: { x: "read" } },
     });
+    warn.mockRestore();
+  });
+
+  it("doesn't replay a snapshot it couldn't save over a newer one", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const shared = memoryStorage();
+    let blocked = false;
+    const flaky = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    const older = server({
+      state: {
+        settings: null,
+        covers: [],
+        current: [{ slug: "novel", chapter: "a", updatedAt: 1 }],
+        read: [],
+      },
+    });
+    const tabA = new SyncStore({ fetch: older.fetch, storage: flaky, newId, withLock });
+    blocked = true;
+    await tabA.sync();
+    blocked = false;
+    const newer = server({
+      state: {
+        settings: null,
+        covers: [],
+        current: [{ slug: "novel", chapter: "b", updatedAt: 2 }],
+        read: [],
+      },
+    });
+    const tabB = new SyncStore({ fetch: newer.fetch, storage: shared, newId, withLock });
+    await tabB.sync();
+    // Tab A saves a later change; its unsaved snapshot must not replace tab B's newer one.
+    tabA.setCover("novel", "vol2");
+    const reloaded = new SyncStore({ fetch: newer.fetch, storage: shared, newId, withLock });
+    expect(reloaded.getView().current).toEqual({ novel: "b" });
     warn.mockRestore();
   });
 });
