@@ -37,7 +37,8 @@ export async function serveContent(key: string, request: Request, config: S3Conf
   let upstream: Response;
   try {
     upstream = await client.fetch(`https://${config.bucket}.s3.${config.region}.amazonaws.com/${key}`, {
-      method: "GET",
+      // HEAD is forwarded as HEAD so a metadata check doesn't transfer the object.
+      method: request.method === "HEAD" ? "HEAD" : "GET",
       headers,
     });
   } catch {
@@ -57,7 +58,8 @@ export async function serveContent(key: string, request: Request, config: S3Conf
     const value = upstream.headers.get(name);
     if (value) out.set(name, value);
   }
-  return new Response(upstream.status === 304 ? null : upstream.body, {
+  const bodyless = upstream.status === 304 || request.method === "HEAD";
+  return new Response(bodyless ? null : upstream.body, {
     status: upstream.status,
     headers: out,
   });

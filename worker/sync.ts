@@ -38,13 +38,41 @@ function crossSite(request: Request): Response | null {
   return null;
 }
 
+/**
+ * Reads the body as text, stopping as soon as it passes MAX_BODY bytes, so a request without a
+ * Content-Length (or with a false one) can't make the Worker buffer an oversized body. Null when too large.
+ */
+async function readLimited(request: Request): Promise<string | null> {
+  if (!request.body) return "";
+  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    all.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | Response> {
   const refused = crossSite(request);
   if (refused) return refused;
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (declared > MAX_BODY) return json(413, { error: "too_large" });
-  const text = await request.text();
-  if (text.length > MAX_BODY) return json(413, { error: "too_large" });
+  const text = await readLimited(request);
+  if (text === null) return json(413, { error: "too_large" });
   let data: unknown;
   try {
     data = JSON.parse(text);

@@ -99,7 +99,8 @@ async function call(path: string, init: RequestInit & { claims?: Record<string, 
   if (init.body && !headers.has("origin")) headers.set("origin", "https://reader.example.test");
   const request = new Request(`https://reader.example.test${path}`, {
     ...(init.method ? { method: init.method } : {}),
-    ...(init.body ? { body: init.body } : {}),
+    // A streamed body needs half-duplex mode in Node's Request.
+    ...(init.body ? { body: init.body, ...(typeof init.body === "string" ? {} : { duplex: "half" }) } : {}),
     headers,
   });
   return worker.fetch(request, env);
@@ -176,6 +177,13 @@ describe("content proxy", () => {
     );
     expect(upstream?.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
     expect(upstream?.headers.get("if-none-match")).toBe('"old"');
+  });
+
+  it("forwards HEAD to S3 as HEAD and answers without a body", async () => {
+    const res = await call("/api/content/library.json", { method: "HEAD" });
+    expect(res.status).toBe(200);
+    expect(s3Requests[0]?.method).toBe("HEAD");
+    expect(await res.text()).toBe("");
   });
 
   it("returns 304 when S3 does", async () => {
@@ -290,6 +298,20 @@ describe("sync API", () => {
   it("rejects bodies over the size limit", async () => {
     const res = await call("/api/sync/settings", { method: "PATCH", body: "x".repeat(200 * 1024) });
     expect(res.status).toBe(413);
+  });
+
+  it("stops reading a streamed body without a length once it passes the limit", async () => {
+    let pulls = 0;
+    const chunk = new TextEncoder().encode("x".repeat(64 * 1024));
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(chunk);
+      },
+    });
+    const res = await call("/api/sync/settings", { method: "PATCH", body });
+    expect(res.status).toBe(413);
+    expect(pulls).toBeLessThan(10);
   });
 
   it("refuses changes that aren't same-origin JSON", async () => {
