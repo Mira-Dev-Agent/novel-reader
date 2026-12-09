@@ -53,6 +53,14 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
   const keepFractionRef = useRef<KeptScroll | null>(null);
   const tocButtonRef = useRef<HTMLButtonElement>(null);
 
+  // A kept position belongs to one chapter in one language: once the page shows anything else (another
+  // chapter, or the language switched back), it is dropped so a later visit doesn't jump to it. Re-running
+  // this for the same view (as Strict Mode does) keeps it.
+  useEffect(() => {
+    if (keepFractionRef.current && keepFractionRef.current.key !== `${novel.slug}/${id}/${lang}`)
+      keepFractionRef.current = null;
+  }, [novel.slug, id, lang]);
+
   const switchLang = (next: Lang) => {
     const max = document.documentElement.scrollHeight - innerHeight;
     keepFractionRef.current = { key: `${novel.slug}/${id}/${next}`, fraction: max > 0 ? scrollY / max : 0 };
@@ -66,11 +74,9 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
 
   // Returns focus to the contents button when the drawer closes, so keyboard users stay in place.
   const closeToc = useCallback(() => {
-    setTocOpen((open) => {
-      if (open) tocButtonRef.current?.focus();
-      return false;
-    });
-  }, []);
+    if (tocOpen) tocButtonRef.current?.focus();
+    setTocOpen(false);
+  }, [tocOpen]);
 
   useEffect(() => {
     if (!tocOpen) return;
@@ -161,15 +167,6 @@ function ChapterText({
     keepFractionRef.current = null;
     scrollTo(0, fraction * Math.max(0, document.documentElement.scrollHeight - innerHeight));
   }, [ready, missing, keepFractionRef, novel.slug, chapter.id, lang]);
-
-  // Leaving this chapter (or language) before its text arrived drops a position kept for it, so a later
-  // visit doesn't jump to it.
-  useEffect(() => {
-    const key = `${novel.slug}/${chapter.id}/${lang}`;
-    return () => {
-      if (keepFractionRef.current?.key === key) keepFractionRef.current = null;
-    };
-  }, [keepFractionRef, novel.slug, chapter.id, lang]);
 
   const kicker = `${chapter.no ? (lang === "ja" ? `${chapter.no}話 · ` : `Chapter ${chapter.no} · `) : ""}${String(index + 1)} / ${String(total)}`;
   const other: Lang = lang === "en" ? "ja" : "en";

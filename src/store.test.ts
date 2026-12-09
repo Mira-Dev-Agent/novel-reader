@@ -212,6 +212,35 @@ describe("SyncStore", () => {
   });
 });
 
+describe("SyncStore saving", () => {
+  it("keeps another tab's changes when a tab recovers from failed saves", () => {
+    const fake = server({ fail: true });
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const shared = memoryStorage();
+    let blocked = true;
+    const flaky = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (blocked) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    const tabA = new SyncStore({ fetch: fake.fetch, storage: flaky, newId, withLock });
+    const tabB = new SyncStore({ fetch: fake.fetch, storage: shared, newId, withLock });
+    tabA.setCurrent("novel", "a1");
+    tabB.setCover("novel", "vol2");
+    blocked = false;
+    tabA.setRead("novel", ["x"], "read");
+    const reloaded = new SyncStore({ fetch: fake.fetch, storage: shared, newId, withLock });
+    expect(reloaded.getView()).toMatchObject({
+      covers: { novel: "vol2" },
+      current: { novel: "a1" },
+      read: { novel: { x: "read" } },
+    });
+    warn.mockRestore();
+  });
+});
+
 describe("compact", () => {
   it("reduces accepted changes to their combined effect", () => {
     const result = compact([

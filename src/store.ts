@@ -101,8 +101,11 @@ export class SyncStore {
   private retryDelay = MIN_RETRY;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private memory: Saved = empty();
-  /** Set while the shared state can't be saved; this tab then works from this copy. */
-  private unsaved: Saved | null = null;
+  /**
+   * Changes this tab couldn't save (storage full or blocked), in order. They are replayed over the latest
+   * saved state on every read, so they survive alongside other tabs' changes until a save succeeds.
+   */
+  private journal: ((saved: Saved) => void)[] = [];
   /** Changes made in this tab that are waiting for the state lock to be saved. */
   private pending: Mutation[] = [];
   private view: View;
@@ -116,7 +119,7 @@ export class SyncStore {
 
   constructor(options: StoreOptions = {}) {
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
-    this.storage = options.storage === undefined ? safeLocalStorage() : options.storage;
+    this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.withLock = options.withLock ?? webLock;
     this.view = compute(this.load(), []);
@@ -192,7 +195,12 @@ export class SyncStore {
   // Saved state
 
   private load(): Saved {
-    if (this.unsaved) return structuredClone(this.unsaved);
+    const saved = this.loadStored();
+    for (const change of this.journal) change(saved);
+    return saved;
+  }
+
+  private loadStored(): Saved {
     if (!this.storage) return structuredClone(this.memory);
     try {
       const raw = this.storage.getItem(STORAGE_KEY);
@@ -215,11 +223,12 @@ export class SyncStore {
     if (this.storage) {
       try {
         this.storage.setItem(STORAGE_KEY, JSON.stringify(saved));
-        this.unsaved = null;
+        // The saved state now includes every journalled change.
+        this.journal = [];
       } catch {
-        // Storage is full or blocked: keep this tab's state in memory so nothing queued is lost.
+        // Storage is full or blocked: remember the change so it is replayed on later reads.
         console.warn("Couldn't save the reading state");
-        this.unsaved = saved;
+        this.journal.push(change);
       }
     } else this.memory = saved;
     this.refresh(saved);
@@ -447,9 +456,16 @@ function compute(saved: Saved, pending: readonly Mutation[]): View {
   return { settings, covers, current, read };
 }
 
-function safeLocalStorage(): Storage | null {
+/**
+ * localStorage, shared by all tabs, when Web Locks can serialize their writes. Without Web Locks, each tab
+ * keeps its own state in sessionStorage instead (it still survives a reload of that tab), because unlocked
+ * tabs writing one shared record could replace each other's newer state.
+ */
+function defaultStorage(): Storage | null {
   try {
-    return typeof localStorage === "undefined" ? null : localStorage;
+    const locks = typeof navigator !== "undefined" && "locks" in navigator;
+    if (locks) return typeof localStorage === "undefined" ? null : localStorage;
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
   } catch {
     return null;
   }
