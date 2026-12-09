@@ -13,6 +13,7 @@ import type { TlNote } from "@/shared/schema.ts";
 import { RichText } from "@/src/components/blocks/RichText.tsx";
 import tl from "@/src/components/blocks/tl.module.css";
 import { cx } from "@/src/lib/cx.ts";
+import { isContentScroll } from "@/src/lib/scroll.ts";
 
 const HIDE_DELAY = 220;
 const PRESS_DELAY = 450;
@@ -106,8 +107,8 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     const onContextMenu = (e: MouseEvent) => {
       if (anchorOf(e.target)) e.preventDefault();
     };
-    const onScroll = () => {
-      if (shownBy) hide();
+    const onScroll = (e: Event) => {
+      if (shownBy && isContentScroll(e)) hide();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") hide();

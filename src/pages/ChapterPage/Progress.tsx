@@ -1,12 +1,13 @@
 import { useEffect, useRef } from "react";
-import { scrollFraction } from "@/src/lib/scroll.ts";
+import { isContentScroll, scrollFraction } from "@/src/lib/scroll.ts";
 import styles from "@/src/pages/ChapterPage/Progress.module.css";
 
 /** Reading progress along the top edge of the window. */
 export function Progress() {
   const bar = useRef<HTMLSpanElement>(null);
   useEffect(() => {
-    const update = () => {
+    const update = (event?: Event) => {
+      if (event?.type === "scroll" && !isContentScroll(event)) return;
       if (bar.current) bar.current.style.width = `${String(100 * scrollFraction())}%`;
     };
     update();

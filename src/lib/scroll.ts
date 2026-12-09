@@ -12,6 +12,11 @@ export function scrollRoot(): HTMLElement {
   return document.getElementById(SCROLL_ROOT_ID) ?? document.documentElement;
 }
 
+/** True for a scroll event from the page content (not from a menu, drawer or table that scrolls itself). */
+export function isContentScroll(event: Event): boolean {
+  return event.target === document || event.target === scrollRoot();
+}
+
 /** How far the content is scrolled, from 0 (top) to 1 (bottom); 0 when it doesn't scroll. */
 export function scrollFraction(): number {
   const el = scrollRoot();
