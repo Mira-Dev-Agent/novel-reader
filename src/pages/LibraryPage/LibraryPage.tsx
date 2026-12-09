@@ -27,27 +27,33 @@ export function LibraryPage({ library }: { library: Library }) {
       <section className={cx("page", styles.library)}>
         <h1>{t.library}</h1>
         <p className={styles.sub}>{t.librarySub}</p>
-        <input
-          className={styles.search}
-          type="search"
-          value={query}
-          placeholder={t.searchLibrary}
-          aria-label={t.searchLibrary}
-          aria-controls="library-shelf"
-          onChange={(e) => {
-            setQuery(e.target.value);
+        {/* Filters as the user types, so submitting (Enter) only keeps the page from reloading. */}
+        <form
+          role="search"
+          onSubmit={(e) => {
+            e.preventDefault();
           }}
-        />
-        {/* Announces the number of matches to screen readers as the query changes. */}
+        >
+          <input
+            className={styles.search}
+            type="search"
+            value={query}
+            placeholder={t.searchLibrary}
+            aria-label={t.searchLibrary}
+            onChange={(e) => {
+              setQuery(e.target.value);
+            }}
+          />
+        </form>
+        {/* Live region: announces the match count, or that nothing matches, as the query changes. */}
         <p className={styles.count} role="status">
-          {query.trim() ? t.matches(novels.length) : ""}
+          {query.trim() ? (novels.length ? t.matches(novels.length) : t.noMatches) : ""}
         </p>
-        <div id="library-shelf" className={styles.shelf}>
+        <div className={styles.shelf}>
           {novels.map((entry) => (
             <Book key={entry.slug} entry={entry} lang={settings.lang} />
           ))}
         </div>
-        {novels.length === 0 && <p className={styles.empty}>{t.noMatches}</p>}
       </section>
     </>
   );
