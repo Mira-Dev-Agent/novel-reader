@@ -74,8 +74,9 @@ const STATE_LOCK = "novel-reader:state";
 const MIN_RETRY = 2_000;
 const MAX_RETRY = 60_000;
 /**
- * Changes older than this are dropped instead of sent. The server remembers applied mutation ids for longer
- * (60 days), so a change it already applied can never be replayed over newer state after it forgets the id.
+ * Changes older than this are dropped instead of sent, so a change queued on a device that was offline for
+ * a long time doesn't overwrite what was done since. Replays are prevented separately: the server keeps
+ * every applied mutation id and ignores a repeated one.
  */
 const MAX_CHANGE_AGE = 30 * 24 * 60 * 60 * 1000;
 
@@ -118,13 +119,14 @@ export class SyncStore {
   /** Chapters marked unread by hand during this session (`slug/id`); automatic read marks skip them. */
   private readonly keptUnread = new Set<string>();
   private readonly fetchImpl: typeof fetch;
+  /** Storage shared with other tabs, or null when there is none. */
+  private readonly storage: KeyValueStorage | null;
   /**
-   * Shared storage, or null. It becomes null for the rest of the session once a save fails (storage full
-   * or blocked): from then on this tab keeps its state in `memory` and syncs with the server on its own.
-   * Merging an unsaved local copy back into storage that other tabs keep changing can't be done safely,
-   * while two tabs sending the same queued change is harmless because the server applies each id once.
+   * True after a save to shared storage failed (storage full or blocked). While detached, this tab keeps its
+   * state in `memory` and syncs with the server on its own, like a separate device. Every later write first
+   * tries to rejoin shared storage (see `reattach`).
    */
-  private storage: KeyValueStorage | null;
+  private detached = false;
   private readonly newId: () => string;
   private readonly withLock: <T>(name: string, task: () => Promise<T>) => Promise<T>;
 
@@ -207,9 +209,13 @@ export class SyncStore {
   // Saved state
 
   private load(): Saved {
-    if (!this.storage) return structuredClone(this.memory);
+    if (!this.storage || this.detached) return structuredClone(this.memory);
+    return this.readShared(this.storage);
+  }
+
+  private readShared(storage: KeyValueStorage): Saved {
     try {
-      const raw = this.storage.getItem(STORAGE_KEY);
+      const raw = storage.getItem(STORAGE_KEY);
       if (!raw) return empty();
       const parsed = Saved.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : empty();
@@ -224,18 +230,41 @@ export class SyncStore {
    * state lock, so no other tab writes in between.
    */
   private write(change: (saved: Saved) => void): void {
+    if (this.detached) this.reattach();
     const saved = this.load();
     change(saved);
-    if (this.storage) {
+    if (this.storage && !this.detached) {
       try {
         this.storage.setItem(STORAGE_KEY, JSON.stringify(saved));
       } catch {
-        console.warn("Couldn't save the reading state; keeping it in this tab only");
-        this.storage = null;
+        console.warn("Couldn't save the reading state; keeping it in this tab until saving works again");
+        this.detached = true;
         this.memory = saved;
       }
     } else this.memory = saved;
     this.refresh(saved);
+  }
+
+  /**
+   * Rejoins shared storage after a failed save, if saving works again. The shared state is kept as it is
+   * (other tabs may have changed it since), and this tab's queued changes that aren't in its outbox are
+   * added at the end, as a device coming back online would send them. Some of those may already have been
+   * sent by another tab; the server ignores a mutation id it has applied, so a resend is harmless. This
+   * tab's own snapshot and accepted changes are dropped: merging them could bring back values that are
+   * older than the shared ones, and the next pull replaces the snapshot anyway.
+   */
+  private reattach(): void {
+    if (!this.storage) return;
+    const shared = this.readShared(this.storage);
+    const known = new Set(shared.outbox.map((m) => m.id));
+    shared.outbox.push(...this.memory.outbox.filter((m) => !known.has(m.id)));
+    try {
+      this.storage.setItem(STORAGE_KEY, JSON.stringify(shared));
+    } catch {
+      return;
+    }
+    this.detached = false;
+    this.memory = empty();
   }
 
   /** Runs `change` on the saved state while holding the state lock. */
