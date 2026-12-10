@@ -87,7 +87,14 @@ export function SiteMenu({
           />
           <ul className={styles.nav}>
             <li>
-              <Link className={styles.item} href="/" aria-current={path === "/" ? "page" : undefined}>
+              {/* Outside the Android app `/downloads` shows the library, so Home is the current page there too. */}
+              <Link
+                className={styles.item}
+                href="/"
+                aria-current={
+                  path === "/" || (path === DOWNLOADS_PATH && !downloadsEnabled()) ? "page" : undefined
+                }
+              >
                 <Icon d={ICONS.home} />
                 {t.home}
               </Link>

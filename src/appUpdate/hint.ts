@@ -16,9 +16,11 @@
  * because the referrer can't name a version: a reload of app 1.1.0 that still carries the referrer must keep
  * the 1.1.0 it was launched with, not fall back to 1.0.0.
  *
- * The hint is advisory. A missing one only means no update notice (the Settings download still works), and a
- * false one in an ordinary tab only means a notice; the APK is checked against the manifest either way, and
- * Android installs it only over an app signed with the same key.
+ * The hint is advisory. It decides the app update notice and whether chapter downloads and stored copies are
+ * offered (offline/enabled.ts). A missing one means no update notice and no downloads (the Settings APK
+ * download still works). A false one in an ordinary tab means a notice and the download controls, nothing
+ * more: the APK is checked against the manifest either way, Android installs it only over an app signed with
+ * the same key, and downloads fetch the same content the tab can already read.
  */
 import { parseAppVersion, versionCode } from "@/shared/appUpdate.ts";
 

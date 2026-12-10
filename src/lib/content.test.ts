@@ -317,6 +317,25 @@ describe("outside the Android app", () => {
     fetchMock.mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
     await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "denied" });
   });
+
+  it("reports a denial recorded while a request was out as a denial, not as the network failure", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    let fail: (error: unknown) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    const loading = loadChapter("novel", "001", "en").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    // Another tab records a denial; the request then fails at the network level, which reaches the fallback
+    // branch, where the denial must win over the download gate's plain rethrow.
+    await getDenial().reportDenied();
+    fail(new TypeError("offline"));
+    expect(await loading).toMatchObject({ kind: "denied" });
+  });
 });
 
 describe("denied account", () => {

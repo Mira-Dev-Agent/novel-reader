@@ -7,6 +7,14 @@ import { NovelPage } from "@/src/pages/NovelPage/NovelPage.tsx";
 import { quickSelect } from "@/src/pages/NovelPage/quickSelect.ts";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
 import { downloads } from "@/src/offline/downloads.ts";
+import { DownloadNotices } from "@/src/pages/NovelPage/NovelDownloads.tsx";
+
+// DownloadNotices renders nothing for a novel with no download state, so whether the page renders it at all
+// is checked through a spy that keeps its behaviour.
+vi.mock("@/src/pages/NovelPage/NovelDownloads.tsx", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@/src/pages/NovelPage/NovelDownloads.tsx")>();
+  return { ...original, DownloadNotices: vi.fn(original.DownloadNotices) };
+});
 
 // Unless a test says otherwise, the page runs inside the Android app, where downloads and stored copies are
 // available (offline/enabled.ts).
@@ -111,6 +119,7 @@ describe("contents page download controls", () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const parts = [{ title: { en: "Part One", ja: "第一部" }, first: "b" }];
     render(<NovelPage entry={entry} novel={{ ...novel, parts }} />);
+    expect(DownloadNotices).toHaveBeenCalled();
     expect(screen.getAllByRole("button", { name: /^Download Chapter \d: Title [a-e]$/ })).toHaveLength(5);
     expect(screen.getByRole("button", { name: "Downloads: Part One: 0/4 downloaded" })).toBeTruthy();
     const trigger = screen.getByRole("button", { name: "Download options" });
@@ -141,6 +150,10 @@ describe("contents page download controls", () => {
 });
 
 describe("contents page outside the Android app", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("shows no download menu, notices, chapter or part controls, and never reads the downloads", () => {
     setAppHint(null);
     const get = vi.spyOn(downloads, "get");
@@ -151,7 +164,7 @@ describe("contents page outside the Android app", () => {
     expect(screen.queryAllByRole("button", { name: /^Download Chapter/ })).toHaveLength(0);
     expect(screen.queryByRole("button", { name: /^Downloads: Part One/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Download options" })).toBeNull();
-    expect(screen.queryByRole("status")).toBeNull();
+    expect(DownloadNotices).not.toHaveBeenCalled();
     expect(get).not.toHaveBeenCalled();
     expect(subscribe).not.toHaveBeenCalled();
   });

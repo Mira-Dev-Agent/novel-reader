@@ -127,6 +127,14 @@ describe("site menu", () => {
     expect(within(menu()).queryByRole("link", { name: "Downloads" })).toBeNull();
   });
 
+  it("marks Home current at /downloads outside the Android app, where that address shows the library", () => {
+    setAppHint(null);
+    history.replaceState(null, "", "/downloads");
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(within(menu()).getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBe("page");
+  });
+
   it("says when the library couldn't load", () => {
     render(
       <LibraryContext value="error">

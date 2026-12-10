@@ -6,6 +6,8 @@ import { clearContentCache } from "@/src/lib/content.ts";
 import { APP_NAME, strings } from "@/src/lib/i18n.ts";
 import { Denial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { store } from "@/src/state/store.ts";
+import { getSession } from "@/src/state/session.ts";
+import { downloads } from "@/src/offline/downloads.ts";
 import { App } from "@/src/app/App.tsx";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
 
@@ -103,6 +105,37 @@ describe("App outside the Android app", () => {
     });
     history.replaceState(null, "", "/");
   });
+});
+
+describe("App after a session renewal", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  for (const [where, hint, resumes] of [
+    ["inside the Android app", IN_APP, true],
+    ["outside the Android app", null, false],
+  ] as const) {
+    it(`wakes sync, and resumes stopped downloads only inside the app (${where})`, async () => {
+      setAppHint(hint);
+      const session = getSession();
+      let renewed: () => void = () => undefined;
+      vi.spyOn(session, "start").mockReturnValue(() => undefined);
+      vi.spyOn(session, "onRenewed").mockImplementation((handler) => {
+        renewed = handler;
+        return () => undefined;
+      });
+      const wake = vi.spyOn(store, "wake").mockResolvedValue(undefined);
+      const resume = vi.spyOn(downloads, "resumeSessionStops").mockImplementation(() => undefined);
+      await act(async () => {
+        render(<App />);
+        await Promise.resolve();
+      });
+      renewed();
+      expect(wake).toHaveBeenCalledTimes(1);
+      expect(resume).toHaveBeenCalledTimes(resumes ? 1 : 0);
+    });
+  }
 });
 
 describe("App while the denial record can't be read", () => {
