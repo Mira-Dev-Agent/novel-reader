@@ -352,8 +352,10 @@ describe("Settings app row", () => {
     render(<SheetHarness />);
     await flush();
     // The sheet's announcer is mounted and empty before the check, then reads out the prompt.
+    // The same element throughout: a live region mounted together with its text may not be announced.
     const announcer = () => document.querySelector("[role=dialog] [role=status]");
-    expect(announcer()?.textContent).toBe("");
+    const initial = announcer();
+    expect(initial?.textContent).toBe("");
     const check = screen.getByRole("button", { name: t.checkForAppUpdate });
     check.focus();
     press(check);
@@ -364,7 +366,8 @@ describe("Settings app row", () => {
     // One prompt, inside the sheet, since the open sheet covers the bar under the top bar.
     expect(screen.getAllByText(t.appUpdateTitle("1.1.0"))).toHaveLength(1);
     expect(sheetDialog()?.contains(screen.getByText(t.appUpdateTitle("1.1.0")))).toBe(true);
-    expect(announcer()?.textContent).toBe(`${t.appUpdateTitle("1.1.0")} ${t.appUpdateConfirm}`);
+    expect(announcer()).toBe(initial);
+    expect(initial?.textContent).toBe(`${t.appUpdateTitle("1.1.0")} ${t.appUpdateConfirm}`);
     expect(document.querySelectorAll("[role=dialog] [role=status]")).toHaveLength(1);
     press(screen.getByRole("button", { name: t.update }));
     await flush();
