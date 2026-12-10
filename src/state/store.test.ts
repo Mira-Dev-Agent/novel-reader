@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
 import { getConnection, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
+import { memoryLocks } from "@/src/offline/locks.ts";
 import { SyncStore, compact } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
@@ -577,6 +578,48 @@ describe("stalled connections", () => {
     await store.sync();
     expect(store.getView().covers).toEqual({ novel: "vol3" });
   });
+  it("gives up on a 403 whose body stalls at the deadline, releasing the send lock, and retries the same id", async () => {
+    const locks = memoryLocks();
+    const sent: string[] = [];
+    let first = true;
+    const fetchImpl = vi.fn((_path: string, init?: { method?: string; body?: string }) => {
+      if ((init?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      sent.push((JSON.parse(init?.body ?? "{}") as { mutationId: string }).mutationId);
+      if (!first) return Promise.resolve(new Response(null, { status: 204 }));
+      first = false;
+      // The headers arrive at once; the body that would say whether it is the owner denial never does.
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"error":'));
+            },
+          }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        ),
+      );
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock: locks.request,
+      timeoutMs: 30,
+    });
+    store.setCover("novel", "vol2");
+    await store.sync();
+    expect(sent).toHaveLength(1);
+    expect(await locks.held()).toEqual([]);
+    expect(getConnection()).toBe("offline");
+    expect(getDenial().isDenied()).toBe(false);
+
+    await store.sync();
+    expect(sent).toEqual([sent[0], sent[0]]);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toEqual([]);
+  });
 });
 
 describe("denied account", () => {
@@ -591,7 +634,7 @@ describe("denied account", () => {
     const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
     expect(saved.outbox).toHaveLength(1);
 
-    await getDenial().confirmAuthorised(getDenial().generation());
+    await getDenial().confirmAuthorised(getDenial().stamp());
     await store.sync();
     expect(fake.calls.map((c) => c.method)).toEqual(["PUT", "GET"]);
   });

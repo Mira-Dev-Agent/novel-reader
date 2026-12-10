@@ -298,3 +298,45 @@ describe("denied account", () => {
     expect(getDenial().isDenied()).toBe(false);
   });
 });
+
+describe("stored copies and the denial record", () => {
+  it("doesn't return a stored copy when a denial arrives while it is being read", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const db = {
+      getChapterData: async (slug: string, id: string, lang: string) => {
+        await held;
+        return { slug, id, lang, data: chapter };
+      },
+    } as unknown as OfflineDb;
+    setContentDb(db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    const loading = loadChapter("novel", "001", "en").catch((e: unknown) => e);
+    // The network failed and the stored copy is being read; another tab records a denial meanwhile.
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    await getDenial().reportDenied();
+    release();
+    expect(await loading).toMatchObject({ kind: "denied" });
+  });
+
+  it("holds stored copies back while the denial record can't be read", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    const backend = memoryDenialBackend({ generation: 1, denied: true });
+    const denial = new Denial(
+      { ...backend, getDenial: () => Promise.reject(new Error("unreadable")) },
+      null,
+      () => false,
+    );
+    setDenial(denial);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    // Unknown is not "allowed": the network error is reported, not the stored copy.
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "offline" });
+    // Network answers still go through, since the server decides those itself.
+    fetchMock.mockResolvedValue(Response.json(chapter));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+  });
+});

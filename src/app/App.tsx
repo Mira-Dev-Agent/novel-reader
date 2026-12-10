@@ -4,8 +4,8 @@
  * in the address bar by the novel's own slug or by the library.
  *
  * While the account is refused (src/state/denial.ts) only the denial screen renders, never a page or a
- * downloaded copy. On load in that state, with the browser online, the server is asked once whether the
- * account is allowed again. The pages are mounted afresh once the refusal clears, so they load everything
+ * downloaded copy. On load in that state, or while the denial record couldn't be read, with the browser
+ * online, the server is asked once whether the account is allowed. The pages are mounted afresh once the refusal clears, so they load everything
  * again rather than keep the refusal they got.
  */
 import { useEffect, type ReactNode } from "react";
@@ -32,7 +32,8 @@ export function App() {
   useEffect(() => store.start(), []);
   const denied = useDenied();
   useEffect(() => {
-    if (getDenial().isDenied() && navigator.onLine) void getDenial().probe();
+    // Also while the denial record couldn't be read: an authorised answer unblocks downloaded copies and sync.
+    if (getDenial().isBlocked() && navigator.onLine) void getDenial().probe();
   }, []);
   if (denied) return <Denied lang={view.settings.lang} />;
   return <Reader lang={view.settings.lang} />;

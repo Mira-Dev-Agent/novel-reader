@@ -27,14 +27,14 @@
  * (src/state/denial.ts); any other 403, such as the `cross_origin` check, is a plain failure. Either way the
  * change stays queued like any other failure. A network failure is reported as offline.
  *
- * While the account is denied nothing is sent or pulled: `sync` checks the flag before taking the send lock,
- * and `drain` before every send and pull, so a denial seen mid-drain stops it with the outbox intact. Syncing
- * resumes once the flag clears. A 2xx clears the flag only if no denial was recorded since that request was
- * sent.
+ * While the account is denied, or the denial record is still unknown (`isBlocked`), nothing is sent or
+ * pulled: `sync` checks before taking the send lock, and `drain` before every send and pull, so a denial seen
+ * mid-drain stops it with the outbox intact. Syncing resumes once that clears. A 2xx clears the flag only if
+ * no denial was recorded since that request was sent.
  *
- * Every push and pull has its own deadline (`SYNC_TIMEOUT_MS`) covering the response and its body, so a
- * stalled connection can't hold the send lock forever. A timed-out push goes through the usual retry path
- * with the outbox head kept as it is, mutation id included. The push may have been applied with only its
+ * Every push and pull has its own deadline (`SYNC_TIMEOUT_MS`) covering the response, the refusal check
+ * (which reads a 403's body) and the body, so a stalled connection can't hold the send lock forever. A
+ * timed-out push goes through the usual retry path with the outbox head kept as it is, mutation id included. The push may have been applied with only its
  * response lost; that is safe, because the Worker applies a mutation and records its id in one transaction
  * and answers a repeated id with success, so the retry is acknowledged without being applied twice.
  */
@@ -54,7 +54,7 @@ import {
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { refusalOf } from "@/src/lib/refusal.ts";
 import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
-import { getDenial } from "@/src/state/denial.ts";
+import { getDenial, type DenialStamp } from "@/src/state/denial.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
 const Stamp = z.number().optional();
@@ -113,6 +113,13 @@ const empty = (): Saved => ({
 });
 
 type SendResult = "ok" | "drop" | "retry";
+
+/** A sync response as classified inside its deadline. */
+interface Answer {
+  status: number;
+  ok: boolean;
+  refusal: Awaited<ReturnType<typeof refusalOf>>;
+}
 type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
 
 export interface StoreOptions {
@@ -303,8 +310,9 @@ export class SyncStore {
     await this.savePending();
     const denial = getDenial();
     await denial.ready();
-    // Denied: nothing is sent, and no retry is scheduled; `start` syncs again once the flag clears.
-    if (denial.isDenied()) return;
+    // Denied, or the denial record unknown: nothing is sent and no retry is scheduled; `start` syncs again
+    // once that clears.
+    if (denial.isBlocked()) return;
     if (this.draining) {
       this.requestsWhileBusy += 1;
       return;
@@ -319,7 +327,7 @@ export class SyncStore {
       this.draining = false;
     }
     if (!ok) {
-      if (!getDenial().isDenied()) this.scheduleRetry();
+      if (!getDenial().isBlocked()) this.scheduleRetry();
       return;
     }
     this.retryDelay = MIN_RETRY;
@@ -330,7 +338,7 @@ export class SyncStore {
   /** Sends the outbox oldest first, then pulls; false when something must be retried later. */
   private async drain(): Promise<boolean> {
     for (let head = this.load().outbox[0]; head; head = this.load().outbox[0]) {
-      if (getDenial().isDenied()) return false;
+      if (getDenial().isBlocked()) return false;
       const sent = head;
       const expired = sent.at !== undefined && Date.now() - sent.at > MAX_CHANGE_AGE;
       const result = expired ? "drop" : await this.send(sent);
@@ -345,7 +353,7 @@ export class SyncStore {
     }
     // Accepted changes recorded before this request are in the state it returns.
     const included = new Set(this.load().acked.map((m) => m.id));
-    if (getDenial().isDenied()) return false;
+    if (getDenial().isBlocked()) return false;
     const state = await this.pull();
     if (!state) return false;
     // If this can't be saved the stored snapshot and acked list stay as they were, still consistent with
@@ -365,70 +373,78 @@ export class SyncStore {
           : m.kind === "current"
             ? ["PUT", syncPaths.current(m.slug), { mutationId: m.id, chapter: m.chapter }]
             : ["POST", syncPaths.read(m.slug), { mutationId: m.id, changes: m.changes }];
-    const seen = getDenial().generation();
+    const seen = getDenial().stamp();
+    let answer: Answer;
     try {
-      const response = await withDeadline(this.timeoutMs, undefined, (signal) =>
-        this.fetchImpl(path, {
+      // The refusal check reads a 403's body, so it runs inside the deadline too: a body that stalls after
+      // the headers fails the push like a stalled response, and can't hold the send lock. A successful push
+      // is a 204 with no body to read.
+      answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
+        const response = await this.fetchImpl(path, {
           method,
           headers: { "content-type": "application/json" },
           body: JSON.stringify(body),
           credentials: "same-origin",
           redirect: "manual",
           signal,
-        }),
-      );
-      if (!(await this.reportResponse(response, seen))) return "retry";
-      if (response.ok) return "ok";
-      return [400, 413, 422].includes(response.status) ? "drop" : "retry";
+        });
+        return { status: response.status, ok: response.ok, refusal: await refusalOf(response) };
+      });
     } catch (error) {
       if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
       return "retry";
     }
+    if (!(await this.report(answer, seen))) return "retry";
+    if (answer.ok) return "ok";
+    return [400, 413, 422].includes(answer.status) ? "drop" : "retry";
   }
 
   private async pull(): Promise<SyncState | null> {
-    const seen = getDenial().generation();
+    const seen = getDenial().stamp();
+    let answer: Answer & { body: unknown };
     try {
-      // The body is read inside the deadline too, so a response whose body stalls is retried as well.
-      const answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
+      // The refusal check and the body are both read inside the deadline, so a response whose body stalls
+      // is retried as well.
+      answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
         const response = await this.fetchImpl(SYNC_PATH, {
           headers: { accept: "application/json" },
           credentials: "same-origin",
           redirect: "manual",
           signal,
         });
-        if (!(await this.reportResponse(response, seen)) || !response.ok) return null;
-        return { body: (await response.json()) as unknown };
+        const refusal = await refusalOf(response);
+        const body: unknown = refusal === null && response.ok ? await response.json() : undefined;
+        return { status: response.status, ok: response.ok, refusal, body };
       });
-      if (!answer) return null;
-      const parsed = SyncState.safeParse(answer.body);
-      if (parsed.success) return parsed.data;
-      console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
-      return null;
     } catch (error) {
       if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
       return null;
     }
+    if (!(await this.report(answer, seen)) || !answer.ok) return null;
+    const parsed = SyncState.safeParse(answer.body);
+    if (parsed.success) return parsed.data;
+    console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
+    return null;
   }
 
   /**
    * Reports how the server answered; false when the request was refused (an expired session, the owner
-   * denial, which records the denial flag, or another 403). `seen` is the denial generation the request was
-   * sent under, so its success clears the flag only if no denial came in meanwhile.
+   * denial, which records the denial flag, or another 403). `seen` is what the page knew about denials when
+   * the request was sent, so its success clears the flag only if no denial came in meanwhile. Runs after the
+   * request's deadline: only the record's own transactions are awaited here, never the network.
    */
-  private async reportResponse(response: Response, seen: number): Promise<boolean> {
-    const refusal = await refusalOf(response);
-    if (refusal === "session") {
+  private async report(answer: Answer, seen: DenialStamp): Promise<boolean> {
+    if (answer.refusal === "session") {
       reportConnection("session");
       return false;
     }
-    if (refusal === "denied") {
+    if (answer.refusal === "denied") {
       await getDenial().reportDenied();
       return false;
     }
     reportConnection("online");
-    if (refusal === "refused") return false;
-    if (response.ok) await getDenial().confirmAuthorised(seen);
+    if (answer.refusal === "refused") return false;
+    if (answer.ok) await getDenial().confirmAuthorised(seen);
     return true;
   }
 
@@ -457,16 +473,16 @@ export class SyncStore {
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY || e.key === null) this.refresh();
     };
-    // Syncing paused while the account was denied picks up again once the flag clears.
+    // Syncing paused while denied (or while the denial record is unknown) resumes once that clears.
     const denial = getDenial();
-    let wasDenied = denial.isDenied();
+    let wasBlocked = denial.isBlocked();
     const onDenial = () => {
-      const denied = denial.isDenied();
-      if (wasDenied && !denied) {
+      const blocked = denial.isBlocked();
+      if (wasBlocked && !blocked) {
         this.retryDelay = MIN_RETRY;
         void this.sync();
       }
-      wasDenied = denied;
+      wasBlocked = blocked;
     };
     const unsubscribe = denial.subscribe(onDenial);
     document.addEventListener("visibilitychange", wake);

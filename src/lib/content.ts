@@ -14,7 +14,8 @@
  *
  * Denied account (src/state/denial.ts): the Worker's owner denial records the sticky denial flag. While it is
  * set, loads return the denial without touching the memory cache or the stored copies, and a denial never
- * falls back to a stored copy. A 2xx answer clears the flag only if no denial was recorded since the request
+ * falls back to a stored copy. Stored copies are also held back while the denial record is unknown (not read
+ * yet), and the flag is checked again once a stored copy has been read. A 2xx answer clears the flag only if no denial was recorded since the request
  * was sent; any other 403 (not the owner denial) is a plain server failure.
  *
  * Requests use `redirect: "manual"`: with an expired session, Cloudflare Access redirects API requests to its
@@ -116,8 +117,8 @@ async function fetchText(
   deadline: AbortSignal,
   cancel: AbortSignal | undefined,
 ): Promise<string> {
-  // The denial generation this request is sent under; only its success may clear a denial (see denial.ts).
-  const seen = getDenial().generation();
+  // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
+  const seen = getDenial().stamp();
   let response: Response;
   try {
     response = await fetch(CONTENT_PATH + key, {
@@ -216,8 +217,14 @@ async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, st
     },
     async (error: unknown) => {
       if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind)) throw error;
+      // Stored copies are held back while denied, and while the denial record is unknown (denial.ts).
       if (getDenial().isDenied()) throw deniedError(key);
+      if (getDenial().isBlocked()) throw error;
       const copy = await readStored(key, parse, stored);
+      // Checked again after the read: a denial can arrive (from another tab, the service worker or another
+      // request) while IndexedDB answers, and the copy must not be returned then.
+      if (getDenial().isDenied()) throw deniedError(key);
+      if (getDenial().isBlocked()) throw error;
       if (copy === null) throw error;
       return copy;
     },
