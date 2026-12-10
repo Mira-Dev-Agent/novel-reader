@@ -93,6 +93,29 @@ describe("parseManifest", () => {
   });
 });
 
+describe("chapter version tags", () => {
+  const withRev = (rev: unknown) => ({
+    ...manifest,
+    chapters: manifest.chapters.map((c, index) => (index === 0 ? { ...c, rev } : c)),
+  });
+
+  it("accepts manifests with and without tags", () => {
+    expect(parseManifest(manifest).ok).toBe(true);
+    const tagged = withRev({ en: "3f2a9c1d0b7e", ja: "a1b2c3d4e5f6" });
+    expect(parseManifest(tagged)).toEqual({ ok: true, value: tagged });
+    expect(parseManifest(withRev({ ja: "a1b2" })).ok).toBe(true);
+    expect(parseManifest(withRev({})).ok).toBe(true);
+  });
+
+  it("rejects unknown languages, empty or spaced tags and non-objects", () => {
+    expect(parseManifest(withRev({ fr: "abc" })).ok).toBe(false);
+    expect(parseManifest(withRev({ en: "" })).ok).toBe(false);
+    expect(parseManifest(withRev({ en: "a b" })).ok).toBe(false);
+    expect(parseManifest(withRev({ en: "x".repeat(129) })).ok).toBe(false);
+    expect(parseManifest(withRev("abc")).ok).toBe(false);
+  });
+});
+
 describe("parseChapter", () => {
   const chapter = {
     schemaVersion: SCHEMA_VERSION,
