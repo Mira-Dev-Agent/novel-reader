@@ -4,7 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_VERSION, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
 import { ContentError } from "@/src/lib/content.ts";
 import { OfflineDb, StorageUnavailableError, openDatabase } from "@/src/offline/db.ts";
-import { DownloadManager, type DownloadOptions, type NovelDownloads } from "@/src/offline/downloads.ts";
+import {
+  DownloadManager,
+  type DownloadChannel,
+  type DownloadMessage,
+  type DownloadOptions,
+  type NovelDownloads,
+} from "@/src/offline/downloads.ts";
+import { createCoverStore, type CoverCache } from "@/src/offline/covers.ts";
+import { downloadLockName, memoryLocks } from "@/src/offline/locks.ts";
 import { summarize } from "@/src/offline/status.ts";
 
 const chapter = (id: string, rev?: string): ChapterEntry => ({
@@ -25,7 +33,55 @@ const manifest = (chapters: ChapterEntry[], parts?: NovelManifest["parts"]): Nov
   ...(parts ? { parts } : {}),
 });
 
-type Fetcher = (id: string, lang: Lang) => Promise<unknown>;
+type Fetcher = (id: string, lang: Lang, signal: AbortSignal) => Promise<unknown>;
+
+/** A promise to hold something up until `release` is called. */
+function gate() {
+  let release: () => void = () => undefined;
+  const promise = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+/** Waits for `until`, or rejects as fetch does once `signal` is aborted. */
+function abortable(until: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const abort = () => {
+      reject(new DOMException("aborted", "AbortError"));
+    };
+    if (signal.aborted) abort();
+    signal.addEventListener("abort", abort);
+    void until.then(resolve);
+  });
+}
+
+/** A stand-in for BroadcastChannel between managers in one test: each one hears the others, never itself. */
+function channelBus() {
+  const handlers = new Set<{ handler: ((message: DownloadMessage) => void) | null }>();
+  return (): DownloadChannel => {
+    const own: { handler: ((message: DownloadMessage) => void) | null } = { handler: null };
+    handlers.add(own);
+    return {
+      post: (message) => {
+        for (const other of handlers)
+          if (other !== own)
+            queueMicrotask(() => {
+              other.handler?.(message);
+            });
+      },
+      listen: (handler) => {
+        own.handler = handler;
+      },
+    };
+  };
+}
+
+/** Two connections to one database, like two tabs of the app. */
+function sharedDb() {
+  const factory = new IDBFactory();
+  return () => new OfflineDb(() => openDatabase(factory, "shared"));
+}
 
 function setup(
   fetcher: Fetcher = () => Promise.resolve({ ok: true }),
@@ -37,12 +93,14 @@ function setup(
   const persist = vi.fn(() => Promise.resolve());
   const manager = new DownloadManager({
     db: store,
-    fetchChapter: async (_slug, id, lang) => {
+    fetchChapter: async (_slug, id, lang, signal) => {
       fetched.push(`${id}.${lang}`);
-      return { value: await fetcher(id, lang), size: 100 };
+      return { value: await fetcher(id, lang, signal), size: 100 };
     },
     saveNovel: () => Promise.resolve(),
     deleteCovers: () => Promise.resolve(),
+    listCoverSlugs: () => Promise.resolve([]),
+    locks: memoryLocks(),
     persist,
     concurrency: 2,
     ...options,
@@ -265,7 +323,18 @@ describe("DownloadManager", () => {
     expect(await db.getChapterData("novel", "2", "en")).toBeDefined();
   });
 
-  it("deletes the covers and download record along with the last chapter", async () => {
+  it("keeps the download record after the last chapter when its lock can't exclude other tabs", async () => {
+    const { manager, db, settled } = setup(undefined, undefined, { locks: memoryLocks({ crossTab: false }) });
+    const novel = manifest([chapter("1")]);
+    await manager.download(novel, ["1"], { novel: true });
+    await settled();
+    await manager.remove(novel, ["1"]);
+    // Another tab may have just written its whole-novel flag here; without a shared lock it is kept.
+    expect(await db.getNovel("novel")).toBeDefined();
+    expect(manager.get("novel").stored.size).toBe(0);
+  });
+
+  it("deletes the cover records and download record along with the last chapter, leaving cached images", async () => {
     const deleteCovers = vi.fn(() => Promise.resolve());
     const { manager, db, settled } = setup(undefined, undefined, {
       deleteCovers,
@@ -280,7 +349,8 @@ describe("DownloadManager", () => {
     await manager.remove(novel, ["1"]);
     expect(deleteCovers).not.toHaveBeenCalled();
     await manager.remove(novel, ["2"]);
-    expect(deleteCovers).toHaveBeenCalledWith("novel");
+    // Cached images are only removed by an explicit delete or "Clear unused covers".
+    expect(deleteCovers).not.toHaveBeenCalled();
     expect(await db.getNovel("novel")).toBeUndefined();
     expect(await db.listCovers("novel")).toEqual([]);
     expect(manager.get("novel")).toMatchObject({ size: 0, wholeNovel: false });
@@ -367,7 +437,7 @@ describe("DownloadManager", () => {
     expect(manager.get("novel").stored.has("1")).toBe(false);
   });
 
-  it("deletes the covers and record when a download ends or is cancelled with nothing stored", async () => {
+  it("deletes the cover records and record when a download ends or is cancelled with nothing stored", async () => {
     for (const ending of ["failed", "cancelled"] as const) {
       const deleteCovers = vi.fn(() => Promise.resolve());
       let release: () => void = () => undefined;
@@ -390,10 +460,10 @@ describe("DownloadManager", () => {
       release();
       await settled();
       await vi.waitFor(async () => {
-        expect(deleteCovers).toHaveBeenCalledWith("novel");
         expect(await db.getNovel("novel")).toBeUndefined();
         expect(await db.listCovers("novel")).toEqual([]);
       });
+      expect(deleteCovers).not.toHaveBeenCalled();
     }
   });
 
@@ -437,5 +507,373 @@ describe("DownloadManager", () => {
       expect(manager.get("novel")).toMatchObject({ loaded: true, size: 7, wholeNovel: true });
     });
     expect(manager.get("novel").stored.get("1")).toEqual({ en: "x" });
+  });
+
+  it("keeps another tab's chapter when deleting what this tab thought was the last one", async () => {
+    const connect = sharedDb();
+    const a = setup(undefined, connect());
+    const b = setup(undefined, connect());
+    const novel = manifest([chapter("1"), chapter("2")]);
+    await a.manager.download(novel, ["1"], { novel: true });
+    await a.settled();
+    // Tab B stores chapter 2; tab A, with no channel between them, still believes only chapter 1 is stored.
+    await b.manager.download(novel, ["2"]);
+    await b.settled();
+    expect([...a.manager.get("novel").stored.keys()]).toEqual(["1"]);
+
+    await a.manager.remove(novel, ["1"]);
+    expect(await b.db.getChapterData("novel", "2", "en")).toBeDefined();
+    // The download record isn't deleted while chapter 2 is stored, and tab A now shows chapter 2.
+    expect(await a.db.getNovel("novel")).toBeDefined();
+    expect([...a.manager.get("novel").stored.keys()]).toEqual(["2"]);
+  });
+
+  it("refreshes other tabs when chapters are stored or deleted, keeping their running jobs", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const locks = memoryLocks();
+    const hold = gate();
+    const a = setup(
+      async (id) => {
+        if (id === "3") await hold.promise;
+        return {};
+      },
+      connect(),
+      { channel: bus(), locks },
+    );
+    const b = setup(undefined, connect(), { channel: bus(), locks });
+    const novel = manifest([chapter("1"), chapter("2"), chapter("3")]);
+    await a.settled();
+    await b.manager.download(novel, ["1", "2"]);
+    await b.settled();
+    await vi.waitFor(() => {
+      expect([...a.manager.get("novel").stored.keys()].sort()).toEqual(["1", "2"]);
+    });
+
+    await a.manager.download(novel, ["3"]);
+    await vi.waitFor(() => {
+      expect(a.manager.get("novel").job?.active.has("3")).toBe(true);
+    });
+    await b.manager.remove(novel, ["1"]);
+    await vi.waitFor(() => {
+      expect([...a.manager.get("novel").stored.keys()]).toEqual(["2"]);
+    });
+    expect(a.manager.get("novel").job?.running).toBe(true);
+    hold.release();
+    const state = await a.settled();
+    expect([...state.stored.keys()].sort()).toEqual(["2", "3"]);
+    await vi.waitFor(() => {
+      expect([...b.manager.get("novel").stored.keys()].sort()).toEqual(["2", "3"]);
+    });
+  });
+});
+
+describe("explicit deletes and downloads across tabs", () => {
+  const COVER = "/api/content/novels/novel/covers/vol1.webp";
+  const withCover = (chapters: ChapterEntry[]): NovelManifest => ({
+    ...manifest(chapters),
+    volumes: [{ key: "vol1", title: { en: "1", ja: "1" }, cover: true }],
+  });
+
+  /** Tabs sharing one database, one covers cache, one set of locks and (optionally) one channel. */
+  function tabs() {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const locks = memoryLocks();
+    const cache = new Map<string, Response>();
+    const coverCache: CoverCache = {
+      match: (url) => Promise.resolve(cache.get(url)?.clone()),
+      put: (url, response) => {
+        cache.set(url, response);
+        return Promise.resolve();
+      },
+      delete: (url) => Promise.resolve(cache.delete(new URL(url, "https://x.test").pathname)),
+      keys: () => Promise.resolve([...cache.keys()].map((url) => ({ url: `https://x.test${url}` }))),
+    };
+    const tab = (fetcher?: Fetcher, { channel = true } = {}) => {
+      const db = connect();
+      const covers = createCoverStore({
+        db,
+        locks,
+        openCache: () => Promise.resolve(coverCache),
+        fetch: () => {
+          const response = new Response("cover", { status: 200 });
+          Object.defineProperty(response, "type", { value: "basic" });
+          return Promise.resolve(response);
+        },
+      });
+      return setup(fetcher, db, {
+        channel: channel ? bus() : null,
+        locks,
+        saveNovel: (novel, signal, epoch) => covers.save(novel, signal, epoch),
+        deleteCovers: covers.deleteFiles,
+        listCoverSlugs: covers.cachedSlugs,
+      });
+    };
+    return { tab, locks, cache };
+  }
+
+  it("stops another tab's running job before deleting, leaving no chapter or cover", async () => {
+    for (const channel of [true, false]) {
+      const { tab, cache } = tabs();
+      const hold = gate();
+      // Without the stop message the job's fetch isn't aborted, so it is let through once the delete waits.
+      const a = tab(
+        async (id, _lang, signal) => {
+          if (id === "2") await (channel ? abortable(hold.promise, signal) : hold.promise);
+          return {};
+        },
+        { channel },
+      );
+      const b = tab(undefined, { channel });
+      const novel = withCover([chapter("1"), chapter("2")]);
+      await a.manager.download(novel, ["1", "2"], { novel: true });
+      await vi.waitFor(async () => {
+        expect(a.manager.get("novel").stored.has("1")).toBe(true);
+        expect(await a.db.listCovers("novel")).toHaveLength(1);
+      });
+      let jobWhenDeleting: unknown = "not deleted";
+      const deleteNovel = b.db.deleteNovel.bind(b.db);
+      vi.spyOn(b.db, "deleteNovel").mockImplementation((slug) => {
+        jobWhenDeleting = a.manager.get("novel").job?.running ?? null;
+        return deleteNovel(slug);
+      });
+      const removing = b.manager.removeAll("novel");
+      if (!channel) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        hold.release();
+      }
+      await removing;
+      hold.release();
+      await a.settled();
+      expect(jobWhenDeleting).toBeNull();
+      expect(await b.db.listChapterMeta("novel")).toEqual([]);
+      expect(await b.db.getNovel("novel")).toBeUndefined();
+      expect(await b.db.listCovers("novel")).toEqual([]);
+      expect(cache.size).toBe(0);
+    }
+  });
+
+  it("cancels another tab's download in setup, and drops a request that was waiting for the lock", async () => {
+    // In setup: tab B holds the lock while it records the whole-novel flag.
+    {
+      const { tab } = tabs();
+      const b = tab();
+      const a = tab();
+      const hold = gate();
+      const setWholeNovel = b.db.setWholeNovel.bind(b.db);
+      const spy = vi.spyOn(b.db, "setWholeNovel").mockImplementation(async (slug, epoch) => {
+        await hold.promise;
+        return setWholeNovel(slug, epoch);
+      });
+      const novel = withCover([chapter("1")]);
+      const downloading = b.manager.download(novel, ["1"], { novel: true });
+      await vi.waitFor(() => {
+        expect(spy).toHaveBeenCalled();
+      });
+      const removing = a.manager.removeAll("novel");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      hold.release();
+      await Promise.all([downloading, removing]);
+      await b.settled();
+      expect(b.fetched).toEqual([]);
+      expect(await a.db.getNovel("novel")).toBeUndefined();
+      expect(b.manager.get("novel").job).toBeNull();
+    }
+    // Waiting: tab B asked before the delete and waits for the lock behind tab C's job. No tab hears the stop
+    // message, so only the epoch check can drop B's request.
+    {
+      const { tab, locks } = tabs();
+      const hold = gate();
+      const c = tab(
+        async () => {
+          await hold.promise;
+          return {};
+        },
+        { channel: false },
+      );
+      const b = tab(undefined, { channel: false });
+      const a = tab(undefined, { channel: false });
+      const novel = withCover([chapter("1"), chapter("2")]);
+      await c.manager.download(novel, ["1"]);
+      await vi.waitFor(() => {
+        expect(c.manager.get("novel").job?.active.has("1")).toBe(true);
+      });
+      const queued = b.manager.download(novel, ["2"]);
+      await vi.waitFor(() => {
+        expect(locks.pending()).toEqual(["novel-reader-download:novel"]);
+      });
+      const removing = a.manager.removeAll("novel");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      hold.release();
+      await Promise.all([queued, removing]);
+      await c.settled();
+      expect(b.fetched).toEqual([]);
+      expect(await a.db.listChapterMeta("novel")).toEqual([]);
+
+      // A download asked for after the delete runs normally.
+      await b.manager.download(novel, ["2"]);
+      expect([...(await b.settled()).stored.keys()]).toEqual(["2"]);
+    }
+  });
+
+  it("keeps every tab's whole-part and whole-novel flags", async () => {
+    const { tab } = tabs();
+    const a = tab();
+    const b = tab();
+    const novel = manifest(
+      [chapter("a1"), chapter("b1")],
+      [
+        { title: { ja: "A" }, first: "a1" },
+        { title: { ja: "B" }, first: "b1" },
+      ],
+    );
+    await Promise.all([
+      a.manager.download(novel, ["a1"], { part: "a1" }),
+      b.manager.download(novel, ["b1"], { part: "b1" }),
+      b.manager.download(novel, [], { novel: true }),
+    ]);
+    await Promise.all([a.settled(), b.settled()]);
+    expect(await a.db.getNovel("novel")).toEqual({
+      slug: "novel",
+      wholeNovel: true,
+      wholeParts: ["a1", "b1"],
+    });
+    await vi.waitFor(() => {
+      expect(a.manager.get("novel")).toMatchObject({ wholeNovel: true, wholeParts: ["a1", "b1"] });
+    });
+  });
+
+  it("keeps the cover of a single-chapter download until Clear unused covers runs after it is deleted", async () => {
+    const { tab, cache } = tabs();
+    const a = tab();
+    const novel = withCover([chapter("1")]);
+    await a.manager.download(novel, ["1"]);
+    await a.settled();
+    await vi.waitFor(() => {
+      expect(cache.has(COVER)).toBe(true);
+    });
+    // In use: the novel has a chapter stored, though no novel record was written.
+    expect(await a.db.getNovel("novel")).toBeUndefined();
+    await a.manager.clearUnusedCovers();
+    expect(cache.has(COVER)).toBe(true);
+
+    // The automatic clean-up after the last chapter leaves the image.
+    await a.manager.remove(novel, ["1"]);
+    expect(cache.has(COVER)).toBe(true);
+    expect(await a.db.listCovers("novel")).toEqual([]);
+    await a.manager.clearUnusedCovers();
+    expect(cache.has(COVER)).toBe(false);
+  });
+
+  it("counts a novel with a download running in another tab as using its covers", async () => {
+    const { tab, cache } = tabs();
+    const hold = gate();
+    const a = tab(async () => {
+      await hold.promise;
+      return {};
+    });
+    const b = tab();
+    const novel = withCover([chapter("1")]);
+    await a.manager.download(novel, ["1"]);
+    await vi.waitFor(() => {
+      expect(cache.has(COVER)).toBe(true);
+    });
+    await b.manager.clearUnusedCovers();
+    expect(cache.has(COVER)).toBe(true);
+    hold.release();
+    await a.settled();
+  });
+});
+
+describe("automatic clean-up and other tabs", () => {
+  it("doesn't delete the whole-part flag of a download another tab is setting up", async () => {
+    const connect = sharedDb();
+    const locks = memoryLocks();
+    const hold = gate();
+    const a = setup(undefined, connect(), { locks });
+    // Tab B stops after writing its flag, before its first chapter is stored.
+    const b = setup(
+      async () => {
+        await hold.promise;
+        return {};
+      },
+      connect(),
+      { locks },
+    );
+    const novel = manifest(
+      [chapter("a1"), chapter("b1")],
+      [
+        { title: { ja: "A" }, first: "a1" },
+        { title: { ja: "B" }, first: "b1" },
+      ],
+    );
+    await a.manager.download(novel, ["a1"]);
+    await a.settled();
+    await b.manager.download(novel, ["b1"], { part: "b1" });
+    await vi.waitFor(() => {
+      expect(b.fetched.length).toBeGreaterThan(0);
+    });
+    expect((await b.db.getNovel("novel"))?.wholeParts).toEqual(["b1"]);
+    // Tab A deletes its last chapter: the stored count drops to 0 while B's download is under way.
+    const removing = a.manager.remove(novel, ["a1"]);
+    await vi.waitFor(() => {
+      expect(locks.pending()).toContain(downloadLockName("novel"));
+    });
+    expect((await b.db.getNovel("novel"))?.wholeParts).toEqual(["b1"]);
+    hold.release();
+    await Promise.all([removing, b.settled()]);
+    expect(await b.db.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: false, wholeParts: ["b1"] });
+    // Chapter b1 in both languages; a1 is gone.
+    expect(await b.db.countChapters("novel")).toBe(2);
+    expect(await b.db.getChapterData("novel", "a1", "en")).toBeUndefined();
+  });
+
+  it("tells subscribers about another tab's changes to a novel this tab hasn't loaded", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const a = setup(undefined, connect(), { channel: bus() });
+    const b = setup(undefined, connect(), { channel: bus() });
+    const listener = vi.fn();
+    a.manager.subscribe(listener);
+    const before = a.manager.getVersion();
+    await b.manager.download(manifest([chapter("1")]), ["1"]);
+    await b.settled();
+    await vi.waitFor(() => {
+      expect(a.manager.getVersion()).toBeGreaterThan(before);
+    });
+    expect(listener).toHaveBeenCalled();
+    expect(await a.manager.usage()).toEqual([{ slug: "novel", chapters: 1, size: 200 }]);
+  });
+
+  it("reads a novel again when another tab changes it during the first read", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const hold = gate();
+    const db = connect();
+    let first = true;
+    // The first read of the chapter list finishes before tab B stores its chapter, but reports after.
+    const slowDb = Object.assign(Object.create(db) as OfflineDb, {
+      listChapterMeta: async (slug: string) => {
+        const meta = await db.listChapterMeta(slug);
+        if (first) {
+          first = false;
+          await hold.promise;
+        }
+        return meta;
+      },
+    });
+    const a = setup(undefined, slowDb, { channel: bus() });
+    const b = setup(undefined, connect(), { channel: bus() });
+    expect(a.manager.get("novel").loaded).toBe(false);
+    await vi.waitFor(() => {
+      expect(first).toBe(false);
+    });
+    await b.manager.download(manifest([chapter("1")]), ["1"]);
+    await b.settled();
+    hold.release();
+    await vi.waitFor(() => {
+      expect([...a.manager.get("novel").stored.keys()]).toEqual(["1"]);
+    });
   });
 });

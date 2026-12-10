@@ -2,9 +2,14 @@
  * Root component: applies the reading settings to the document, starts syncing, and picks the page for the
  * current address. Novel slugs are resolved through the library, so an alias or an unknown slug is replaced
  * in the address bar by the novel's own slug or by the library.
+ *
+ * While the account is refused (src/state/denial.ts) only the denial screen renders, never a page or a
+ * downloaded copy. On load in that state, or while the denial state is unsure, the server is asked whether
+ * the account is allowed, and again on reconnecting while that still holds. The pages are mounted afresh once
+ * the refusal clears, so they load everything again rather than keep the refusal they got.
  */
 import { useEffect, type ReactNode } from "react";
-import type { Library } from "@/shared/schema.ts";
+import type { Lang, Library } from "@/shared/schema.ts";
 import { findNovel } from "@/shared/content.ts";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
@@ -12,8 +17,10 @@ import { loadLibrary } from "@/src/lib/content.ts";
 import { parseRoute, usePath } from "@/src/lib/router.tsx";
 import { DownloadsPage } from "@/src/pages/DownloadsPage/DownloadsPage.tsx";
 import { LibraryPage } from "@/src/pages/LibraryPage/LibraryPage.tsx";
+import { getDenial, useDenied } from "@/src/state/denial.ts";
 import { LibraryContext } from "@/src/state/library.ts";
 import { store, useView } from "@/src/state/store.ts";
+import { Denied } from "@/src/app/Denied.tsx";
 import { Frame } from "@/src/app/Frame.tsx";
 import { NovelRoute } from "@/src/app/NovelRoute.tsx";
 import { Redirect } from "@/src/app/Redirect.tsx";
@@ -23,9 +30,28 @@ export function App() {
   const view = useView();
   useApplySettings(view.settings);
   useEffect(() => store.start(), []);
+  const denied = useDenied();
+  useEffect(() => {
+    // Also while the denial state is unsure (the record unread or unreadable): an authorised answer unblocks
+    // downloaded copies and sync. Checked again on reconnecting, since a page opened offline can't check on
+    // load; `probe` shares a check already running, so repeated events send one request.
+    const check = () => {
+      if (getDenial().isBlocked() && navigator.onLine) void getDenial().probe();
+    };
+    check();
+    addEventListener("online", check);
+    return () => {
+      removeEventListener("online", check);
+    };
+  }, []);
+  if (denied) return <Denied lang={view.settings.lang} />;
+  return <Reader lang={view.settings.lang} />;
+}
+
+/** The pages, once the account isn't refused. */
+function Reader({ lang }: { lang: Lang }) {
   const route = parseRoute(usePath());
   const library = useResource("library", loadLibrary);
-  const lang = view.settings.lang;
 
   if (library.status !== "ok")
     return (

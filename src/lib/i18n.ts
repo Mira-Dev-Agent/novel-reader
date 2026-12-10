@@ -82,8 +82,9 @@ const en = {
   reload: "Reload",
   offlineNotice: "You're offline. Downloaded chapters can still be read.",
   sessionNotice: "Your sign-in has expired. Downloaded chapters can still be read.",
-  deniedNotice: "This account doesn't have access to the reader. Downloaded chapters can still be read.",
-  denied: "This account doesn't have access to the reader, and this isn't downloaded.",
+  denied: "This account doesn't have access to the reader, so nothing can be shown, downloads included.",
+  useAnotherAccount: "Use another account",
+  checkingAccess: "Checking…",
   signInAgain: "Sign in again",
   notDownloaded: "This isn't downloaded, and the app is offline. Connect to the internet to read it.",
   sessionExpired: "Your sign-in has expired, and this isn't downloaded. Sign in again to read it.",
@@ -136,6 +137,8 @@ const en = {
   deleteNovelDownloads: (title: string) => `Delete the downloads of ${title}`,
   confirmDeleteNovel: (title: string) => `Delete all downloaded chapters of ${title}?`,
   delete: "Delete",
+  clearUnusedCovers: "Clear unused covers",
+  clearUnusedCoversNote: "Removes saved covers of novels with no chapters downloaded.",
   siteDataNote:
     "Downloads are kept in this browser's storage for this site. Clearing the browser's data for the site, or uninstalling the app, removes them.",
 };
@@ -217,8 +220,9 @@ const ja: Strings = {
   reload: "再読み込み",
   offlineNotice: "オフラインです。ダウンロード済みの話は読めます。",
   sessionNotice: "ログインの有効期限が切れました。ダウンロード済みの話は読めます。",
-  deniedNotice: "このアカウントにはアクセス権がありません。ダウンロード済みの話は読めます。",
-  denied: "このアカウントにはアクセス権がなく、この話はダウンロードされていません。",
+  denied: "このアカウントにはアクセス権がないため、ダウンロード済みの話も含めて表示できません。",
+  useAnotherAccount: "別のアカウントを使う",
+  checkingAccess: "確認中…",
   signInAgain: "再ログイン",
   notDownloaded:
     "この話はダウンロードされておらず、オフラインです。読むにはインターネットに接続してください。",
@@ -266,6 +270,8 @@ const ja: Strings = {
   deleteNovelDownloads: (title: string) => `${title}のダウンロードを削除`,
   confirmDeleteNovel: (title: string) => `${title}のダウンロードをすべて削除しますか？`,
   delete: "削除",
+  clearUnusedCovers: "使われていない表紙を削除",
+  clearUnusedCoversNote: "ダウンロードした話がない小説の保存済み表紙を削除します。",
   siteDataNote:
     "ダウンロードはこのブラウザのサイト用ストレージに保存されます。サイトのデータを消去するか、アプリをアンインストールすると削除されます。",
 };

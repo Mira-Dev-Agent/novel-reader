@@ -2,12 +2,19 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
 import {
+  EpochChangedError,
   MIGRATIONS,
   OfflineDb,
   StorageUnavailableError,
+  beginCoverIn,
+  coverGateBlocks,
+  coverGateOf,
+  denialOf,
   isQuotaError,
+  observationSource,
   openDatabase,
   request,
+  settleCoverIn,
   type Migration,
 } from "@/src/offline/db.ts";
 
@@ -54,6 +61,58 @@ describe("OfflineDb", () => {
     expect(await db.getNovel("novel")).toBeUndefined();
     // "novel-2" shares the prefix but is another novel.
     expect(await db.listChapterMeta("novel-2")).toHaveLength(2);
+  });
+
+  it("deletes a novel's records only while it has no chapter stored, and never its chapters", async () => {
+    const { db } = fresh();
+    await db.putChapter("novel", "001", [{ lang: "en", data: {}, rev: null, size: 1 }]);
+    await db.putCover({ slug: "novel", key: "vol1", size: 100 });
+    await db.putNovel({ slug: "novel", wholeNovel: true, wholeParts: [] });
+
+    expect(await db.deleteNovelIfEmpty("novel")).toBe(false);
+    expect(await db.listChapterMeta("novel")).toHaveLength(1);
+    expect(await db.listCovers("novel")).toHaveLength(1);
+    expect(await db.getNovel("novel")).toBeDefined();
+
+    await db.deleteChapters("novel");
+    expect(await db.deleteNovelIfEmpty("novel")).toBe(true);
+    expect(await db.listCovers("novel")).toEqual([]);
+    expect(await db.getNovel("novel")).toBeUndefined();
+  });
+
+  it("keeps whole-download flags that two connections change at the same time", async () => {
+    const factory = new IDBFactory();
+    const tab = () => new OfflineDb(() => openDatabase(factory, "flags"));
+    const [a, b, c] = [tab(), tab(), tab()];
+    await Promise.all([
+      a.addWholePart("novel", "p1", 0),
+      b.addWholePart("novel", "p2", 0),
+      c.setWholeNovel("novel", 0),
+    ]);
+    expect(await a.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: true, wholeParts: ["p1", "p2"] });
+    await Promise.all([a.clearWhole("novel", ["p1"]), b.addWholePart("novel", "p3", 0)]);
+    expect(await a.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: false, wholeParts: ["p2", "p3"] });
+  });
+
+  it("drops a flag, chapter or cover write whose epoch is out of date", async () => {
+    const { db } = fresh();
+    expect(await db.getEpoch("novel")).toBe(0);
+    expect(await db.bumpEpoch("novel")).toBe(1);
+    await expect(db.setWholeNovel("novel", 0)).rejects.toBeInstanceOf(EpochChangedError);
+    await expect(db.addWholePart("novel", "p1", 0)).rejects.toBeInstanceOf(EpochChangedError);
+    await expect(
+      db.putChapter("novel", "001", [{ lang: "en", data: {}, rev: null, size: 1 }], 0),
+    ).rejects.toBeInstanceOf(EpochChangedError);
+    await expect(db.putCover({ slug: "novel", key: "vol1", size: 1 }, 0)).rejects.toBeInstanceOf(
+      EpochChangedError,
+    );
+    expect(await db.getNovel("novel")).toBeUndefined();
+    expect(await db.listChapterMeta("novel")).toEqual([]);
+    expect(await db.listCovers("novel")).toEqual([]);
+    // With the current epoch the writes go through, and deleting the novel keeps the epoch.
+    await db.putChapter("novel", "001", [{ lang: "en", data: {}, rev: null, size: 1 }], 1);
+    await db.deleteNovel("novel");
+    expect(await db.getEpoch("novel")).toBe(1);
   });
 
   it("keeps snapshots", async () => {
@@ -165,5 +224,189 @@ describe("isQuotaError", () => {
     expect(isQuotaError(new DOMException("full", "QuotaExceededError"))).toBe(true);
     expect(isQuotaError(new DOMException("other", "AbortError"))).toBe(false);
     expect(isQuotaError("QuotaExceededError")).toBe(false);
+  });
+});
+
+describe("upgrading a database written by 1.4.0", () => {
+  /**
+   * Creates a version 1 database exactly as release 1.4.0 did (its schema written out here, not taken from
+   * MIGRATIONS) and fills it with records in the shapes 1.4.0 wrote.
+   */
+  async function seedV1(factory: IDBFactory, name: string): Promise<void> {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = factory.open(name, 1);
+      open.onupgradeneeded = () => {
+        const v1 = open.result;
+        v1.createObjectStore("chapterMeta", { keyPath: ["slug", "id", "lang"] });
+        v1.createObjectStore("chapterData", { keyPath: ["slug", "id", "lang"] });
+        v1.createObjectStore("snapshots", { keyPath: "key" });
+        v1.createObjectStore("novels", { keyPath: "slug" });
+        v1.createObjectStore("covers", { keyPath: ["slug", "key"] });
+      };
+      open.onsuccess = () => {
+        resolve(open.result);
+      };
+      open.onerror = () => {
+        reject(open.error ?? new Error("open failed"));
+      };
+    });
+    const tx = db.transaction(["chapterMeta", "chapterData", "snapshots", "novels", "covers"], "readwrite");
+    const committed = new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => {
+        resolve();
+      };
+      tx.onerror = () => {
+        reject(tx.error ?? new Error("write failed"));
+      };
+    });
+    for (const lang of ["en", "ja"]) {
+      tx.objectStore("chapterMeta").put({ slug: "novel", id: "001", lang, rev: "r1", size: 10, savedAt: 1 });
+      tx.objectStore("chapterData").put({ slug: "novel", id: "001", lang, data: { text: lang } });
+    }
+    tx.objectStore("snapshots").put({
+      key: "novels/novel/novel.json",
+      data: { slug: "novel" },
+      size: 3,
+      savedAt: 1,
+    });
+    tx.objectStore("novels").put({ slug: "novel", wholeNovel: false, wholeParts: ["001"] });
+    tx.objectStore("covers").put({ slug: "novel", key: "vol1", size: 42 });
+    await committed;
+    db.close();
+  }
+
+  it("keeps every record, and starts with epoch 0 and no denial", async () => {
+    const factory = new IDBFactory();
+    await seedV1(factory, "v1");
+    const db = new OfflineDb(() => openDatabase(factory, "v1"));
+
+    expect((await db.listChapterMeta("novel")).map((m) => [m.id, m.lang, m.rev, m.size])).toEqual([
+      ["001", "en", "r1", 10],
+      ["001", "ja", "r1", 10],
+    ]);
+    expect((await db.getChapterData("novel", "001", "ja"))?.data).toEqual({ text: "ja" });
+    expect(await db.getSnapshot("novels/novel/novel.json")).toMatchObject({
+      data: { slug: "novel" },
+      size: 3,
+    });
+    expect(await db.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: false, wholeParts: ["001"] });
+    expect(await db.listCovers("novel")).toEqual([{ slug: "novel", key: "vol1", size: 42 }]);
+    expect(await db.getEpoch("novel")).toBe(0);
+    expect(await db.getDenial()).toMatchObject({ generation: 0, denied: false });
+
+    // The upgraded database is at the current version, and the stores added since 1.4.0 take writes.
+    const opened = await openDatabase(factory, "v1");
+    expect(opened.version).toBe(MIGRATIONS.length);
+    opened.close();
+    // A download that captured epoch 0 before the upgrade still writes.
+    await db.addWholePart("novel", "002", 0);
+    expect((await db.getNovel("novel"))?.wholeParts).toEqual(["001", "002"]);
+    expect((await db.recordDenial("first")).record).toMatchObject({ generation: 1, denied: true });
+    // The same observation again, even after a clear, adds no generation.
+    await db.clearDenial(1);
+    expect(await db.recordDenial("first")).toEqual({
+      record: { generation: 1, denied: false, last: "first", recorded: { first: 1 } },
+      advanced: false,
+    });
+  });
+});
+
+describe("denial observations", () => {
+  it("never records an observation again once recorded, however many others came after it", async () => {
+    const { db } = fresh();
+    // 33 contexts each observe a denial; the first one's write is retried after all of them and a clear.
+    const first = `${crypto.randomUUID()}:1`;
+    await db.recordDenial(first);
+    for (let i = 0; i < 32; i += 1) await db.recordDenial(`${crypto.randomUUID()}:1`);
+    expect(await db.clearDenial(33)).toMatchObject({
+      changed: true,
+      record: { generation: 33, denied: false },
+    });
+    expect(await db.recordDenial(first)).toMatchObject({
+      advanced: false,
+      record: { generation: 33, denied: false },
+    });
+  });
+
+  it("treats an observation as recorded once a later one of the same context is", async () => {
+    const { db } = fresh();
+    const next = observationSource();
+    const ids = Array.from({ length: 40 }, () => next());
+    // The context's later observation is written first (by another tab), then cleared.
+    await db.recordDenial(ids[39] ?? "");
+    await db.clearDenial(1);
+    for (const id of ids) expect((await db.recordDenial(id)).advanced).toBe(false);
+    expect(await db.getDenial()).toMatchObject({ generation: 1, denied: false });
+  });
+
+  it("reports whether a clear wrote", async () => {
+    const { db } = fresh();
+    await db.recordDenial("a:1");
+    expect((await db.clearDenial(1)).changed).toBe(true);
+    expect((await db.clearDenial(1)).changed).toBe(false);
+  });
+
+  it("reads a record from an earlier build that kept a list of ids", () => {
+    expect(denialOf({ generation: 2, denied: true, observations: ["x", "y:3"] })).toEqual({
+      generation: 2,
+      denied: true,
+      last: "y:3",
+      recorded: { x: 1, y: 3 },
+    });
+  });
+});
+
+describe("the worker's cover gate", () => {
+  it("holds covers back for an unresolved 403 until a request that began after it gets a fresh cover", () => {
+    let gate = coverGateOf(undefined);
+    const first = beginCoverIn(gate, "run");
+    const second = beginCoverIn(first.gate, "run");
+    gate = second.gate;
+    // The run's own open requests don't hold covers back.
+    expect(coverGateBlocks(gate, "run")).toBe(false);
+    gate = settleCoverIn(gate, first.generation, "unresolved");
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+    // The second request began before the 403 was found unresolved, so its fresh cover doesn't end it.
+    gate = settleCoverIn(gate, second.generation, "fresh");
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+    const third = beginCoverIn(gate, "run");
+    gate = settleCoverIn(third.gate, third.generation, "fresh");
+    expect(gate.entries).toEqual([]);
+  });
+
+  it("keeps another run's open request open while that run isn't known to have stopped", () => {
+    const left = beginCoverIn(coverGateOf(undefined), "other").gate;
+    const fresh = beginCoverIn(left, "run");
+    const gate = settleCoverIn(fresh.gate, fresh.generation, "fresh");
+    expect(gate.entries).toEqual([{ generation: 1, run: "other", clearedFrom: null }]);
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+  });
+
+  it("holds covers back for a request a stopped run left open, until a request of this run gets a fresh cover", () => {
+    const left = beginCoverIn(coverGateOf(undefined), "stopped").gate;
+    expect(coverGateBlocks(left, "run")).toBe(true);
+    // An offline request of the new run ends with no answer; the entry left open still holds covers back.
+    const offline = beginCoverIn(left, "run", new Set(["stopped"]));
+    let gate = settleCoverIn(offline.gate, offline.generation, "settled");
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+    const fresh = beginCoverIn(gate, "run");
+    gate = settleCoverIn(fresh.gate, fresh.generation, "fresh");
+    expect(gate.entries).toEqual([]);
+  });
+
+  it("keeps the gate in the database, carrying a mark from an earlier build into it", async () => {
+    const { factory, db } = fresh();
+    const raw = await openDatabase(factory, "test");
+    await request(
+      raw.transaction("state", "readwrite").objectStore("state").put({ key: "cover-unresolved", at: 5 }),
+    );
+    raw.close();
+    expect(coverGateBlocks(await db.getCoverGate(), "run")).toBe(true);
+    const offline = await db.beginCover("run", new Set());
+    await db.settleCover(offline, "settled");
+    expect(coverGateBlocks(await db.getCoverGate(), "run")).toBe(true);
+    const later = await db.beginCover("run", new Set());
+    await db.settleCover(later, "fresh");
+    expect(await db.getCoverGate()).toEqual({ next: later + 1, entries: [] });
   });
 });

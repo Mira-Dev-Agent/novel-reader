@@ -12,8 +12,20 @@
  * tries the network again and picks up fresh content as soon as it is reachable. A missing file (404), an
  * invalid one or one in a newer format never falls back: those answers come from the server itself.
  *
+ * Denied account (src/state/denial.ts): the Worker's owner denial latches the sticky denial flag the moment
+ * it is classified, before the database write that records it, so a stored copy can never be served while
+ * that write is pending. While the flag is set, loads return the denial without touching the memory cache or
+ * the stored copies, and a denial never falls back to a stored copy. Stored copies are also held back while
+ * the page can't be sure of the denial state (`isBlocked`), and the state is checked again once a stored copy
+ * has been read. A 2xx answer clears the flag only if nothing about denials changed since the request was
+ * sent; any other 403 (not the owner denial) is a plain server failure.
+ *
  * Requests use `redirect: "manual"`: with an expired session, Cloudflare Access redirects API requests to its
  * sign-in page, and following that redirect would fetch the sign-in page as if it were content.
+ *
+ * Each request has a deadline (`CONTENT_TIMEOUT_MS`) covering the response and its whole body, so a stalled
+ * connection fails like a dropped one: the stored copy if there is one, otherwise `offline`. A download's own
+ * cancel stays a cancel (an AbortError), never reported as a timeout.
  */
 import {
   LIBRARY_KEY,
@@ -26,10 +38,15 @@ import {
   type ParseResult,
 } from "@/shared/content.ts";
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
+import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { offlineDb, type OfflineDb } from "@/src/offline/db.ts";
-import { isNetworkFailure, reportConnection, signInFailure } from "@/src/state/connection.ts";
+import { refusalOf } from "@/src/lib/refusal.ts";
+import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
+import { getDenial } from "@/src/state/denial.ts";
 
 export const CONTENT_PATH = "/api/content/";
+/** How long a content request, body included, may take before it counts as offline. */
+export const CONTENT_TIMEOUT_MS = 10_000;
 
 /**
  * Why a load failed:
@@ -44,13 +61,17 @@ export const CONTENT_PATH = "/api/content/";
 export type ContentErrorKind = "missing" | "newer" | "invalid" | "offline" | "session" | "denied" | "failed";
 
 export class ContentError extends Error {
+  /** Whether a stored copy may stand in for this failure; false lets the error through even for kinds that usually fall back. */
+  readonly fallback: boolean;
+
   constructor(
     readonly kind: ContentErrorKind,
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { fallback?: boolean },
   ) {
     super(message, options);
     this.name = "ContentError";
+    this.fallback = options?.fallback ?? true;
   }
 }
 
@@ -63,43 +84,35 @@ export interface Fetched<T> {
 /**
  * Fetches and checks one content file from the network, bypassing the memory cache and the downloads
  * (downloads use this directly, so they always store what the server has now). Reports the connection state.
+ * `signal` is the caller's own cancel; the deadline runs on a separate internal signal.
  */
 export async function fetchContent<T>(
   key: string,
   parse: (data: unknown) => ParseResult<T>,
   signal?: AbortSignal,
+  timeoutMs: number = CONTENT_TIMEOUT_MS,
 ): Promise<Fetched<T>> {
-  let response: Response;
-  try {
-    response = await fetch(CONTENT_PATH + key, {
-      headers: { accept: "application/json" },
-      credentials: "same-origin",
-      redirect: "manual",
-      ...(signal ? { signal } : {}),
-    });
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
-    throw new ContentError("offline", "network error", { cause: error });
-  }
-  const refused = signInFailure(response);
-  if (refused) {
-    reportConnection(refused);
-    throw new ContentError(refused, `${key}: ${refused === "session" ? "sign-in expired" : "access denied"}`);
-  }
-  reportConnection("online");
-  if (response.status === 404) throw new ContentError("missing", `${key} not found`);
-  if (!response.ok) throw new ContentError("failed", `${key}: HTTP ${String(response.status)}`);
-  // Reading the body can fail on its own when the connection drops mid-transfer; that is a network failure,
-  // not a bad file, so it falls back like any other offline error.
+  // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
+  const seen = getDenial().stamp();
+  const progress: Progress = { classifying403: false };
   let text: string;
   try {
-    text = await response.text();
+    text = await withDeadline(timeoutMs, signal, (deadline) => fetchText(key, deadline, signal, progress));
   } catch (error) {
-    if (signal?.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
-    throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
+    if (!(error instanceof DeadlineError)) throw error;
+    // The server answered 403 but its body never said whether it is the owner denial. That may be a denial,
+    // so it is reported as a failure no stored copy stands in for; it isn't classified, so not as denied.
+    if (progress.classifying403)
+      throw new ContentError("failed", `${key}: 403 whose body didn't arrive`, {
+        cause: error,
+        fallback: false,
+      });
+    reportConnection("offline");
+    throw new ContentError("offline", `${key}: timed out`, { cause: error });
   }
+  // An authorised answer, read in full, clears the denial flag, but only if nothing about denials changed
+  // after this request was sent. The flag changes synchronously; the database clear runs on its own.
+  void getDenial().confirmAuthorised(seen);
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -114,8 +127,73 @@ export async function fetchContent<T>(
   return { value: result.value, size: new TextEncoder().encode(text).length };
 }
 
+/** How far `fetchText` got, read by `fetchContent` when the deadline wins. */
+interface Progress {
+  /** A 403 arrived and its body is still being read to classify it. */
+  classifying403: boolean;
+}
+
+/**
+ * The request, its refusal check and its body, under `fetchContent`'s deadline. `deadline` aborts on the
+ * deadline or the caller's cancel; `cancel` is the caller's own signal, so an abort it caused is passed on as
+ * it is. Nothing here waits on the downloads database: the owner denial is latched synchronously and its
+ * write runs on its own, so the deadline only covers the network.
+ */
+async function fetchText(
+  key: string,
+  deadline: AbortSignal,
+  cancel: AbortSignal | undefined,
+  progress: Progress,
+): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch(CONTENT_PATH + key, {
+      headers: { accept: "application/json" },
+      credentials: "same-origin",
+      redirect: "manual",
+      signal: deadline,
+    });
+  } catch (error) {
+    if (cancel?.aborted || deadline.aborted) throw error;
+    if (isNetworkFailure(error)) reportConnection("offline");
+    throw new ContentError("offline", "network error", { cause: error });
+  }
+  progress.classifying403 = response.status === 403;
+  const refusal = await refusalOf(response);
+  progress.classifying403 = false;
+  if (refusal === "session") {
+    reportConnection("session");
+    throw new ContentError("session", `${key}: sign-in expired`);
+  }
+  if (refusal === "unreadable") {
+    // A 403 that may have been the owner denial: no stored copy stands in for it, and it isn't a denial.
+    throw new ContentError("failed", `${key}: 403 whose body couldn't be read`, { fallback: false });
+  }
+  if (refusal === "denied") {
+    // Latched before this throws, so the caller sees the denial even if the deadline wins the race.
+    void getDenial().reportDenied();
+    throw new ContentError("denied", `${key}: access denied`);
+  }
+  reportConnection("online");
+  if (response.status === 404) throw new ContentError("missing", `${key} not found`);
+  if (!response.ok) throw new ContentError("failed", `${key}: HTTP ${String(response.status)}`);
+  // Reading the body can fail on its own when the connection drops mid-transfer; that is a network failure,
+  // not a bad file, so it falls back like any other offline error.
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    if (cancel?.aborted || deadline.aborted) throw error;
+    if (isNetworkFailure(error)) reportConnection("offline");
+    throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
+  }
+  return text;
+}
+
 /** Failures the downloaded copy stands in for. */
-const FALLBACK_KINDS: ReadonlySet<ContentErrorKind> = new Set(["offline", "session", "denied", "failed"]);
+const FALLBACK_KINDS: ReadonlySet<ContentErrorKind> = new Set(["offline", "session", "failed"]);
+
+const deniedError = (key: string) => new ContentError("denied", `${key}: access denied`);
 
 /** Where a file's stored copy lives, and how to refresh it after a successful network load. */
 interface Stored {
@@ -140,8 +218,23 @@ async function readStored<T>(key: string, parse: (data: unknown) => ParseResult<
   return null;
 }
 
-function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: Stored): Promise<T> {
-  let network = memory.get(key) as Promise<Fetched<T>> | undefined;
+/**
+ * Loads a file: the memory cache or a request already in flight when the denial state is sure, a fresh
+ * request otherwise, and the stored copy on the failures it stands in for.
+ *
+ * The memory cache and shared requests hold answers the server gave earlier, possibly before a denial this
+ * page has heard of without reading the record yet. While the state is unsure (`isBlocked` without
+ * `isDenied`), they are skipped and a fresh request goes out, whose answer the server decides now. An earlier
+ * answer is also checked again when it arrives: if the state has become unsure meanwhile, the file is loaded
+ * afresh instead.
+ */
+async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: Stored): Promise<T> {
+  const denial = getDenial();
+  // The mirror is filled from the stored record first, so a page opened while denied never shows content.
+  await denial.ready();
+  if (denial.isDenied()) throw deniedError(key);
+  let network = denial.isBlocked() ? undefined : (memory.get(key) as Promise<Fetched<T>> | undefined);
+  const fresh = !network;
   if (!network) {
     const started = fetchContent(key, parse);
     network = started;
@@ -158,10 +251,23 @@ function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: 
   }
   // Every caller gets the fallback, including ones that joined a request already in flight.
   return network.then(
-    ({ value }) => value,
+    ({ value }) => {
+      // Denied while the request was out (by another tab, the service worker or another request).
+      if (getDenial().isDenied()) throw deniedError(key);
+      // An answer this call didn't ask for, and the state turned unsure: ask the server again.
+      if (!fresh && getDenial().isBlocked()) return load(key, parse, stored);
+      return value;
+    },
     async (error: unknown) => {
-      if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind)) throw error;
+      if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind) || !error.fallback) throw error;
+      // Stored copies are held back while denied, and while the denial record is unknown (denial.ts).
+      if (getDenial().isDenied()) throw deniedError(key);
+      if (getDenial().isBlocked()) throw error;
       const copy = await readStored(key, parse, stored);
+      // Checked again after the read: a denial can arrive (from another tab, the service worker or another
+      // request) while IndexedDB answers, and the copy must not be returned then.
+      if (getDenial().isDenied()) throw deniedError(key);
+      if (getDenial().isBlocked()) throw error;
       if (copy === null) throw error;
       return copy;
     },

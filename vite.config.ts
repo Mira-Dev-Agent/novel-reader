@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { build, runnerImport, type Connect } from "vite";
@@ -129,6 +129,11 @@ const notPrecached = (file: string) =>
  * script at `<outDir>/sw.js`, with `__PRECACHE__` set to the list of built files to precache and a revision
  * that hashes index.html and each of those files with its path. Any change to the app, its assets or the public
  * files therefore gives a new revision, a new worker script and a fresh shell cache.
+ *
+ * The revision is then written into index.html as a build marker, `<meta name="app-build" content="…">`, so
+ * a worker can tell whether an index.html belongs to its own build (`readBuildMarker` in src/sw/routing.ts
+ * reads this exact format). The revision is hashed over index.html before the marker is added, so the
+ * marker doesn't depend on itself.
  */
 function serviceWorker(): Plugin {
   let outDir = "";
@@ -150,6 +155,17 @@ function serviceWorker(): Plugin {
         );
       }
       const precache = { revision: hash.digest("hex").slice(0, 16), urls: files.map((file) => `/${file}`) };
+      const indexPath = path.join(outDir, "index.html");
+      const html = await readFile(indexPath, "utf8");
+      if (!html.includes("</head>")) throw new Error("index.html has no </head> for the build marker");
+      await writeFile(
+        indexPath,
+        html.replace(
+          "</head>",
+          `  <meta name="app-build" content="${precache.revision}">
+  </head>`,
+        ),
+      );
       await build({
         configFile: false,
         logLevel: "warn",

@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   SHELL_CACHE_PREFIX,
   COVERS_CACHE,
+  coverSlug,
+  readBuildMarker,
   installProblem,
   isImmutable,
   routeRequest,
@@ -14,6 +16,23 @@ import {
 const ORIGIN = "https://reader.example.test";
 const precached = new Set(["/assets/index-abc.js", "/icons/icon.svg", "/manifest.webmanifest"]);
 const req = (path: string, mode = "cors", method = "GET") => ({ url: ORIGIN + path, method, mode });
+
+describe("readBuildMarker", () => {
+  it("reads the revision from the marker the build writes, and nothing from a page without one", () => {
+    expect(readBuildMarker('<head><meta name="app-build" content="0a1b2c3d4e5f6789"></head>')).toBe(
+      "0a1b2c3d4e5f6789",
+    );
+    expect(readBuildMarker("<head><title>Reader</title></head>")).toBeNull();
+  });
+});
+
+describe("coverSlug", () => {
+  it("reads the novel slug from a cover path only", () => {
+    expect(coverSlug("/api/content/novels/some-novel/covers/vol-1.webp")).toBe("some-novel");
+    expect(coverSlug("/api/content/novels/some-novel/novel.json")).toBeNull();
+    expect(coverSlug("/api/content/novels/a/b/covers/vol1.webp")).toBeNull();
+  });
+});
 
 describe("routeRequest", () => {
   it("serves navigations from the network with the shell as fallback", () => {

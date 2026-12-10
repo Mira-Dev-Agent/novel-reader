@@ -6,10 +6,9 @@ import styles from "@/src/components/Notices/Notices.module.css";
 
 /**
  * App-wide notices under the top bar: a newer build is ready (Reload switches to it), the app is offline, or
- * the sign-in session has expired (Sign in again reloads the page, which goes through the sign-in page), or
- * the server refuses the signed-in account (no button: reloading would be refused the same way).
- * Offline and expired-session notices say that downloaded chapters still work, since the app falls back to
- * them in both cases.
+ * the sign-in session has expired (Sign in again reloads the page, which goes through the sign-in page).
+ * Both connection notices say that downloaded chapters still work, since the app falls back to them in both
+ * cases. A refused account gets the denial screen instead (src/app/Denied.tsx).
  */
 export function Notices() {
   const t = strings(useView().settings.lang);
@@ -20,13 +19,7 @@ export function Notices() {
     <div className={styles.notices}>
       {connection !== "online" && (
         <div className={styles.notice} role="status">
-          <span>
-            {connection === "session"
-              ? t.sessionNotice
-              : connection === "denied"
-                ? t.deniedNotice
-                : t.offlineNotice}
-          </span>
+          <span>{connection === "session" ? t.sessionNotice : t.offlineNotice}</span>
           {connection === "session" && (
             <button
               type="button"

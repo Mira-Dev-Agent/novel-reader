@@ -1,6 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
 import { getConnection, reportConnection } from "@/src/state/connection.ts";
+import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
+import { memoryLocks } from "@/src/offline/locks.ts";
 import { SyncStore, compact } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
@@ -35,6 +37,9 @@ const newId = () => `mutation-${String(++ids)}`;
 /** Runs lock tasks at once, so saves happen synchronously in tests. */
 const withLock = <T>(_name: string, task: () => Promise<T>) => task();
 
+beforeEach(() => {
+  setDenial(new Denial(memoryDenialBackend()));
+});
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -472,7 +477,7 @@ describe("SyncStore sign-in and network failures", () => {
     expect(store.getView().covers).toEqual({ novel: "vol2" });
   });
 
-  it("reports the Worker's 403 as no access and a pull's TypeError as offline", async () => {
+  it("records the Worker's 403 as a denial and reports a pull's TypeError as offline", async () => {
     reportConnection("online");
     const forbidden = vi.fn(() => Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 })));
     await new SyncStore({
@@ -481,7 +486,8 @@ describe("SyncStore sign-in and network failures", () => {
       newId,
       withLock,
     }).sync();
-    expect(getConnection()).toBe("denied");
+    expect(getDenial().isDenied()).toBe(true);
+    setDenial(new Denial(memoryDenialBackend()));
 
     const fake = server({ fail: true });
     await new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock }).sync();
@@ -490,5 +496,181 @@ describe("SyncStore sign-in and network failures", () => {
     const ok = server();
     await new SyncStore({ fetch: ok.fetch, storage: null, newId, withLock }).sync();
     expect(getConnection()).toBe("online");
+  });
+});
+
+describe("stalled connections", () => {
+  it("retries a push whose response was lost with the same mutation id, which the server applies once", async () => {
+    const applied = new Set<string>();
+    const sent: string[] = [];
+    let first = true;
+    const fetchImpl = vi.fn((_path: string, init?: { method?: string; body?: string }) => {
+      if ((init?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      const id = (JSON.parse(init?.body ?? "{}") as { mutationId: string }).mutationId;
+      sent.push(id);
+      // The server commits the change and its id together and answers a repeat with success.
+      applied.add(id);
+      if (first) {
+        first = false;
+        // The response never arrives.
+        return new Promise<Response>(() => undefined);
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      timeoutMs: 30,
+    });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(getConnection()).toBe("offline");
+    });
+    // The change is still queued, under the same id.
+    const queued = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: { id: string }[] };
+    expect(queued.outbox.map((m) => m.id)).toEqual([sent[0]]);
+
+    await store.sync();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]);
+    expect(applied.size).toBe(1);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toEqual([]);
+    expect(getConnection()).toBe("online");
+  });
+
+  it("retries a pull whose body stalls", async () => {
+    const state: SyncState = {
+      settings: null,
+      covers: [{ slug: "novel", cover: "vol3", updatedAt: 1 }],
+      current: [],
+      read: [],
+    };
+    let first = true;
+    const fetchImpl = vi.fn(() => {
+      if (!first) return Promise.resolve(Response.json(state));
+      first = false;
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage: null,
+      newId,
+      withLock,
+      timeoutMs: 30,
+    });
+    await store.sync();
+    expect(store.getView().covers).toEqual({});
+    expect(getConnection()).toBe("offline");
+    await store.sync();
+    expect(store.getView().covers).toEqual({ novel: "vol3" });
+  });
+  it("gives up on a 403 whose body stalls at the deadline, releasing the send lock, and retries the same id", async () => {
+    const locks = memoryLocks();
+    const sent: string[] = [];
+    let first = true;
+    const fetchImpl = vi.fn((_path: string, init?: { method?: string; body?: string }) => {
+      if ((init?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      sent.push((JSON.parse(init?.body ?? "{}") as { mutationId: string }).mutationId);
+      if (!first) return Promise.resolve(new Response(null, { status: 204 }));
+      first = false;
+      // The headers arrive at once; the body that would say whether it is the owner denial never does.
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('{"error":'));
+            },
+          }),
+          { status: 403, headers: { "content-type": "application/json" } },
+        ),
+      );
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock: locks.request,
+      timeoutMs: 30,
+    });
+    store.setCover("novel", "vol2");
+    await store.sync();
+    expect(sent).toHaveLength(1);
+    expect(await locks.held()).toEqual([]);
+    expect(getConnection()).toBe("offline");
+    expect(getDenial().isDenied()).toBe(false);
+
+    await store.sync();
+    expect(sent).toEqual([sent[0], sent[0]]);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toEqual([]);
+  });
+});
+
+describe("denied account", () => {
+  it("sends and pulls nothing while denied, keeping the outbox, and syncs once the flag clears", async () => {
+    await getDenial().reportDenied();
+    const fake = server();
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    await store.sync();
+    expect(fake.calls).toEqual([]);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
+
+    await getDenial().confirmAuthorised(getDenial().stamp());
+    await store.sync();
+    expect(fake.calls.map((c) => c.method)).toEqual(["PUT", "GET"]);
+  });
+
+  it("stops a drain at the next request once a denial comes in, keeping the rest queued", async () => {
+    const calls: string[] = [];
+    const fetchImpl = vi.fn(async (_path: string, init?: { method?: string }) => {
+      calls.push(init?.method ?? "GET");
+      // Another tab records a denial while the first change is being sent.
+      if (calls.length === 1) await getDenial().reportDenied();
+      return new Response(null, { status: 204 });
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    store.setCurrent("novel", "c1");
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    await store.sync();
+    expect(calls).toEqual(["PUT"]);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
+  });
+
+  it("doesn't take sync's cross-origin 403 for a denial, and keeps the change queued", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(Response.json({ error: "cross_origin" }, { status: 403 })));
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(fetchImpl).toHaveBeenCalled();
+    });
+    await store.sync();
+    expect(getDenial().isDenied()).toBe(false);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
   });
 });

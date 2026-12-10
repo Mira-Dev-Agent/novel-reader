@@ -8,6 +8,8 @@
  * API routes, all behind the Access token check in access.ts. A request without a valid token gets 401 (the app
  * asks to sign in again), a valid token for an account that isn't an owner 403 (no access), and a token that
  * couldn't be checked because the signing keys didn't load 503 (the app retries later):
+ * - `GET /api/me`: `{ "ok": true }`, so the app can check that the signed-in account is allowed again after a
+ *   denial without loading content;
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
@@ -43,6 +45,7 @@ export { json };
 
 export const DENIED_PATH = "/access-denied";
 const CONTENT_PREFIX = "/api/content/";
+const ME_PATH = "/api/me";
 
 async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
   const access = await verifyAccess(request, {
@@ -57,6 +60,12 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
   }
 
   const path = url.pathname;
+  if (path === ME_PATH) {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return json(405, { error: "method_not_allowed" });
+    // `json` sends Cache-Control: no-store, so no cache answers the check in the Worker's place.
+    return json(200, { ok: true });
+  }
   if (path.startsWith(CONTENT_PREFIX)) {
     if (request.method !== "GET" && request.method !== "HEAD")
       return json(405, { error: "method_not_allowed" });

@@ -5,38 +5,14 @@
  * - `session`: the sign-in session has expired. Cloudflare Access then redirects API requests to its sign-in
  *   page, which `fetch` with `redirect: "manual"` reports as an `opaqueredirect` (or answers 401). Only a full
  *   page load can sign in again.
- * - `denied`: the server refused the signed-in account (the Worker's 403: a valid sign-in that isn't on the
- *   owner list; a missing, forged or expired token gets 401 and counts as `session`). Signing in again through
- *   the same account wouldn't help, so the app says so instead of offering a reload, which would only loop.
  *
- * Content loads and sync report here; downloaded content keeps working in every failure state.
+ * Content loads and sync report here; downloaded content keeps working in each of these states. A refusal of
+ * the signed-in account itself (the Worker's owner denial) is not a connection state: it is kept as its own
+ * sticky flag in denial.ts, and blocks downloaded content too.
  */
 import { useSyncExternalStore } from "react";
 
-export type Connection = "online" | "offline" | "session" | "denied";
-
-/** The parts of a `Response` the classification reads. */
-export interface ResponseLike {
-  type: string;
-  status: number;
-}
-
-/**
- * Whether a response means the request never got past sign-in:
- * - `session`: a redirect (only the sign-in redirect happens on API paths) or a 401;
- * - `denied`: the Worker's 403;
- * - null: the server answered the request itself.
- */
-export function signInFailure(response: ResponseLike): "session" | "denied" | null {
-  if (response.status === 403) return "denied";
-  if (
-    response.type === "opaqueredirect" ||
-    response.status === 401 ||
-    (response.status >= 300 && response.status < 400 && response.status !== 304)
-  )
-    return "session";
-  return null;
-}
+export type Connection = "online" | "offline" | "session";
 
 /**
  * True for a network-level failure: `fetch` rejects with a TypeError when offline, and a `Response.error()`

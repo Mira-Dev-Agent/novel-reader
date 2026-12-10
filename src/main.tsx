@@ -8,6 +8,7 @@ import "@/src/styles/base.css";
 import "@/src/styles/utilities.css";
 import { App } from "@/src/app/App.tsx";
 import { startServiceWorker } from "@/src/offline/updates.ts";
+import { getDenial, watchServiceWorker } from "@/src/state/denial.ts";
 
 // Safari on iOS applies :active to a tapped element only when the page listens for touches; an empty passive
 // listener is enough, and it doesn't delay scrolling.
@@ -16,10 +17,17 @@ document.addEventListener("touchstart", () => undefined, { passive: true });
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");
 
-createRoot(root).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
-);
+// The denial record is read before anything renders, so a page opened while the account is refused starts
+// on the denial screen instead of showing content first (src/state/denial.ts).
+watchServiceWorker();
+void getDenial()
+  .ready()
+  .finally(() => {
+    createRoot(root).render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    );
+  });
 
 startServiceWorker();

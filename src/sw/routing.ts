@@ -24,13 +24,25 @@ export const COVERS_CACHE = `${PREFIX}covers-v1`;
 export const SHELL_URL = "/";
 /** How long a navigation or cover request may take before the cached copy is used instead. */
 export const NETWORK_TIMEOUT_MS = 4_000;
+/**
+ * The build marker vite.config.ts writes into index.html's head: `<meta name="app-build" content="<revision>">`,
+ * where the revision is the one its service worker carries. vite.config.ts writes the same format (it can't
+ * import this module).
+ */
+const BUILD_MARKER = /<meta name="app-build" content="([0-9a-f]+)">/;
+
+/** The build revision an index.html was built with, or null when it has no marker (builds before 1.5.0). */
+export function readBuildMarker(html: string): string | null {
+  return BUILD_MARKER.exec(html)?.[1] ?? null;
+}
+
 /** Message a page sends to a waiting worker to make it take over now. */
 export const SKIP_WAITING = "SKIP_WAITING";
 
 export const shellCacheName = (revision: string): string => SHELL_CACHE_PREFIX + revision;
 
 const SEGMENT = "[a-z0-9]+(?:-[a-z0-9]+)*";
-const COVER_PATH = new RegExp(`^/api/content/novels/${SEGMENT}/covers/${SEGMENT}\\.webp$`);
+const COVER_PATH = new RegExp(`^/api/content/novels/(${SEGMENT})/covers/${SEGMENT}\\.webp$`);
 
 export type RouteKind = "navigate" | "precached" | "cover" | "pass";
 
@@ -56,6 +68,11 @@ export function isNetworkOnly(path: string): boolean {
 
 export function isCoverPath(path: string): boolean {
   return COVER_PATH.test(path);
+}
+
+/** The novel slug of a cover path, or null when the path isn't a cover's. */
+export function coverSlug(path: string): string | null {
+  return COVER_PATH.exec(path)?.[1] ?? null;
 }
 
 /** How the worker answers a request; see the file comment for the rules. */
