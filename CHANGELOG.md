@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.5.1 — 2026-12-11
+
+- **Content without a stored AWS key (behind a switch):** the Worker can now read the bucket through a small signing service (`signer/`, an AWS Lambda) that hands it one short-lived link per file, after checking the owner's sign-in itself. Nothing changes for the reader: content, covers and Android updates load as before. The Worker's `CONTENT_SOURCE` setting picks the new path (`signer`) or the current one (`key`, still the default), and can be switched back without a deploy.
+
 ## 1.5.0 — 2026-12-11
 
 - **Android app updates:** when you open or return to the Android app, it checks for a newer version if a check is due; automatic checks are spaced 24 hours apart, and Settings has Check for app update. A newer version shows "App update <version> available" with Update and Later. Update downloads the APK and checks its size and SHA-256 against the published release before saving it; open the download notification to start the install, and confirm it in Android. In a browser, Settings offers the published APK. Inside the app, Settings shows the installed version and offers it again or a newer one. Older versions are never offered once the installed version is known. While Settings is open, the update check, its prompt and its result show in its Android app row.
