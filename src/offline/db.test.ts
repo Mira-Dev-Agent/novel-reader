@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   MIGRATIONS,
   OfflineDb,
+  StorageUnavailableError,
   isQuotaError,
   openDatabase,
   request,
@@ -113,6 +114,49 @@ describe("migrations", () => {
     // The old connection gave way; reading reopens (here at the original version list, which is now older,
     // so the reopen fails rather than blocking the newer database).
     await expect(db.getSnapshot("library.json")).rejects.toBeTruthy();
+  });
+});
+
+describe("opening while another tab holds an older version", () => {
+  /** A connection like one in another tab that doesn't give way to upgrades. */
+  const holdOpen = async (factory: IDBFactory) => {
+    const old = await openDatabase(factory, "held", MIGRATIONS);
+    old.onversionchange = () => undefined;
+    return old;
+  };
+  const newer = [...MIGRATIONS, () => undefined];
+
+  it("keeps waiting while blocked and opens once the other connection closes", async () => {
+    const factory = new IDBFactory();
+    const old = await holdOpen(factory);
+    let opened = false;
+    const opening = openDatabase(factory, "held", newer, 5_000).then((db) => {
+      opened = true;
+      return db;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(opened).toBe(false);
+    old.close();
+    const db = await opening;
+    expect(db.version).toBe(newer.length);
+    db.close();
+  });
+
+  it("gives up after the timeout and closes a connection that arrives later", async () => {
+    const factory = new IDBFactory();
+    const old = await holdOpen(factory);
+    await expect(openDatabase(factory, "held", newer, 20)).rejects.toThrow(/another tab/);
+    old.close();
+    // The late connection was closed, so a further upgrade isn't blocked by it.
+    const newest = [...newer, () => undefined];
+    const db = await openDatabase(factory, "held", newest, 1_000);
+    expect(db.version).toBe(newest.length);
+    db.close();
+  });
+
+  it("reports a database that can't be opened as storage unavailable", async () => {
+    const db = new OfflineDb(() => Promise.reject(new Error("no IndexedDB")));
+    await expect(db.listChapterMeta("novel")).rejects.toBeInstanceOf(StorageUnavailableError);
   });
 });
 

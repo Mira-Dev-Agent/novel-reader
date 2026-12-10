@@ -3,8 +3,8 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_VERSION, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
 import { ContentError } from "@/src/lib/content.ts";
-import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
-import { DownloadManager, type NovelDownloads } from "@/src/offline/downloads.ts";
+import { OfflineDb, StorageUnavailableError, openDatabase } from "@/src/offline/db.ts";
+import { DownloadManager, type DownloadOptions, type NovelDownloads } from "@/src/offline/downloads.ts";
 import { summarize } from "@/src/offline/status.ts";
 
 const chapter = (id: string, rev?: string): ChapterEntry => ({
@@ -27,7 +27,11 @@ const manifest = (chapters: ChapterEntry[], parts?: NovelManifest["parts"]): Nov
 
 type Fetcher = (id: string, lang: Lang) => Promise<unknown>;
 
-function setup(fetcher: Fetcher = () => Promise.resolve({ ok: true }), db?: OfflineDb) {
+function setup(
+  fetcher: Fetcher = () => Promise.resolve({ ok: true }),
+  db?: OfflineDb,
+  options: Partial<DownloadOptions> = {},
+) {
   const store = db ?? new OfflineDb(() => openDatabase(new IDBFactory(), "test"));
   const fetched: string[] = [];
   const persist = vi.fn(() => Promise.resolve());
@@ -41,6 +45,7 @@ function setup(fetcher: Fetcher = () => Promise.resolve({ ok: true }), db?: Offl
     deleteCovers: () => Promise.resolve(),
     persist,
     concurrency: 2,
+    ...options,
   });
   /** Resolves once the novel's job has stopped running. */
   const settled = async (): Promise<NovelDownloads> => {
@@ -130,8 +135,48 @@ describe("DownloadManager", () => {
     expect(fetched.length).toBeLessThan(10);
   });
 
+  it("stops at once when the database can't be opened, without fetching", async () => {
+    const { manager, fetched, settled } = setup(
+      undefined,
+      new OfflineDb(() => Promise.reject(new Error("no IndexedDB"))),
+    );
+    await manager.download(manifest([chapter("1"), chapter("2")]), ["1", "2"]);
+    const state = await settled();
+    expect(state.job).toMatchObject({ error: "storage", running: false, requested: ["1", "2"] });
+    expect(fetched).toEqual([]);
+  });
+
+  it("stops when the database becomes unavailable during a download", async () => {
+    const { manager, db, settled } = setup();
+    vi.spyOn(db, "putChapter").mockRejectedValue(new StorageUnavailableError());
+    await manager.download(manifest(["1", "2", "3", "4"].map((id) => chapter(id))), ["1", "2", "3", "4"]);
+    const state = await settled();
+    expect(state.job?.error).toBe("storage");
+    expect(state.job?.failed).toBe(0);
+  });
+
+  it("doesn't wait for the persistent-storage answer before downloading", async () => {
+    const { manager, settled, persist } = setup();
+    persist.mockReturnValue(new Promise<void>(() => undefined));
+    await manager.download(manifest([chapter("1")]), ["1"]);
+    const state = await settled();
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(state.stored.has("1")).toBe(true);
+  });
+
+  it("drops a stored chapter's old text from the memory cache", async () => {
+    const forget = vi.fn();
+    const { manager, settled } = setup(undefined, undefined, { forget });
+    await manager.download(manifest([chapter("1", "a")]), ["1"]);
+    await settled();
+    expect(forget.mock.calls.sort()).toEqual([
+      ["novel", "1", "en"],
+      ["novel", "1", "ja"],
+    ]);
+  });
+
   it("stops when the sign-in expires or the app goes offline", async () => {
-    for (const kind of ["session", "offline"] as const) {
+    for (const kind of ["session", "denied", "offline"] as const) {
       const { manager, settled } = setup(() => Promise.reject(new ContentError(kind, kind)));
       await manager.download(manifest([chapter("1"), chapter("2"), chapter("3")]), ["1", "2", "3"]);
       expect((await settled()).job?.error).toBe(kind);
@@ -161,6 +206,113 @@ describe("DownloadManager", () => {
     const state = await settled();
     expect(state.stored.size).toBe(0);
     expect(fetched.some((f) => f.startsWith("4."))).toBe(false);
+  });
+
+  it("never counts more done than the total when a chapter is skipped while being stored", async () => {
+    const { manager, db, settled } = setup();
+    let releasePut: () => void = () => undefined;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    const put = db.putChapter.bind(db);
+    vi.spyOn(db, "putChapter").mockImplementation(async (slug, id, files) => {
+      if (id === "1") await putGate;
+      return put(slug, id, files);
+    });
+    const seen: { done: number; total: number }[] = [];
+    manager.subscribe(() => {
+      const job = manager.get("novel").job;
+      if (job) seen.push({ done: job.done, total: job.total });
+    });
+    await manager.download(manifest([chapter("1"), chapter("2")]), ["1", "2"]);
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job?.done).toBe(1);
+    });
+    manager.skip("novel", "1");
+    releasePut();
+    await settled();
+    expect(seen.length).toBeGreaterThan(0);
+    for (const view of seen) expect(view.done).toBeLessThanOrEqual(view.total);
+  });
+
+  it("deletes chapters that are queued or being stored, and doesn't store them afterwards", async () => {
+    const { manager, db, fetched, settled } = setup();
+    let releasePut: () => void = () => undefined;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    const put = db.putChapter.bind(db);
+    vi.spyOn(db, "putChapter").mockImplementation(async (slug, id, files) => {
+      await putGate;
+      return put(slug, id, files);
+    });
+    const novel = manifest(["1", "2", "3", "4"].map((id) => chapter(id)));
+    await manager.download(novel, ["1", "2", "3", "4"]);
+    // Chapters 1 and 2 are being written; 3 and 4 wait their turn.
+    await vi.waitFor(() => {
+      expect(fetched.length).toBe(4);
+    });
+    const removing = manager.remove(novel, ["1", "3"]);
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job).toMatchObject({ total: 2 });
+    });
+    releasePut();
+    await removing;
+    const state = await settled();
+    expect([...state.stored.keys()].sort()).toEqual(["2", "4"]);
+    expect(fetched.some((f) => f.startsWith("3."))).toBe(false);
+    expect(await db.getChapterData("novel", "1", "en")).toBeUndefined();
+    expect(await db.getChapterData("novel", "2", "en")).toBeDefined();
+  });
+
+  it("deletes the covers and download record along with the last chapter", async () => {
+    const deleteCovers = vi.fn(() => Promise.resolve());
+    const { manager, db, settled } = setup(undefined, undefined, {
+      deleteCovers,
+      saveNovel: () => db.putCover({ slug: "novel", key: "vol1", size: 50 }),
+    });
+    const novel = manifest([chapter("1"), chapter("2")]);
+    await manager.download(novel, ["1", "2"], { novel: true });
+    await settled();
+    await vi.waitFor(() => {
+      expect(manager.get("novel").size).toBe(450);
+    });
+    await manager.remove(novel, ["1"]);
+    expect(deleteCovers).not.toHaveBeenCalled();
+    await manager.remove(novel, ["2"]);
+    expect(deleteCovers).toHaveBeenCalledWith("novel");
+    expect(await db.getNovel("novel")).toBeUndefined();
+    expect(await db.listCovers("novel")).toEqual([]);
+    expect(manager.get("novel")).toMatchObject({ size: 0, wholeNovel: false });
+  });
+
+  it("waits for covers being saved before deleting everything, and doesn't refresh them after", async () => {
+    const events: string[] = [];
+    let releaseCovers: () => void = () => undefined;
+    const coverGate = new Promise<void>((resolve) => {
+      releaseCovers = resolve;
+    });
+    const { manager, db } = setup(undefined, undefined, {
+      saveNovel: async (_novel, signal) => {
+        await coverGate;
+        events.push(signal.aborted ? "covers skipped" : "covers saved");
+      },
+      deleteCovers: () => {
+        events.push("covers deleted");
+        return Promise.resolve();
+      },
+    });
+    await manager.download(manifest([chapter("1")]), ["1"]);
+    // The chapter download finishes while the covers are still being saved.
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job).toBeNull();
+    });
+    const listCovers = vi.spyOn(db, "listCovers");
+    const removing = manager.removeAll("novel");
+    releaseCovers();
+    await removing;
+    expect(events).toEqual(["covers skipped", "covers deleted"]);
+    expect(listCovers).not.toHaveBeenCalled();
   });
 
   it("records whole downloads and forgets a part once one of its chapters is deleted", async () => {

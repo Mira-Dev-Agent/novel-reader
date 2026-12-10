@@ -111,17 +111,32 @@ function done(tx: IDBTransaction): Promise<void> {
   });
 }
 
+/** The downloads database couldn't be opened (no IndexedDB, private mode, or an upgrade that never got through). */
+export class StorageUnavailableError extends Error {
+  constructor(cause?: unknown) {
+    super("The downloads database couldn't be opened", { cause });
+    this.name = "StorageUnavailableError";
+  }
+}
+
 /**
  * Opens the database at the version MIGRATIONS describes, running the steps it is missing. An open
  * connection closes itself when another tab needs to upgrade, so an upgrade isn't blocked by an old tab;
  * that tab reopens on its next access.
+ *
+ * `blocked` only means another tab still has the old version open; the open goes ahead once that tab closes
+ * its connection, so it keeps waiting. After `blockedTimeoutMs` of waiting it gives up, and a connection
+ * that arrives after that is closed straight away so it doesn't hold the database open unused.
  */
 export function openDatabase(
   factory: IDBFactory,
   name: string = DB_NAME,
   migrations: readonly Migration[] = MIGRATIONS,
+  blockedTimeoutMs = 10_000,
 ): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let gaveUp = false;
     const req = factory.open(name, migrations.length);
     req.onupgradeneeded = (event) => {
       const db = req.result;
@@ -131,13 +146,19 @@ export function openDatabase(
         migrations[version]?.(db, tx);
     };
     req.onsuccess = () => {
-      resolve(req.result);
+      clearTimeout(timer);
+      if (gaveUp) req.result.close();
+      else resolve(req.result);
     };
     req.onerror = () => {
+      clearTimeout(timer);
       reject(req.error ?? new Error("Couldn't open the downloads database"));
     };
     req.onblocked = () => {
-      reject(new Error("The downloads database is being upgraded by another tab"));
+      timer ??= setTimeout(() => {
+        gaveUp = true;
+        reject(new Error("The downloads database is held at an older version by another tab"));
+      }, blockedTimeoutMs);
     };
   });
 }
@@ -165,7 +186,7 @@ export class OfflineDb {
       },
       (error: unknown) => {
         this.connection = null;
-        throw error;
+        throw new StorageUnavailableError(error);
       },
     );
     return this.connection;

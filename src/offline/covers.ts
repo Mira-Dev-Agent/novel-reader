@@ -8,7 +8,11 @@ import { coverUrl } from "@/src/lib/content.ts";
 import { COVERS_CACHE } from "@/src/sw/routing.ts";
 import type { OfflineDb } from "@/src/offline/db.ts";
 
-/** Stores every volume cover of a novel that isn't cached yet. Best effort: a cover that fails is skipped. */
+/**
+ * Stores every volume cover of a novel that isn't cached yet. Best effort: a cover that fails is skipped.
+ * Once `signal` is aborted nothing more is written, even for a cover whose fetch already finished, so a
+ * cancelled download (or one whose files are being deleted) leaves no cover behind.
+ */
 export async function cacheCovers(novel: NovelManifest, db: OfflineDb, signal?: AbortSignal): Promise<void> {
   if (typeof caches === "undefined") return;
   const cache = await caches.open(COVERS_CACHE);
@@ -25,6 +29,7 @@ export async function cacheCovers(novel: NovelManifest, db: OfflineDb, signal?: 
       // Only a real image from this origin is kept, never a sign-in redirect or an error page.
       if (!response.ok || response.type !== "basic") continue;
       const size = (await response.clone().blob()).size;
+      if (signal?.aborted) return;
       await cache.put(url, response);
       await db.putCover({ slug: novel.slug, key: volume.key, size });
     } catch {

@@ -10,26 +10,37 @@
  * published to subscribers. A job ends:
  * - when every chapter is done: it disappears;
  * - when cancelled: chapters already stored stay, the rest are dropped;
- * - on an error that would fail every remaining chapter (offline, an expired sign-in, storage full): it stops
- *   and keeps the error for the page to show;
+ * - on an error that would fail every remaining chapter (offline, an expired sign-in, no access, storage full
+ *   or unavailable): it stops and keeps the error for the page to show;
  * - with chapters that failed on their own (a server error, a file that fails its check): the others finish
  *   and the job keeps the failure.
  * Nothing about a job is saved, so retrying is starting the download again: chapters already stored at their
  * current version are skipped, and only what is missing or changed is fetched.
  *
  * Downloads always go to the network (`fetchContent`), never the memory cache or the stored copies, so what
- * is stored is what the server has now. The first download of a session asks the browser to keep the app's
- * storage persistent, so it isn't cleared under storage pressure.
+ * is stored is what the server has now. Storing a chapter drops its old text from the memory cache, so the
+ * reader shows the new version. The first download of a session asks the browser to keep the app's storage
+ * persistent, so it isn't cleared under storage pressure; downloading doesn't wait for the answer.
+ *
+ * Deleting chapters first takes them out of a running job and waits for any of them still being written, so
+ * nothing finishes storing after it was deleted. When the last chapter of a novel goes, its covers and
+ * download record go with it.
  */
 import { useSyncExternalStore } from "react";
 import { chapterGroups, chapterKey, manifestKey, parseChapter } from "@/shared/content.ts";
 import type { ChapterEntry, Lang, NovelManifest } from "@/shared/schema.ts";
-import { ContentError, fetchContent, type Fetched } from "@/src/lib/content.ts";
+import { ContentError, fetchContent, forgetChapter, type Fetched } from "@/src/lib/content.ts";
 import { cacheCovers, deleteCovers } from "@/src/offline/covers.ts";
-import { isQuotaError, offlineDb, type ChapterMeta, type OfflineDb } from "@/src/offline/db.ts";
+import {
+  isQuotaError,
+  offlineDb,
+  StorageUnavailableError,
+  type ChapterMeta,
+  type OfflineDb,
+} from "@/src/offline/db.ts";
 import { needsDownload, partKey, type StoredLangs } from "@/src/offline/status.ts";
 
-export type DownloadError = "quota" | "offline" | "session" | "failed";
+export type DownloadError = "quota" | "storage" | "offline" | "session" | "denied" | "failed";
 
 export interface JobView {
   running: boolean;
@@ -71,8 +82,10 @@ export interface DownloadOptions {
   /** Saves what a novel needs offline besides chapters (manifest snapshot, covers); best effort. */
   saveNovel: (novel: NovelManifest, signal: AbortSignal) => Promise<void>;
   deleteCovers: (slug: string) => Promise<void>;
-  /** Asks for persistent storage; called before the first download of the session. */
+  /** Asks for persistent storage; called when the first download of the session starts. */
   persist: () => Promise<void>;
+  /** Drops a chapter file from any in-memory cache once a new copy is stored. */
+  forget?: (slug: string, id: string, lang: Lang) => void;
   concurrency?: number;
 }
 
@@ -95,13 +108,23 @@ interface Job {
   running: boolean;
 }
 
+/** Saving a novel's manifest snapshot and covers alongside a job; it can outlast the job. */
+interface Saving {
+  controller: AbortController;
+  /** Settles (never rejects) once saving is over. */
+  done: Promise<void>;
+}
+
 interface NovelState {
   loaded: boolean;
+  /** The database couldn't be read, so nothing can be stored. */
+  unavailable: boolean;
   files: Map<string, Map<Lang, FileInfo>>;
   coverSize: number;
   wholeNovel: boolean;
   wholeParts: string[];
   job: Job | null;
+  savings: Set<Saving>;
   view: NovelDownloads;
 }
 
@@ -117,6 +140,8 @@ const EMPTY: NovelDownloads = {
 export class DownloadManager {
   private readonly novels = new Map<string, NovelState>();
   private readonly loads = new Map<string, Promise<NovelState>>();
+  /** Chapters in flight by `slug/id`, each settling once its worker has finished with it. */
+  private readonly inflight = new Map<string, Promise<void>>();
   private readonly listeners = new Set<() => void>();
   private readonly concurrency: number;
   private persisted = false;
@@ -157,11 +182,13 @@ export class DownloadManager {
       loading = (async () => {
         const state: NovelState = {
           loaded: true,
+          unavailable: false,
           files: new Map(),
           coverSize: 0,
           wholeNovel: false,
           wholeParts: [],
           job: null,
+          savings: new Set(),
           view: EMPTY,
         };
         try {
@@ -175,8 +202,9 @@ export class DownloadManager {
           state.wholeNovel = record?.wholeNovel ?? false;
           state.wholeParts = [...(record?.wholeParts ?? [])];
         } catch (error) {
-          // Without a database nothing is stored; downloads will report their own failure.
+          // Without a database nothing is stored; download() reports it instead of fetching.
           console.warn("Couldn't read the downloads", error);
+          state.unavailable = true;
         }
         this.novels.set(slug, state);
         this.loads.delete(slug);
@@ -195,7 +223,17 @@ export class DownloadManager {
    */
   async download(novel: NovelManifest, ids: readonly string[], scope: DownloadScope = null): Promise<void> {
     const slug = novel.slug;
-    const state = await this.load(slug);
+    let state = await this.load(slug);
+    if (state.unavailable && !state.job?.running) {
+      // The database may have become available since (another tab finished an upgrade): read it again.
+      this.novels.delete(slug);
+      state = await this.load(slug);
+    }
+    if (state.unavailable) {
+      state.job = stoppedJob(ids, "storage");
+      this.emit(slug);
+      return;
+    }
     if (scope) {
       if ("novel" in scope) state.wholeNovel = true;
       else if (!state.wholeParts.includes(scope.part)) state.wholeParts.push(scope.part);
@@ -247,12 +285,10 @@ export class DownloadManager {
     const signal = job.controller.signal;
     if (!this.persisted) {
       this.persisted = true;
-      await this.options.persist().catch(() => undefined);
+      // The browser may take a while to answer (or ask the reader); downloads don't depend on it.
+      void this.options.persist().catch(() => undefined);
     }
-    void this.options
-      .saveNovel(novel, signal)
-      .catch(() => undefined)
-      .then(() => this.refreshCovers(slug, state));
+    this.startSaving(novel, state, signal);
     const worker = async () => {
       for (let id = job.queue.shift(); id !== undefined && !signal.aborted; id = job.queue.shift()) {
         const chapter = job.chapters.get(id);
@@ -264,10 +300,17 @@ export class DownloadManager {
         };
         signal.addEventListener("abort", forward);
         job.active.set(id, own);
+        const key = inflightKey(slug, id);
+        let release: () => void = () => undefined;
+        const finished = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        this.inflight.set(key, finished);
         this.emit(slug);
         try {
           await this.fetchAndStore(slug, chapter, own.signal);
-          job.done += 1;
+          // A chapter skipped while its files were being written already left the total.
+          if (!isAborted(own.signal)) job.done = Math.min(job.done + 1, job.total);
         } catch (error) {
           if (isAborted(signal)) break;
           // Skipped: skip() already took it out of the total.
@@ -283,6 +326,8 @@ export class DownloadManager {
         } finally {
           signal.removeEventListener("abort", forward);
           job.active.delete(id);
+          if (this.inflight.get(key) === finished) this.inflight.delete(key);
+          release();
           this.emit(slug);
         }
       }
@@ -298,6 +343,35 @@ export class DownloadManager {
     this.emit(slug);
   }
 
+  /**
+   * Saves the novel's snapshot and covers in the background. Cancelling the job stops it, and so does
+   * deleting the novel's downloads, even after the job itself has finished.
+   */
+  private startSaving(novel: NovelManifest, state: NovelState, jobSignal: AbortSignal): void {
+    const controller = new AbortController();
+    const forward = () => {
+      controller.abort();
+    };
+    jobSignal.addEventListener("abort", forward);
+    const saving: Saving = { controller, done: Promise.resolve() };
+    saving.done = this.options
+      .saveNovel(novel, controller.signal)
+      .catch(() => undefined)
+      .then(() => (isAborted(controller.signal) ? undefined : this.refreshCovers(novel.slug, state)))
+      .finally(() => {
+        jobSignal.removeEventListener("abort", forward);
+        state.savings.delete(saving);
+      });
+    state.savings.add(saving);
+  }
+
+  /** Stops any snapshot and cover saving for a novel and settles once nothing more will be written. */
+  private async stopSaving(state: NovelState): Promise<void> {
+    const savings = [...state.savings];
+    for (const saving of savings) saving.controller.abort();
+    await Promise.all(savings.map((saving) => saving.done));
+  }
+
   private async fetchAndStore(slug: string, chapter: ChapterEntry, signal: AbortSignal): Promise<void> {
     const files = await Promise.all(
       chapter.langs.map(async (lang) => {
@@ -307,6 +381,7 @@ export class DownloadManager {
     );
     if (signal.aborted) throw new DOMException("Download cancelled", "AbortError");
     await this.options.db.putChapter(slug, chapter.id, files);
+    for (const file of files) this.options.forget?.(slug, chapter.id, file.lang);
     const state = this.novels.get(slug);
     if (!state) return;
     const langs = new Map(state.files.get(chapter.id));
@@ -354,12 +429,26 @@ export class DownloadManager {
     this.emit(slug);
   }
 
-  /** Deletes the given chapters' files; their parts (and the novel) no longer count as downloaded whole. */
+  /** Settles once the given chapters (all of the novel's without a list) are no longer in flight. */
+  private async settle(slug: string, ids?: readonly string[]): Promise<void> {
+    const keys = ids
+      ? ids.map((id) => inflightKey(slug, id))
+      : [...this.inflight.keys()].filter((key) => key.startsWith(inflightKey(slug, "")));
+    await Promise.all(keys.map((key) => this.inflight.get(key) ?? Promise.resolve()));
+  }
+
+  /**
+   * Deletes the given chapters' files; their parts (and the novel) no longer count as downloaded whole.
+   * Chapters of a running download are taken out of it first, and any being written are waited for, so their
+   * files are deleted too rather than stored afterwards.
+   */
   async remove(novel: NovelManifest, ids: readonly string[]): Promise<void> {
     const slug = novel.slug;
     const state = await this.load(slug);
+    for (const id of ids) this.skip(slug, id);
+    await this.settle(slug, ids);
     const files = ids.flatMap((id) => [...(state.files.get(id)?.keys() ?? [])].map((lang) => ({ id, lang })));
-    await this.removeFiles(slug, files);
+    await this.deleteFiles(slug, state, files);
     const removed = new Set(ids);
     const touched = chapterGroups(novel)
       .filter((group) => group.chapters.some(({ chapter }) => removed.has(chapter.id)))
@@ -367,12 +456,23 @@ export class DownloadManager {
     state.wholeNovel = false;
     state.wholeParts = state.wholeParts.filter((key) => !touched.includes(key));
     await this.saveRecord(slug, state);
+    await this.cleanUpIfEmpty(slug, state);
     this.emit(slug);
   }
 
   /** Deletes single files, such as files the manifest no longer lists. */
   async removeFiles(slug: string, files: readonly { id: string; lang: Lang }[]): Promise<void> {
     const state = await this.load(slug);
+    await this.deleteFiles(slug, state, files);
+    await this.cleanUpIfEmpty(slug, state);
+    this.emit(slug);
+  }
+
+  private async deleteFiles(
+    slug: string,
+    state: NovelState,
+    files: readonly { id: string; lang: Lang }[],
+  ): Promise<void> {
     if (files.length) await this.options.db.deleteChapters(slug, files);
     for (const { id, lang } of files) {
       const langs = state.files.get(id);
@@ -382,13 +482,44 @@ export class DownloadManager {
       if (next.size) state.files.set(id, next);
       else state.files.delete(id);
     }
-    this.emit(slug);
   }
 
-  /** Deletes everything downloaded for a novel, stopping its download first. */
+  /**
+   * Once a novel has no chapters stored, deletes its covers and download record too. A download still
+   * fetching chapters keeps them; one left with nothing to fetch is stopped, and cover saving is stopped too.
+   */
+  private async cleanUpIfEmpty(slug: string, state: NovelState): Promise<void> {
+    if (state.files.size > 0) return;
+    const job = state.job;
+    if (job?.running) {
+      if (job.queue.length > 0 || job.active.size > 0) return;
+      this.cancel(slug);
+    }
+    await this.stopSaving(state);
+    await this.options.deleteCovers(slug).catch(() => undefined);
+    try {
+      await this.options.db.deleteNovel(slug);
+    } catch (error) {
+      console.warn("Couldn't delete the download record", error);
+    }
+    state.coverSize = 0;
+    state.wholeNovel = false;
+    state.wholeParts = [];
+  }
+
+  /**
+   * Deletes everything downloaded for a novel. Its download and cover saving are stopped first, and chapters
+   * and covers still being written are waited for, so nothing is stored after the delete.
+   */
   async removeAll(slug: string): Promise<void> {
     this.cancel(slug);
+    // Stopped before anything is awaited, so no cover is written after this call. A novel not loaded yet
+    // has nothing being saved.
+    const known = this.novels.get(slug);
+    const stopping = known ? this.stopSaving(known) : Promise.resolve();
     const state = await this.load(slug);
+    await this.settle(slug);
+    await stopping;
     await this.options.deleteCovers(slug).catch(() => undefined);
     await this.options.db.deleteNovel(slug);
     state.files = new Map();
@@ -465,7 +596,7 @@ function viewOf(state: NovelState): NovelDownloads {
     job: job && {
       running: job.running,
       total: job.total,
-      done: job.done,
+      done: Math.min(job.done, job.total),
       failed: job.failed.size,
       active: new Set(job.active.keys()),
       queued: new Set(job.queue),
@@ -478,9 +609,33 @@ function viewOf(state: NovelState): NovelDownloads {
 /** Errors that would fail every remaining chapter too, so the job stops on them. */
 function stopReason(error: unknown): DownloadError | null {
   if (isQuotaError(error)) return "quota";
-  if (error instanceof ContentError && (error.kind === "offline" || error.kind === "session"))
+  if (error instanceof StorageUnavailableError) return "storage";
+  if (
+    error instanceof ContentError &&
+    (error.kind === "offline" || error.kind === "session" || error.kind === "denied")
+  )
     return error.kind;
   return null;
+}
+
+/** A job that stopped before fetching anything, kept so the page can show why. */
+function stoppedJob(ids: readonly string[], error: DownloadError): Job {
+  return {
+    controller: new AbortController(),
+    chapters: new Map(),
+    queue: [],
+    active: new Map(),
+    requested: [...ids],
+    total: ids.length,
+    done: 0,
+    failed: new Set(),
+    error,
+    running: false,
+  };
+}
+
+function inflightKey(slug: string, id: string): string {
+  return `${slug}/${id}`;
 }
 
 async function requestPersistence(): Promise<void> {
@@ -498,6 +653,7 @@ export const downloads = new DownloadManager({
   },
   deleteCovers: (slug) => deleteCovers(slug, offlineDb),
   persist: requestPersistence,
+  forget: forgetChapter,
 });
 
 /** A novel's downloads, re-rendering when they change. */
