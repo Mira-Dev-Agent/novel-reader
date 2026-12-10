@@ -6,11 +6,15 @@ import {
   MIGRATIONS,
   OfflineDb,
   StorageUnavailableError,
+  beginCoverIn,
+  coverGateBlocks,
+  coverGateOf,
   denialOf,
   isQuotaError,
   observationSource,
   openDatabase,
   request,
+  settleCoverIn,
   type Migration,
 } from "@/src/offline/db.ts";
 
@@ -352,16 +356,49 @@ describe("denial observations", () => {
   });
 });
 
-describe("the worker's unresolved mark", () => {
-  it("keeps the latest mark, and clears it only for a request sent after it", async () => {
-    const { db } = fresh();
-    expect(await db.getUnresolved()).toBeNull();
-    await db.markUnresolved(100);
-    await db.markUnresolved(50);
-    expect(await db.getUnresolved()).toBe(100);
-    await db.clearUnresolved(100);
-    expect(await db.getUnresolved()).toBe(100);
-    await db.clearUnresolved(101);
-    expect(await db.getUnresolved()).toBeNull();
+describe("the worker's cover gate", () => {
+  it("holds covers back for an unresolved 403 until a request that began after it gets a fresh cover", () => {
+    let gate = coverGateOf(undefined);
+    const first = beginCoverIn(gate, "run");
+    const second = beginCoverIn(first.gate, "run");
+    gate = second.gate;
+    // The run's own open requests don't hold covers back.
+    expect(coverGateBlocks(gate, "run")).toBe(false);
+    gate = settleCoverIn(gate, first.generation, "unresolved");
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+    // The second request began before the 403 was found unresolved, so its fresh cover doesn't end it.
+    gate = settleCoverIn(gate, second.generation, "fresh");
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+    const third = beginCoverIn(gate, "run");
+    gate = settleCoverIn(third.gate, third.generation, "fresh");
+    expect(gate.entries).toEqual([]);
+  });
+
+  it("holds covers back for a request another run left open, until a request of this run gets a fresh cover", () => {
+    const left = beginCoverIn(coverGateOf(undefined), "stopped").gate;
+    expect(coverGateBlocks(left, "run")).toBe(true);
+    // An offline request of the new run ends with no answer; the entry left open still holds covers back.
+    const offline = beginCoverIn(left, "run");
+    let gate = settleCoverIn(offline.gate, offline.generation, "settled");
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+    const fresh = beginCoverIn(gate, "run");
+    gate = settleCoverIn(fresh.gate, fresh.generation, "fresh");
+    expect(gate.entries).toEqual([]);
+  });
+
+  it("keeps the gate in the database, carrying a mark from an earlier build into it", async () => {
+    const { factory, db } = fresh();
+    const raw = await openDatabase(factory, "test");
+    await request(
+      raw.transaction("state", "readwrite").objectStore("state").put({ key: "cover-unresolved", at: 5 }),
+    );
+    raw.close();
+    expect(coverGateBlocks(await db.getCoverGate(), "run")).toBe(true);
+    const offline = await db.beginCover("run");
+    await db.settleCover(offline, "settled");
+    expect(coverGateBlocks(await db.getCoverGate(), "run")).toBe(true);
+    const later = await db.beginCover("run");
+    await db.settleCover(later, "fresh");
+    expect(await db.getCoverGate()).toEqual({ next: later + 1, entries: [] });
   });
 });

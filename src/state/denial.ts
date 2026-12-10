@@ -146,6 +146,7 @@ export class Denial {
     private readonly backend: DenialBackend,
     private readonly channel: DenialChannel | null = null,
     private readonly online: () => boolean = browserOnline,
+    private readonly toWorker: (observation: string) => void = () => undefined,
   ) {
     channel?.listen((observation) => {
       if (observation === undefined) void this.changed();
@@ -456,11 +457,21 @@ export class Denial {
     }, delay);
   }
 
+  /**
+   * Tells the other tabs, and for an observation the service worker too. The two are sent independently, so
+   * a channel that is missing or throws doesn't keep the worker from being woken by the direct message.
+   */
   private post(observation?: string): void {
     try {
       this.channel?.post(observation);
     } catch {
       // A closed channel: other tabs read the record on their next load.
+    }
+    if (observation === undefined) return;
+    try {
+      this.toWorker(observation);
+    } catch {
+      // No worker reachable: this page's own write still records the observation.
     }
   }
 }
@@ -491,14 +502,18 @@ export function memoryDenialBackend(
   };
 }
 
-/** The BroadcastChannel to the app's other tabs, or null where there is none. */
+/** The BroadcastChannel to the app's other tabs, or null where there is none or it can't be opened. */
 function broadcastChannel(): DenialChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
-  const channel = new BroadcastChannel(DENIAL_CHANNEL);
+  let channel: BroadcastChannel;
+  try {
+    channel = new BroadcastChannel(DENIAL_CHANNEL);
+  } catch {
+    return null;
+  }
   return {
     post: (observation) => {
       channel.postMessage({ type: DENIAL_MESSAGE, ...(observation === undefined ? {} : { observation }) });
-      if (observation !== undefined) postToWorker(observation);
     },
     listen: (handler) => {
       channel.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -523,7 +538,7 @@ export function postToWorker(observation: string): void {
   }
 }
 
-let current = new Denial(offlineDb, broadcastChannel());
+let current = new Denial(offlineDb, broadcastChannel(), browserOnline, postToWorker);
 
 /** The app's denial state. */
 export function getDenial(): Denial {

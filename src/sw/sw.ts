@@ -72,12 +72,13 @@ const { install, navigation, cover, heard, message } = createHandlers({
     },
     retryMs: 1_000,
   },
-  unresolved: {
-    get: () => db.getUnresolved(),
-    mark: (at) => db.markUnresolved(at),
-    clear: (startedAt) => db.clearUnresolved(startedAt),
+  gate: {
+    read: () => db.getCoverGate(),
+    begin: (run) => db.beginCover(run),
+    settle: (generation, outcome) => db.settleCover(generation, outcome),
   },
-  now: () => Date.now(),
+  origin: worker.location.origin,
+  scope: worker.registration.scope,
 });
 
 // Observations pages make reach the worker on the pages' own channel (src/state/denial.ts), at the same time as
@@ -104,11 +105,21 @@ worker.addEventListener("activate", (event) => {
 });
 
 worker.addEventListener("message", (event) => {
-  // A page's denial observation: `waitUntil` keeps the worker alive while it is written.
+  // A page's denial observation: `waitUntil` keeps the worker alive while it is written. The sender is checked
+  // there: only a window of this origin within the worker's scope counts.
+  const source = event.source;
+  const sender = {
+    origin: event.origin,
+    windowUrl: typeof WindowClient !== "undefined" && source instanceof WindowClient ? source.url : null,
+  };
   if (
-    message(event.data, (work) => {
-      event.waitUntil(work);
-    })
+    message(
+      event.data,
+      (work) => {
+        event.waitUntil(work);
+      },
+      sender,
+    )
   )
     return;
   if ((event.data as { type?: unknown } | null)?.type === SKIP_WAITING) void worker.skipWaiting();

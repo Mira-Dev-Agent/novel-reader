@@ -9,7 +9,14 @@
  * check it against the worker's own revision.
  */
 import { denialMessageOf, refusalOf } from "@/src/lib/refusal.ts";
-import { observationSource } from "@/src/offline/db.ts";
+import {
+  beginCoverIn,
+  coverGateBlocks,
+  observationSource,
+  settleCoverIn,
+  type CoverGate,
+  type CoverOutcome,
+} from "@/src/offline/db.ts";
 import { coverLockName, type LockManagerLike } from "@/src/offline/locks.ts";
 import {
   SHELL_URL,
@@ -71,22 +78,29 @@ export interface HandlerEnv {
     retryMs: number;
   };
   /**
-   * The durable "unresolved" mark (`OfflineDb.getUnresolved` and its neighbours), so a cover 403 the worker
-   * couldn't classify still holds cached covers back after the worker stops and starts again.
+   * The durable cover gate (`CoverGate` in db.ts, `OfflineDb.getCoverGate` and its neighbours). Each method
+   * rejects when the database can't do it.
    */
-  unresolved: {
-    /** The mark's time, or null; rejects when it can't be read (cached covers are then held back). */
-    get: () => Promise<number | null>;
-    mark: (at: number) => Promise<void>;
-    /** Ends a mark older than `startedAt`, in the same transaction as the check. */
-    clear: (startedAt: number) => Promise<void>;
+  gate: {
+    read: () => Promise<CoverGate>;
+    /** Enters a request this run is about to send; resolves with its generation. */
+    begin: (run: string) => Promise<number>;
+    settle: (generation: number, outcome: CoverOutcome) => Promise<void>;
   };
-  /** The current time in milliseconds (`Date.now`), for ordering requests against an unresolved 403. */
-  now: () => number;
+  /** This worker's origin and registration scope, which a page's message must come from (`message`). */
+  origin: string;
+  scope: string;
 }
 
-/** Attempts at writing an observed denial per worker wake-up; later cover requests start new ones. */
+/** Attempts at a pending write per worker wake-up; later events (cover requests, messages) start new ones. */
 const DENIAL_WRITE_ATTEMPTS = 5;
+
+/**
+ * How much longer than `timeoutMs` an unresolved 403's body is still waited for under the event's `waitUntil`
+ * (browsers end an event's extended lifetime after a few minutes anyway). A body arriving even later is still
+ * classified, as long as the worker runs, but its work is no longer kept alive.
+ */
+const LATE_CLASSIFY_FACTOR = 10;
 
 /** What a cached cover read gets while the account is refused: the same refusal the Worker sends. */
 const deniedResponse = () =>
@@ -104,13 +118,23 @@ export interface Handlers {
   /**
    * An observation a page made and broadcast (src/state/denial.ts): latched before anything is awaited, then
    * written like the worker's own, but not announced to the pages again, since they heard it from the page.
+   * Resolves once the write loop that covers it ends, whether the observation reached the record first by
+   * this call, an earlier one or the worker's own write.
    */
   heard: (observation: string) => Promise<void>;
   /**
-   * A message a page posted to this worker. A denial observation is handled with `heard`, under `waitUntil`
-   * so the worker stays alive while writing it. Returns whether the message was one of these.
+   * A message posted to this worker. A denial observation from one of this app's pages (`sender`: the same
+   * origin, from a window within the worker's scope) is handled with `heard`, under `waitUntil`, so the worker
+   * stays alive while writing it. Returns whether the message was such an observation; one from any other
+   * sender is ignored, and also returns true, so it isn't handled as anything else.
    */
-  message: (data: unknown, waitUntil: (work: Promise<unknown>) => void) => boolean;
+  message: (data: unknown, waitUntil: (work: Promise<unknown>) => void, sender: MessageSender) => boolean;
+}
+
+/** Where a message came from: the event's `origin`, and the sending window's URL (null when it isn't a window). */
+export interface MessageSender {
+  origin: string;
+  windowUrl: string | null;
 }
 
 export function createHandlers(env: HandlerEnv): Handlers {
@@ -120,13 +144,16 @@ export function createHandlers(env: HandlerEnv): Handlers {
   const nextObservation = observationSource();
   /** 403 answers whose body is still being read, within `timeoutMs`, to tell whether they are the owner denial. */
   let classifying = 0;
+  /** This run of the worker, as its cover gate entries name it. */
+  const run = crypto.randomUUID();
   /**
-   * When a cover 403 arrived whose body couldn't be classified in time (it stalled or couldn't be read): it may
-   * have been the owner denial. Set in memory at once and stored durably (`env.unresolved`); a fresh cover
-   * answer to a request sent after it shows the server accepts the account again, and ends both.
+   * This run's cover requests, kept in memory with the durable gate's rules (`beginCoverIn`, `settleCoverIn`)
+   * but its own generations. It holds an unresolved 403 back from the moment it is found, even while (or if)
+   * the durable gate can't be written; the durable gate holds it after a restart.
    */
-  let unresolvedAt: number | null = null;
-  let persisting: Promise<void> | null = null;
+  let memoryGate: CoverGate = { next: 1, entries: [] };
+  /** Durable gate writes not yet made, in the order they happened; the same request's come in order. */
+  const gateWrites: { generation: number; outcome: CoverOutcome }[] = [];
 
   async function cachedShell(): Promise<Response | undefined> {
     return (await env.openCache(env.shellCache)).match(SHELL_URL);
@@ -232,12 +259,15 @@ export function createHandlers(env: HandlerEnv): Handlers {
    *   make one generation between them, even when a recovery has cleared it in between;
    * - while a 403's body is still being classified (for at most `timeoutMs`), the worker can't tell whether it
    *   is a denial, so no cached cover is served. A 403 that couldn't be classified in that time, or whose body
-   *   couldn't be read, leaves the worker unresolved, in memory and durably: still no cached covers, even after
-   *   the worker restarts, until a request sent after that 403 arrived is answered with a fresh cover, which
-   *   the server only sends to an account it accepts;
-   * - otherwise the shared record is read before a cached cover is served, as the last step before returning
-   *   it; while it says denied the cached copy is refused like the network one, and while it can't be read no
-   *   cached copy is served at all.
+   *   couldn't be read, is unresolved: no cached covers until a request that began after it was found is
+   *   answered with a fresh cover, which the server only sends to an account it accepts;
+   * - every request is entered in the durable cover gate (`CoverGate` in db.ts) before it is sent, and its
+   *   entry stays until its answer is settled. A worker that stops at any point after sending, even before its
+   *   own writes could finish, leaves the entry, and the next run holds cached covers back on it as on an
+   *   unresolved 403. A request whose entry couldn't be written is never answered from the cache;
+   * - otherwise the shared record and the gate are read before a cached cover is served, as the last step
+   *   before returning it; while the record says denied the cached copy is refused like the network one, and
+   *   while either can't be read no cached copy is served at all.
    *
    * The network's answer is handled (`settle`) whenever it arrives, whatever this request was answered with:
    * a 403 that comes after the deadline, when the cached copy has already been served, still records the
@@ -246,15 +276,24 @@ export function createHandlers(env: HandlerEnv): Handlers {
    */
   async function cover(request: Request, waitUntil: (work: Promise<unknown>) => void): Promise<Response> {
     const key = new URL(request.url).pathname;
-    // A denial observed earlier that the record still lacks: try writing it again now the worker is awake.
-    if (unwritten.size > 0) waitUntil(persistDenial());
+    // Writes an earlier event couldn't make (a denial, or a gate change): try them again now the worker is awake.
+    retryPending(waitUntil);
     const cache = await env.openCache(env.coversCache);
-    const startedAt = env.now();
+    const begun = beginCoverIn(memoryGate, run);
+    memoryGate = begun.gate;
+    const local = begun.generation;
+    // The request is entered in the durable gate before it is sent, so a worker that stops before settling its
+    // answer leaves the entry for the next run to find. When that can't be written, this request is still sent
+    // (the page gets the server's answer) but never answered from the cache.
+    const durable = await env.gate.begin(run).catch(() => null);
     const network = env.fetch(request.url, { credentials: "same-origin", redirect: "manual" });
     // Registered before anything else reads the response, so `settle` runs (and counts a 403 as being
-    // classified) before the code below sees the response. A failed fetch is handled by the fallback below.
+    // classified) before the code below sees the response. A failed fetch ends the request with no answer.
     const settled = network
-      .then((response) => settle(cache, key, response, startedAt))
+      .then(
+        (response) => settle(cache, key, response, local, durable),
+        () => settleGate(local, durable, "settled"),
+      )
       .catch(() => undefined);
     waitUntil(settled);
     try {
@@ -262,34 +301,40 @@ export function createHandlers(env: HandlerEnv): Handlers {
       if (response !== "timeout") {
         if (response.ok && response.type === "basic") return response;
         if (response.status === 404 || response.status === 403) return response;
-        return (await cached(cache, key)) ?? response;
+        return (await cached(cache, key, durable)) ?? response;
       }
     } catch {
       // Offline: use the stored copy below.
     }
-    return (await cached(cache, key)) ?? Response.error();
+    return (await cached(cache, key, durable)) ?? Response.error();
   }
 
   /**
    * What the network's cover answer means beyond the response itself: a fresh copy refreshes the cached one,
    * and the Worker's owner denial is observed. Both read clones, so the response stays readable for the page.
    * A 403 counts as being classified from the moment it arrives (synchronously, before the response reaches
-   * any other code) until its body has been read or `timeoutMs` has passed. `startedAt` is when the request
-   * was sent, for ending an unresolved 403.
+   * any other code) until its body has been read or `timeoutMs` has passed. `local` and `durable` are the
+   * request's generations in the memory and durable gates (`durable` is null when it couldn't be entered).
+   *
+   * A 403 still unclassified at the deadline is unresolved at once, and its body is still classified when it
+   * arrives: the callback for that is attached before anything is awaited, and the work it starts (writing a
+   * late owner denial included) is part of the promise returned here, which the caller keeps alive with
+   * `waitUntil`, for up to LATE_CLASSIFY_FACTOR times `timeoutMs`.
    */
-  async function settle(cache: CacheLike, key: string, response: Response, startedAt: number): Promise<void> {
+  async function settle(
+    cache: CacheLike,
+    key: string,
+    response: Response,
+    local: number,
+    durable: number | null,
+  ): Promise<void> {
     if (response.ok && response.type === "basic") {
-      // A request sent after the unresolved 403 arrived got a fresh cover: the server accepts the account. The
-      // durable mark is cleared too, whether this run of the worker set it or an earlier one did.
       // The clone is taken before anything is awaited, while the page hasn't read the body yet.
       const copy = response.clone();
-      if (unresolvedAt !== null && startedAt > unresolvedAt) unresolvedAt = null;
-      await env.unresolved.clear(startedAt).catch(() => undefined);
-      await refresh(cache, key, copy);
+      await Promise.all([settleGate(local, durable, "fresh"), refresh(cache, key, copy)]);
       return;
     }
-    if (response.status !== 403) return;
-    const arrivedAt = env.now();
+    if (response.status !== 403) return settleGate(local, durable, "settled");
     classifying += 1;
     const classification = refusalOf(response);
     let refusal: Awaited<typeof classification> | "timeout";
@@ -298,15 +343,39 @@ export function createHandlers(env: HandlerEnv): Handlers {
     } finally {
       classifying -= 1;
     }
-    if (refusal === "denied") await observeDenial(nextObservation());
-    else if (refusal === "timeout" || refusal === "unreadable") {
-      unresolvedAt = Math.max(unresolvedAt ?? arrivedAt, arrivedAt);
-      await retrying(() => env.unresolved.mark(arrivedAt));
-      // A body that still arrives late is classified then; if it is the owner denial, it is observed.
-      void classification.then((late) => {
-        if (late === "denied") void observeDenial(nextObservation());
-      });
-    }
+    if (refusal !== "timeout") return classified(refusal, local, durable);
+    const marked = settleGate(local, durable, "unresolved");
+    const late = classification.then((answer) =>
+      answer === "unreadable" ? undefined : classified(answer, local, durable),
+    );
+    await Promise.all([marked, withTimeout(late, env.timeoutMs * LATE_CLASSIFY_FACTOR)]);
+  }
+
+  /**
+   * Settles a request by what its 403's body turned out to be. The owner denial is observed, and the request
+   * is settled once the observation is in the record (from then on the record decides), or left unresolved
+   * when the write gave up. A body that couldn't be read leaves it unresolved; any other answer isn't a denial.
+   */
+  async function classified(
+    refusal: Awaited<ReturnType<typeof refusalOf>>,
+    local: number,
+    durable: number | null,
+  ): Promise<void> {
+    if (refusal === "unreadable") return settleGate(local, durable, "unresolved");
+    if (refusal !== "denied") return settleGate(local, durable, "settled");
+    const observation = nextObservation();
+    await observeDenial(observation);
+    return settleGate(local, durable, unwritten.has(observation) ? "unresolved" : "settled");
+  }
+
+  /**
+   * Ends request `local` in the memory gate at once, and queues the same change to entry `durable` of the
+   * durable gate, whose writes run in order and are retried (`flushGate`).
+   */
+  function settleGate(local: number, durable: number | null, outcome: CoverOutcome): Promise<void> {
+    memoryGate = settleCoverIn(memoryGate, local, outcome);
+    if (durable !== null) gateWrites.push({ generation: durable, outcome });
+    return flushGate();
   }
 
   /**
@@ -320,84 +389,126 @@ export function createHandlers(env: HandlerEnv): Handlers {
     return persistDenial();
   }
 
-  function message(data: unknown, waitUntil: (work: Promise<unknown>) => void): boolean {
+  function message(
+    data: unknown,
+    waitUntil: (work: Promise<unknown>) => void,
+    sender: MessageSender,
+  ): boolean {
     const observation = denialMessageOf(data);
     if (typeof observation !== "string") return false;
+    if (!isOwnPage(sender)) return true;
     waitUntil(heard(observation));
+    // Gate writes an earlier event gave up on are tried again while the worker is awake for this one.
+    if (gateWrites.length > 0) waitUntil(flushGate());
     return true;
   }
 
-  /**
-   * Runs a write, retrying with a growing delay up to DENIAL_WRITE_ATTEMPTS failures; gives up quietly after
-   * that, leaving the in-memory state to hold for as long as this run of the worker lasts.
-   */
-  async function retrying(write: () => Promise<void>): Promise<void> {
-    let delay = env.denial.retryMs;
-    for (let failures = 0; failures < DENIAL_WRITE_ATTEMPTS; failures += 1) {
-      try {
-        await write();
-        return;
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, delay));
-        delay *= 2;
-      }
-    }
+  /** Whether a message came from one of this app's pages: a window of this origin, within this worker's scope. */
+  function isOwnPage(sender: MessageSender): boolean {
+    return (
+      sender.origin === env.origin && sender.windowUrl !== null && sender.windowUrl.startsWith(env.scope)
+    );
   }
 
+  /** Starts again the writes that earlier events gave up on, under this event's `waitUntil`. */
+  function retryPending(waitUntil: (work: Promise<unknown>) => void): void {
+    if (unwritten.size > 0) waitUntil(persistDenial());
+    if (gateWrites.length > 0) waitUntil(flushGate());
+  }
+
+  /**
+   * The observation is added to the unwritten ones whether or not it was heard before, and the returned
+   * promise is the write loop's, started or joined. So every event that delivers it (the broadcast, and the
+   * page's direct message) keeps the worker alive until the observation has been written, or the loop has
+   * given up. An observation written already is written again, which changes nothing (`recordDenialIn`).
+   */
   function heard(observation: string): Promise<void> {
-    if (unwritten.has(observation)) return Promise.resolve();
     unwritten.add(observation);
     return persistDenial();
   }
 
   /**
-   * Writes the unwritten observations to the shared record, one write at a time, retrying with a growing delay
-   * up to DENIAL_WRITE_ATTEMPTS failures. Every call joins the write loop already running; an observation made
-   * meanwhile is written by the same loop. A write that added a generation is announced, so open pages read
-   * the record again; one that found the id recorded already changes nothing and isn't.
+   * Writes the unwritten observations to the shared record, one at a time (`writeLoop`). A write that added a
+   * generation is announced, so open pages read the record again; one that found the id recorded already
+   * changes nothing and isn't.
    */
-  function persistDenial(): Promise<void> {
-    persisting ??= (async () => {
+  const persistDenial = writeLoop(
+    () => unwritten.size > 0,
+    async () => {
+      const next = first(unwritten);
+      if (next === undefined) return;
+      if (await env.denial.record(next)) env.denial.announce();
+      unwritten.delete(next);
+    },
+  );
+
+  /** Makes the queued durable gate writes, oldest first (`writeLoop`). */
+  const flushGate = writeLoop(
+    () => gateWrites.length > 0,
+    async () => {
+      const next = gateWrites[0];
+      if (next === undefined) return;
+      await env.gate.settle(next.generation, next.outcome);
+      gateWrites.shift();
+    },
+  );
+
+  /**
+   * A write loop: while `pending()` says there is work, runs `step`, one at a time, retrying with a growing
+   * delay up to DENIAL_WRITE_ATTEMPTS failures, then gives up until it is started again; the work stays pending
+   * and the in-memory state holds meanwhile. The returned function starts the loop, or joins the one running,
+   * and resolves when it ends; work added while it runs is done by the same loop.
+   *
+   * The loop clears its "running" slot in the same synchronous step as its last check for work, so a call that
+   * comes after that check starts a new loop instead of joining one that has finished. The first await lets
+   * the slot be filled before the loop could end.
+   */
+  function writeLoop(pending: () => boolean, step: () => Promise<void>): () => Promise<void> {
+    let running: Promise<void> | null = null;
+    const loop = async () => {
+      await Promise.resolve();
       let delay = env.denial.retryMs;
       let failures = 0;
-      for (let next = first(unwritten); next !== undefined && failures < DENIAL_WRITE_ATTEMPTS;) {
+      while (pending() && failures < DENIAL_WRITE_ATTEMPTS) {
         try {
-          if (await env.denial.record(next)) env.denial.announce();
-          unwritten.delete(next);
-          next = first(unwritten);
+          await step();
         } catch {
           failures += 1;
           await new Promise((resolve) => setTimeout(resolve, delay));
           delay *= 2;
         }
       }
-    })().finally(() => {
-      persisting = null;
-    });
-    return persisting;
+      running = null;
+    };
+    return () => (running ??= loop());
   }
 
   /**
    * The cached copy of a cover, unless the worker isn't sure the account is allowed: the refusal while a
-   * denial is known (latched but not yet written, or in the record), nothing while a 403 is still being
-   * classified or is unresolved (in memory, or marked durably by this or an earlier run of the worker), or
-   * while the record or the mark can't be read. Once an observation is written, the record alone decides, so
-   * a page's later clear of it takes effect here too. The denial checks come after the cache read, and reading
-   * the record and the mark is the last await, so a denial or mark committed while the cache answered still
-   * refuses the copy.
+   * denial is known (latched but not yet written, or in the record); nothing while a 403 is still being
+   * classified, while the memory or durable gate holds covers back (`coverGateBlocks`: an unresolved 403, or
+   * a request an earlier run of the worker left open), while the record or the gate can't be read, or when
+   * this request couldn't be entered in the durable gate (`durable` is null) before it was sent. Once an
+   * observation is written, the record alone decides, so a page's later clear of it takes effect here too.
+   * The denial checks come after the cache read, and reading the record and the gate is the last await, so a
+   * denial or gate change committed while the cache answered still refuses the copy.
    */
-  async function cached(cache: CacheLike, key: string): Promise<Response | undefined> {
+  async function cached(
+    cache: CacheLike,
+    key: string,
+    durable: number | null,
+  ): Promise<Response | undefined> {
     const hit = await cache.match(key);
-    if (!hit) return undefined;
+    if (!hit || durable === null) return undefined;
     let recorded: boolean;
-    let mark: number | null;
+    let gate: CoverGate;
     try {
-      [recorded, mark] = await Promise.all([env.denial.isDenied(), env.unresolved.get()]);
+      [recorded, gate] = await Promise.all([env.denial.isDenied(), env.gate.read()]);
     } catch {
       return undefined;
     }
     if (recorded || unwritten.size > 0) return deniedResponse();
-    if (classifying > 0 || unresolvedAt !== null || mark !== null) return undefined;
+    if (classifying > 0 || coverGateBlocks(memoryGate, run) || coverGateBlocks(gate, run)) return undefined;
     return hit;
   }
 

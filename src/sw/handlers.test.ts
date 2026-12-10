@@ -1,10 +1,19 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OfflineDb, clearDenialIn, denialOf, openDatabase, recordDenialIn } from "@/src/offline/db.ts";
+import {
+  OfflineDb,
+  beginCoverIn,
+  clearDenialIn,
+  denialOf,
+  openDatabase,
+  recordDenialIn,
+  settleCoverIn,
+  type CoverGate,
+} from "@/src/offline/db.ts";
 import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
 import { coverLockName, memoryLocks } from "@/src/offline/locks.ts";
-import { createHandlers, type CacheLike, type HandlerEnv } from "@/src/sw/handlers.ts";
+import { createHandlers, type CacheLike, type HandlerEnv, type MessageSender } from "@/src/sw/handlers.ts";
 import { SHELL_URL } from "@/src/sw/routing.ts";
 
 const ORIGIN = "https://reader.example.test";
@@ -48,27 +57,26 @@ const denialEnv = (overrides: Partial<HandlerEnv["denial"]> = {}): HandlerEnv["d
   ...overrides,
 });
 
-/** A durable "unresolved" mark kept in memory, with the database's rules. */
-function memoryUnresolved(): HandlerEnv["unresolved"] {
-  let at: number | null = null;
+/** A durable cover gate kept in memory, with the database's rules. */
+function memoryGate(): HandlerEnv["gate"] & { current: () => CoverGate } {
+  let gate: CoverGate = { next: 1, entries: [] };
   return {
-    get: () => Promise.resolve(at),
-    mark: (next) => {
-      if (at === null || next > at) at = next;
-      return Promise.resolve();
+    current: () => gate,
+    read: () => Promise.resolve(gate),
+    begin: (run) => {
+      const begun = beginCoverIn(gate, run);
+      gate = begun.gate;
+      return Promise.resolve(begun.generation);
     },
-    clear: (startedAt) => {
-      if (at !== null && at < startedAt) at = null;
+    settle: (generation, outcome) => {
+      gate = settleCoverIn(gate, generation, outcome);
       return Promise.resolve();
     },
   };
 }
 
-/** A clock that moves on by 1 ms on every reading, so requests and answers are strictly ordered. */
-const ticking = () => {
-  let t = 0;
-  return () => (t += 1);
-};
+/** A message from one of the app's own pages. */
+const ownPage: MessageSender = { origin: ORIGIN, windowUrl: `${ORIGIN}/library` };
 
 function setup(
   fetch: HandlerEnv["fetch"],
@@ -89,8 +97,9 @@ function setup(
     locks,
     update: () => undefined,
     denial,
-    unresolved: memoryUnresolved(),
-    now: ticking(),
+    gate: memoryGate(),
+    origin: ORIGIN,
+    scope: `${ORIGIN}/`,
     ...extra,
   });
 }
@@ -680,28 +689,33 @@ describe("a worker that stops and starts again", () => {
       { status: 403, headers: { "content-type": "application/json" } },
     );
 
-  /** One database, one covers cache and one clock, shared by every run of the worker made with `run`. */
+  /** One database and one covers cache, shared by every run of the worker made with `run`. */
   function lifetimes() {
     const factory = new IDBFactory();
     const db = new OfflineDb(() => openDatabase(factory, "worker"));
     const covers = memoryCache({ [COVER]: image("stored") });
-    let time = 0;
-    const now = () => (time += 1);
-    const run = (fetch: HandlerEnv["fetch"], record?: (observation: string) => Promise<boolean>) =>
+    const run = (
+      fetch: HandlerEnv["fetch"],
+      options: {
+        record?: (observation: string) => Promise<boolean>;
+        settle?: HandlerEnv["gate"]["settle"];
+        retryMs?: number;
+      } = {},
+    ) =>
       setup(
         fetch,
         { covers },
         memoryLocks(),
         denialEnv({
           isDenied: async () => (await db.getDenial()).denied,
-          record: record ?? (async (observation) => (await db.recordDenial(observation)).advanced),
+          record: options.record ?? (async (observation) => (await db.recordDenial(observation)).advanced),
+          retryMs: options.retryMs ?? 10,
         }),
         {
-          now,
-          unresolved: {
-            get: () => db.getUnresolved(),
-            mark: (at) => db.markUnresolved(at),
-            clear: (startedAt) => db.clearUnresolved(startedAt),
+          gate: {
+            read: () => db.getCoverGate(),
+            begin: (run) => db.beginCover(run),
+            settle: options.settle ?? ((generation, outcome) => db.settleCover(generation, outcome)),
           },
         },
       );
@@ -711,13 +725,15 @@ describe("a worker that stops and starts again", () => {
   it("refuses cached covers on a page's observation sent to it directly, while its write is pending", async () => {
     const { run } = lifetimes();
     // The worker that was asleep is started by the page's message; its write of the observation stalls.
-    const woken = run(offline, () => new Promise(() => undefined));
+    const woken = run(offline, { record: () => new Promise(() => undefined) });
     const kept: Promise<unknown>[] = [];
-    expect(woken.message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => kept.push(w))).toBe(true);
+    expect(woken.message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => kept.push(w), ownPage)).toBe(
+      true,
+    );
     expect(kept).toHaveLength(1);
     expect((await woken.cover(coverRequest(), () => undefined)).status).toBe(403);
     // Other messages are left to the worker's other handling.
-    expect(woken.message({ type: "SKIP_WAITING" }, () => undefined)).toBe(false);
+    expect(woken.message({ type: "SKIP_WAITING" }, () => undefined, ownPage)).toBe(false);
   });
 
   it("keeps an unresolved 403 across a restart, until a later request gets a fresh cover", async () => {
@@ -727,14 +743,190 @@ describe("a worker that stops and starts again", () => {
       (await run(() => Promise.resolve(stalled403())).cover(coverRequest(), (w) => work.push(w))).status,
     ).toBe(403);
     await Promise.all(work);
-    expect(await db.getUnresolved()).not.toBeNull();
-    // A new run of the worker, offline: the record still says allowed, but the mark holds the cover back.
+    expect((await db.getCoverGate()).entries).toHaveLength(1);
+    // A new run of the worker, offline: the record still says allowed, but the gate holds the cover back.
     expect((await run(offline).cover(coverRequest(), () => undefined)).type).toBe("error");
-    // A later run gets a fresh cover, which ends the mark; offline afterwards, the cover is served.
+    // A later run gets a fresh cover, which ends the entry; offline afterwards, the cover is served.
     const fresh = run(() => Promise.resolve(image("fresh")));
     expect(await (await fresh.cover(coverRequest(), (w) => work.push(w))).text()).toBe("fresh");
     await Promise.all(work);
-    expect(await db.getUnresolved()).toBeNull();
+    expect((await db.getCoverGate()).entries).toEqual([]);
     expect(await (await run(offline).cover(coverRequest(), () => undefined)).text()).toBe("fresh");
+  });
+
+  it("holds covers back after it stops while a 403 was still being classified", async () => {
+    const { run } = lifetimes();
+    // The first run gets a 403 whose body stalls, and stops before classifying it or writing anything else.
+    const first = run(() => Promise.resolve(stalled403()));
+    expect((await first.cover(coverRequest(), () => undefined)).status).toBe(403);
+    // Started again at once, offline: the request the first run left open holds the cover back.
+    expect((await run(offline).cover(coverRequest(), () => undefined)).type).toBe("error");
+  });
+
+  it("keeps an unresolved 403 whose gate write gave up, retries it on a later event, and holds it across a restart", async () => {
+    const { db, run } = lifetimes();
+    let broken = true;
+    const settle = vi.fn<HandlerEnv["gate"]["settle"]>((generation, outcome) =>
+      broken ? Promise.reject(new Error("storage")) : db.settleCover(generation, outcome),
+    );
+    const first = run(() => Promise.resolve(stalled403()), { settle, retryMs: 1 });
+    const work: Promise<unknown>[] = [];
+    await first.cover(coverRequest(), (w) => work.push(w));
+    await Promise.all(work);
+    expect(settle).toHaveBeenCalledTimes(5);
+    // Storage recovers. Restarted now, the request's open entry still holds the cover back.
+    broken = false;
+    expect((await run(offline).cover(coverRequest(), () => undefined)).type).toBe("error");
+    // A later event in the first run writes the unresolved 403 it gave up on.
+    const later: Promise<unknown>[] = [];
+    first.message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => later.push(w), ownPage);
+    await Promise.all(later);
+    expect(settle).toHaveBeenLastCalledWith(1, "unresolved");
+  });
+
+  it("ends an unresolved 403 on a later fresh cover, whatever the clock said when it arrived", async () => {
+    const { db, run } = lifetimes();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2040-01-01"));
+    const work: Promise<unknown>[] = [];
+    await run(() => Promise.resolve(stalled403())).cover(coverRequest(), (w) => work.push(w));
+    await Promise.all(work);
+    // The clock is put right; a fresh cover still ends the entry, and the cover is served offline again.
+    vi.setSystemTime(new Date("2026-01-01"));
+    await run(() => Promise.resolve(image("fresh"))).cover(coverRequest(), (w) => work.push(w));
+    await Promise.all(work);
+    expect((await db.getCoverGate()).entries).toEqual([]);
+    expect(await (await run(offline).cover(coverRequest(), () => undefined)).text()).toBe("fresh");
+  });
+});
+
+describe("observations from pages", () => {
+  const offline = () => Promise.reject(new TypeError("offline"));
+
+  it("keeps the worker alive for a direct message that comes after the broadcast of the same observation", async () => {
+    let finish: () => void = () => undefined;
+    const record = vi.fn<(observation: string) => Promise<boolean>>(
+      () =>
+        new Promise((resolve) => {
+          finish = () => {
+            resolve(true);
+          };
+        }),
+    );
+    const { heard, message } = setup(offline, {}, memoryLocks(), denialEnv({ record }));
+    void heard("page:1");
+    const kept: Promise<unknown>[] = [];
+    message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => kept.push(w), ownPage);
+    let done = false;
+    void Promise.all(kept).then(() => (done = true));
+    await vi.waitFor(() => {
+      expect(record).toHaveBeenCalled();
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false);
+    finish();
+    await vi.waitFor(() => {
+      expect(done).toBe(true);
+    });
+  });
+
+  it("ignores an observation that isn't from one of the app's pages", () => {
+    const record = vi.fn<(observation: string) => Promise<boolean>>(() => Promise.resolve(true));
+    const { message } = setup(offline, {}, memoryLocks(), denialEnv({ record }));
+    const kept: Promise<unknown>[] = [];
+    const data = { type: DENIAL_MESSAGE, observation: "other:1" };
+    for (const sender of [
+      { origin: "https://elsewhere.example.test", windowUrl: "https://elsewhere.example.test/" },
+      { origin: ORIGIN, windowUrl: null },
+      { origin: ORIGIN, windowUrl: "https://elsewhere.example.test/" },
+    ])
+      expect(message(data, (w) => kept.push(w), sender)).toBe(true);
+    expect(kept).toEqual([]);
+    expect(record).not.toHaveBeenCalled();
+  });
+});
+
+describe("a 403 classified after its deadline", () => {
+  /** A 403 whose body arrives only when `send` is called. */
+  function late403() {
+    let send: () => void = () => undefined;
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          send = () => {
+            controller.enqueue(new TextEncoder().encode(JSON.stringify({ error: "forbidden" })));
+            controller.close();
+          };
+        },
+      }),
+      { status: 403, headers: { "content-type": "application/json" } },
+    );
+    return {
+      response,
+      send: () => {
+        send();
+      },
+    };
+  }
+
+  /** A denial write that finishes only when `finish` is called. */
+  function heldRecord() {
+    let finish: () => void = () => undefined;
+    const record = vi.fn<(observation: string) => Promise<boolean>>(
+      () =>
+        new Promise((resolve) => {
+          finish = () => {
+            resolve(true);
+          };
+        }),
+    );
+    return {
+      record,
+      finish: () => {
+        finish();
+      },
+    };
+  }
+
+  it("records a late owner denial while the unresolved write is still being retried", async () => {
+    const answer = late403();
+    const { record } = heldRecord();
+    // Every gate write fails, with retries far apart.
+    const gate = { ...memoryGate(), settle: () => Promise.reject(new Error("storage")) };
+    const { cover } = setup(
+      () => Promise.resolve(answer.response),
+      {},
+      memoryLocks(),
+      denialEnv({ record, retryMs: 1_000 }),
+      { gate },
+    );
+    await cover(coverRequest(), () => undefined);
+    // Past the 50 ms deadline, the body arrives: the owner denial.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    answer.send();
+    await vi.waitFor(() => {
+      expect(record).toHaveBeenCalled();
+    });
+  });
+
+  it("keeps the worker alive until a late owner denial is written", async () => {
+    const answer = late403();
+    const held = heldRecord();
+    const { cover } = setup(() => Promise.resolve(answer.response), {}, memoryLocks(), denialEnv(held));
+    const work: Promise<unknown>[] = [];
+    await cover(coverRequest(), (w) => work.push(w));
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    answer.send();
+    await vi.waitFor(() => {
+      expect(held.record).toHaveBeenCalled();
+    });
+    let done = false;
+    void Promise.all(work).then(() => (done = true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(done).toBe(false);
+    held.finish();
+    await vi.waitFor(() => {
+      expect(done).toBe(true);
+    });
   });
 });

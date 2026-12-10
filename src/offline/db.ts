@@ -157,11 +157,132 @@ export function isRecorded(record: DenialRecord, id: string): boolean {
 }
 
 const DENIAL_KEY = "denial";
+/** The service worker's cover gate (`CoverGate`), kept beside the denial record. */
+const COVER_GATE_KEY = "cover-gate";
 /**
- * The service worker's durable "unresolved" mark (`{ key, at }`): the time a cover 403 arrived whose body it
- * couldn't classify. Kept beside the denial record so it survives the worker stopping and starting.
+ * Where earlier builds of this store kept the worker's "unresolved" mark (`{ key, at }`, the time of a cover
+ * 403 it couldn't classify). Read only to carry such a mark into the gate (`coverGateOf`); every gate write
+ * deletes it.
  */
-const UNRESOLVED_KEY = "cover-unresolved";
+const LEGACY_UNRESOLVED_KEY = "cover-unresolved";
+
+/**
+ * One cover request in the service worker's cover gate. `generation` numbers the requests in the order they
+ * began; `run` identifies the run of the worker that made it (a random id per start of the worker).
+ * `clearedFrom` is null while the request is open (sent, its answer not yet settled), and otherwise the
+ * first generation whose fresh cover ends the entry: a request that began after this one's 403 was found
+ * unresolved.
+ */
+export interface CoverGateEntry {
+  generation: number;
+  run: string;
+  clearedFrom: number | null;
+}
+
+/**
+ * The service worker's durable record of cover requests that may have been answered with the owner denial
+ * without that being recorded: requests still open, and 403s it couldn't classify. `next` is the generation
+ * the next request gets. Each request is entered before it is sent (`beginCoverIn`), so a worker that stops
+ * at any point after sending it leaves an entry behind; the next run finds it open under another run's id and
+ * holds cached covers back until a request it sends itself gets a fresh cover (`coverGateBlocks`).
+ */
+export interface CoverGate {
+  next: number;
+  entries: CoverGateEntry[];
+}
+
+/**
+ * How a cover request ended: `settled` (its answer was anything but an unclassified 403, or its owner denial
+ * is in the denial record), `fresh` (a fresh cover: the server accepted the account when it answered) or
+ * `unresolved` (a 403 whose body couldn't be classified).
+ */
+export type CoverOutcome = "settled" | "fresh" | "unresolved";
+
+/**
+ * Reads a stored gate; none (a 1.4.0 database, or no cover requested yet) reads as empty. A legacy
+ * "unresolved" mark becomes an entry that only a later request's fresh cover ends, as the mark was.
+ */
+export function coverGateOf(stored: unknown, legacy?: unknown): CoverGate {
+  const r = (typeof stored === "object" && stored !== null ? stored : {}) as {
+    next?: unknown;
+    entries?: unknown;
+  };
+  const entries: CoverGateEntry[] = [];
+  if (Array.isArray(r.entries))
+    for (const e of r.entries as unknown[]) {
+      const entry = (typeof e === "object" && e !== null ? e : {}) as Partial<
+        Record<keyof CoverGateEntry, unknown>
+      >;
+      if (typeof entry.generation !== "number") continue;
+      entries.push({
+        generation: entry.generation,
+        run: typeof entry.run === "string" ? entry.run : "",
+        // An unreadable value is kept as unresolved from its own generation on, so it still holds covers back.
+        clearedFrom:
+          entry.clearedFrom === null
+            ? null
+            : typeof entry.clearedFrom === "number"
+              ? entry.clearedFrom
+              : entry.generation,
+      });
+    }
+  let next = typeof r.next === "number" ? r.next : 1;
+  for (const entry of entries) next = Math.max(next, entry.generation + 1);
+  if (typeof legacy === "object" && legacy !== null && "at" in legacy) {
+    entries.push({ generation: next, run: "", clearedFrom: next });
+    next += 1;
+  }
+  return { next, entries };
+}
+
+/**
+ * The gate after the run `run` begins a cover request, and that request's generation. Entries other runs
+ * left open belong to runs that have stopped (or to another worker running at the same time), whose answers
+ * this run will never settle; they become unresolved from this request on, so its fresh cover, or a later
+ * one's, ends them.
+ */
+export function beginCoverIn(gate: CoverGate, run: string): { gate: CoverGate; generation: number } {
+  const generation = gate.next;
+  const entries = gate.entries.map((entry) =>
+    entry.clearedFrom === null && entry.run !== run ? { ...entry, clearedFrom: generation } : entry,
+  );
+  entries.push({ generation, run, clearedFrom: null });
+  return { gate: { next: generation + 1, entries }, generation };
+}
+
+/**
+ * The gate after the request `generation` ended with `outcome` (see `CoverOutcome`). A fresh cover also
+ * ends every unresolved entry it comes after: the server accepted the account after those 403s. An
+ * unresolved request is ended only by a request that begins from now on, which comes after its 403 arrived.
+ */
+export function settleCoverIn(gate: CoverGate, generation: number, outcome: CoverOutcome): CoverGate {
+  if (outcome === "unresolved") {
+    const found = gate.entries.some((entry) => entry.generation === generation);
+    const entries = gate.entries.map((entry) =>
+      entry.generation === generation ? { ...entry, clearedFrom: gate.next } : entry,
+    );
+    // An entry that is missing still records the 403, so it holds covers back like any other.
+    if (!found) entries.push({ generation, run: "", clearedFrom: gate.next });
+    return { next: gate.next, entries };
+  }
+  return {
+    next: gate.next,
+    entries: gate.entries.filter(
+      (entry) =>
+        entry.generation !== generation &&
+        !(outcome === "fresh" && entry.clearedFrom !== null && entry.clearedFrom <= generation),
+    ),
+  };
+}
+
+/**
+ * Whether the gate holds cached covers back from the run `run`: an unresolved entry, or an entry another
+ * run left open. This run's own open requests don't count: it settles their answers itself, and tracks
+ * their 403s in memory while it classifies them.
+ */
+export function coverGateBlocks(gate: CoverGate, run: string): boolean {
+  return gate.entries.some((entry) => entry.clearedFrom !== null || entry.run !== run);
+}
 
 /**
  * Reads a stored record. 1.4.0 databases have no record, which reads as allowed. Records written by earlier
@@ -642,39 +763,52 @@ export class OfflineDb {
     return result;
   }
 
-  /** The time of the service worker's unresolved cover 403 (`UNRESOLVED_KEY`), or null when there is none. */
-  async getUnresolved(): Promise<number | null> {
-    const stored = (await this.read("state", (s) => s.get(UNRESOLVED_KEY))) as { at?: unknown } | undefined;
-    return typeof stored?.at === "number" ? stored.at : null;
-  }
-
-  /** Marks a cover 403 that arrived at `at` as unresolved; a later mark already stored is kept. */
-  markUnresolved(at: number): Promise<void> {
-    return this.write(["state"], (tx) => {
-      const store = tx.objectStore("state");
-      const read = store.get(UNRESOLVED_KEY);
-      read.onsuccess = () => {
-        const current = (read.result as { at?: unknown } | undefined)?.at;
-        if (typeof current === "number" && current >= at) return;
-        store.put({ key: UNRESOLVED_KEY, at });
-      };
-    });
+  /** The service worker's cover gate (`CoverGate`), with a legacy "unresolved" mark carried into it. */
+  async getCoverGate(): Promise<CoverGate> {
+    const store = (await this.db()).transaction("state", "readonly").objectStore("state");
+    const [stored, legacy] = await Promise.all([
+      request<unknown>(store.get(COVER_GATE_KEY)),
+      request<unknown>(store.get(LEGACY_UNRESOLVED_KEY)),
+    ]);
+    return coverGateOf(stored, legacy);
   }
 
   /**
-   * Ends the unresolved mark if it is older than `startedAt`, the time a request was sent that then got a
-   * fresh cover. The check and the delete share one transaction, so a mark set meanwhile by a newer 403
-   * survives a clear by an older request.
+   * Applies `change` to the cover gate in one readwrite transaction, which IndexedDB runs atomically against
+   * every other context, and returns the gate it wrote.
    */
-  clearUnresolved(startedAt: number): Promise<void> {
+  private changeCoverGate(change: (gate: CoverGate) => CoverGate): Promise<CoverGate> {
+    let result: CoverGate | null = null;
     return this.write(["state"], (tx) => {
       const store = tx.objectStore("state");
-      const read = store.get(UNRESOLVED_KEY);
-      read.onsuccess = () => {
-        const current = (read.result as { at?: unknown } | undefined)?.at;
-        if (typeof current === "number" && current < startedAt) store.delete(UNRESOLVED_KEY);
+      const gate = store.get(COVER_GATE_KEY);
+      const old = store.get(LEGACY_UNRESOLVED_KEY);
+      // The second request's success comes after the first's, so both results are in by then.
+      old.onsuccess = () => {
+        result = change(coverGateOf(gate.result, old.result));
+        store.put({ key: COVER_GATE_KEY, ...result });
+        if (old.result !== undefined) store.delete(LEGACY_UNRESOLVED_KEY);
       };
+    }).then(() => {
+      if (result === null) throw new Error("The cover gate wasn't written");
+      return result;
     });
+  }
+
+  /** Enters a cover request the run `run` is about to send (`beginCoverIn`); resolves with its generation. */
+  async beginCover(run: string): Promise<number> {
+    let generation = 0;
+    await this.changeCoverGate((gate) => {
+      const begun = beginCoverIn(gate, run);
+      generation = begun.generation;
+      return begun.gate;
+    });
+    return generation;
+  }
+
+  /** Records how the cover request `generation` ended (`settleCoverIn`). */
+  async settleCover(generation: number, outcome: CoverOutcome): Promise<void> {
+    await this.changeCoverGate((gate) => settleCoverIn(gate, generation, outcome));
   }
 
   /** Deletes everything downloaded for a novel: chapters, cover records and its whole-download record. */

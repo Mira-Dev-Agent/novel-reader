@@ -601,6 +601,21 @@ describe("observations sent to the worker", () => {
     expect(postMessage).toHaveBeenCalledWith({ type: DENIAL_MESSAGE, observation: "page:1" });
   });
 
+  it("still sends a page's observation to the worker when the channel is missing or throws", async () => {
+    const throwing: DenialChannel = {
+      post: () => {
+        throw new Error("closed");
+      },
+      listen: () => undefined,
+    };
+    for (const channel of [null, throwing]) {
+      const toWorker = vi.fn();
+      const denial = new Denial(memoryDenialBackend(), channel, () => false, toWorker);
+      await denial.reportDenied("page:1");
+      expect(toWorker).toHaveBeenCalledWith("page:1");
+    }
+  });
+
   it("does nothing without a controlling worker", () => {
     vi.stubGlobal("navigator", { serviceWorker: { controller: null } });
     expect(() => {
