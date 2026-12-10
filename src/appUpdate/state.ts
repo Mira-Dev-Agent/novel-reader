@@ -1,10 +1,10 @@
 /**
  * App update state shared by the update notice (under the top bar) and the Android app row in Settings.
  *
- * - The daily check runs only inside the app (a launch hint, hint.ts). Its attempts are recorded in
- *   localStorage, shared by every tab of the reader, and claimed under a cross-tab lock before the request is
- *   sent (see `checkDaily`): after a successful check the next one is due 24 hours later, after a failed or
- *   unfinished one an hour later. A newer version shows the notice; failures are silent.
+ * - The daily check runs only inside the app (a launch hint, hint.ts), at most once in 24 hours across every
+ *   tab of the reader: each attempt is recorded in localStorage and claimed under a cross-tab lock before its
+ *   request is sent (see `checkDaily`), and a failed attempt counts too. A newer version shows the notice;
+ *   failures are silent.
  * - Check for app update (Settings, inside the app) runs the same check on demand and shows its progress and
  *   result: the update prompt, "up to date" or an error.
  * - Settings always shows the newest published version and downloads it, inside the app or not.
@@ -16,7 +16,7 @@
  * dropped, so it can't bring back a notice the user has just dealt with.
  */
 import { useSyncExternalStore } from "react";
-import { isNewerThan, type AppManifest } from "@/shared/appUpdate.ts";
+import { isNewerThan, isReinstallable, type AppManifest } from "@/shared/appUpdate.ts";
 import { getAppHint } from "@/src/appUpdate/hint.ts";
 import {
   UpdateError,
@@ -29,19 +29,12 @@ import {
 import { webLocks } from "@/src/offline/locks.ts";
 
 /**
- * localStorage key of the last daily check attempt, `{ "at": <ms since the epoch>, "ok": <boolean> }`. `ok`
- * is false from the moment an attempt is claimed until it succeeds, so an attempt that failed or never
- * finished (the app was closed mid-request) counts as a failure.
+ * localStorage key of the last update check, `{ "at": <ms since the epoch> }`: when a daily check was claimed
+ * (whether it then succeeded, failed or never finished) or an on-demand check succeeded.
  */
 export const LAST_CHECK_KEY = "novel-reader-app-update-checked";
-/** Time from a successful check to the next daily one. */
+/** Time from one update check to the next automatic one. */
 export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
-/**
- * Time from a failed or unfinished check to the next attempt. Shorter than a day, so an update published
- * while the phone was offline still shows the same day, but long enough that a phone that stays offline
- * doesn't send a request each time the app comes back to the front.
- */
-export const FAILED_RETRY_MS = 60 * 60 * 1000;
 /** Web Lock held while a tab reads and claims the attempt record, so two tabs can't both claim one check. */
 export const CHECK_LOCK = "novel-reader-app-update-check";
 
@@ -99,12 +92,13 @@ const errorKind = (error: unknown): UpdateErrorKind => (error instanceof UpdateE
 
 interface CheckRecord {
   at: number;
-  ok: boolean;
 }
 
 /**
- * The record as this page last wrote it, used where localStorage can't be read or written (blocked site
- * data). The limits then hold for this page only, which still stops a retry on every visibility change.
+ * The record as this page last wrote it. It stands in for localStorage where storage can't be read (blocked
+ * site data), and covers a write that failed while reads still work (a full quota), where storage keeps
+ * answering with an older record. The limit then holds for this page alone, which still stops a check on
+ * every visibility change.
  */
 let memoryRecord: CheckRecord | null = null;
 
@@ -113,19 +107,32 @@ function parseRecord(raw: string | null): CheckRecord | null {
   try {
     const data = JSON.parse(raw) as unknown;
     if (typeof data !== "object" || data === null) return null;
-    const { at, ok } = data as { at?: unknown; ok?: unknown };
-    return typeof at === "number" && Number.isFinite(at) && typeof ok === "boolean" ? { at, ok } : null;
+    const { at } = data as { at?: unknown };
+    return typeof at === "number" && Number.isFinite(at) ? { at } : null;
   } catch {
     return null;
   }
 }
 
-function readRecord(): CheckRecord | null {
+/**
+ * The newest record that storage or this page's memory holds, as seen at `now`. Storage has other tabs'
+ * claims; memory has this page's own when storage refused the write. Records dated after `now` (from a clock
+ * that was later turned back) only count when there is nothing else, and then `isDue` ignores them.
+ */
+function readRecord(now: number): CheckRecord | null {
+  let stored: CheckRecord | null;
   try {
-    return parseRecord(localStorage.getItem(LAST_CHECK_KEY));
+    stored = parseRecord(localStorage.getItem(LAST_CHECK_KEY));
   } catch {
-    return memoryRecord;
+    stored = null;
   }
+  const records = [stored, memoryRecord].filter((record): record is CheckRecord => record !== null);
+  const past = records.filter((record) => record.at <= now);
+  const pool = past.length > 0 ? past : records;
+  return pool.reduce<CheckRecord | null>(
+    (newest, record) => (newest && newest.at >= record.at ? newest : record),
+    null,
+  );
 }
 
 function writeRecord(record: CheckRecord): void {
@@ -133,14 +140,14 @@ function writeRecord(record: CheckRecord): void {
   try {
     localStorage.setItem(LAST_CHECK_KEY, JSON.stringify(record));
   } catch {
-    // Kept in memory only (see memoryRecord).
+    // Kept in memory only (see memoryRecord and readRecord).
   }
 }
 
 /** Whether a daily check is due at `now`. A record in the future (a changed clock) doesn't block checks. */
 function isDue(record: CheckRecord | null, now: number): boolean {
   if (record === null || record.at > now) return true;
-  return now - record.at >= (record.ok ? CHECK_INTERVAL_MS : FAILED_RETRY_MS);
+  return now - record.at >= CHECK_INTERVAL_MS;
 }
 
 /**
@@ -154,7 +161,9 @@ let dailyRunning = false;
  * Runs the background check if the page is inside the app and a check is due (see `isDue`).
  *
  * The attempt is claimed before the request is sent: under the cross-tab lock, the record is read and, if a
- * check is due, overwritten with this attempt (`ok: false`). Another tab that wants to check waits for the
+ * check is due, overwritten with this attempt's time. The claim stands whatever the request's outcome, so a
+ * failed check (offline, an expired session) also waits a day; Check for app update stays available
+ * meanwhile. Another tab that wants to check waits for the
  * lock, then finds the claim and stops, so one due check sends one request however many tabs ask. The lock is
  * held only for that read and write, not for the request. Within this page `dailyRunning` stops load and
  * visibility events from starting a second check while one is out.
@@ -166,8 +175,8 @@ export async function checkDaily(now: number = Date.now()): Promise<void> {
   const startedAt = actionCount;
   try {
     const claimed = await webLocks().request(CHECK_LOCK, () => {
-      if (!isDue(readRecord(), now)) return Promise.resolve(false);
-      writeRecord({ at: now, ok: false });
+      if (!isDue(readRecord(now), now)) return Promise.resolve(false);
+      writeRecord({ at: now });
       return Promise.resolve(true);
     });
     if (!claimed) return;
@@ -175,10 +184,9 @@ export async function checkDaily(now: number = Date.now()): Promise<void> {
     try {
       manifest = await fetchLatest();
     } catch {
-      // The claim stays as a failed attempt, so the next one waits FAILED_RETRY_MS.
+      // The claim already counts as the day's check.
       return;
     }
-    writeRecord({ at: now, ok: true });
     // Something the user did while the request was out decides what shows now; this result is older.
     if (actionCount !== startedAt) return;
     set({ latest: { status: "ok", manifest } });
@@ -199,7 +207,7 @@ export async function checkNow(): Promise<void> {
   set({ phase: "checking", message: null, offer: null });
   try {
     const manifest = await fetchLatest();
-    writeRecord({ at: Date.now(), ok: true });
+    writeRecord({ at: Date.now() });
     set({ latest: { status: "ok", manifest } });
     if (isNewerThan(manifest, hint.code))
       set({ offer: { manifest, style: "prompt", installedCode: hint.code } });
@@ -264,14 +272,23 @@ export function confirmOffer(): Promise<void> {
 
 /**
  * The Settings download: the newest published version, offered in any browser. The version shown is
- * downloaded even when it is the installed one (a reinstall). If a different version was published
+ * downloaded even when it is the installed one (a reinstall), but not when it is older than the installed
+ * one; the Settings row doesn't offer it then (`canDownload`). If a different version was published
  * meanwhile, it is judged against the installed version where a launch hint names it: a newer one needs its
  * own confirmation, an older one (a release rolled back) isn't offered. Outside the app every version counts
  * as newer.
  */
 export function downloadLatest(): Promise<void> {
   const manifest = view.latest.manifest;
-  return manifest ? run(manifest, getAppHint()?.code ?? null, true) : Promise.resolve();
+  const installedCode = getAppHint()?.code ?? null;
+  return manifest && isReinstallable(manifest, installedCode)
+    ? run(manifest, installedCode, true)
+    : Promise.resolve();
+}
+
+/** Whether the Settings row offers `manifest` for download, given the installed version from the launch hint. */
+export function canDownload(manifest: AppManifest): boolean {
+  return isReinstallable(manifest, getAppHint()?.code ?? null);
 }
 
 /** Later: hides the offer until the next check finds it again. */

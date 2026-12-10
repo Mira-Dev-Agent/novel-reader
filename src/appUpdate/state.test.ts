@@ -52,7 +52,7 @@ describe("daily app update check across tabs", () => {
     const now = 1_800_000_000_000;
     await Promise.all([first.checkDaily(now), second.checkDaily(now)]);
     expect(latestRequests()).toHaveLength(1);
-    expect(JSON.parse(localStorage.getItem(first.LAST_CHECK_KEY) ?? "null")).toEqual({ at: now, ok: true });
+    expect(JSON.parse(localStorage.getItem(first.LAST_CHECK_KEY) ?? "null")).toEqual({ at: now });
   });
 
   it("doesn't start a second request while another tab's check is still out", async () => {
@@ -76,7 +76,7 @@ describe("daily app update check across tabs", () => {
     expect(latestRequests()).toHaveLength(1);
   });
 
-  it("keeps a failed attempt's back-off for every tab", async () => {
+  it("counts a failed attempt as the day's check in every tab", async () => {
     const first = await openTab();
     const second = await openTab();
     const now = 1_800_000_000_000;
@@ -84,7 +84,9 @@ describe("daily app update check across tabs", () => {
     await first.checkDaily(now);
     await second.checkDaily(now + 1000);
     expect(latestRequests()).toHaveLength(1);
-    await second.checkDaily(now + first.FAILED_RETRY_MS);
+    await second.checkDaily(now + first.CHECK_INTERVAL_MS - 1);
+    expect(latestRequests()).toHaveLength(1);
+    await second.checkDaily(now + first.CHECK_INTERVAL_MS);
     expect(latestRequests()).toHaveLength(2);
   });
 });

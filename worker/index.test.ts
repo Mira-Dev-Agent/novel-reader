@@ -435,6 +435,8 @@ describe("Android app download routes", () => {
     sha256: "ab".repeat(32),
     size: 4,
   };
+  /** What the app's updater sends with each APK request. */
+  const updater = { "x-library-updater": "1" };
   const serveBucket = (latest: string | null, apk: Uint8Array | null = new Uint8Array([1, 2, 3, 4])) => {
     s3 = (url) => {
       if (url === `${BUCKET_URL}/app/android/latest.json` && latest !== null)
@@ -457,14 +459,14 @@ describe("Android app download routes", () => {
 
   it("serves the APK as an Android package with its size, and HEAD without a body", async () => {
     serveBucket(null);
-    const res = await call("/api/app/android/apk");
+    const res = await call("/api/app/android/apk", { headers: updater });
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toBe("application/vnd.android.package-archive");
     expect(res.headers.get("content-length")).toBe("4");
     expect(res.headers.get("cache-control")).toBe("no-store");
     expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
 
-    const head = await call("/api/app/android/apk", { method: "HEAD" });
+    const head = await call("/api/app/android/apk", { method: "HEAD", headers: updater });
     expect(head.status).toBe(200);
     expect(head.headers.get("content-length")).toBe("4");
     expect(await head.text()).toBe("");
@@ -474,6 +476,7 @@ describe("Android app download routes", () => {
   it("serves the APK to the updater's same-origin fetch, never as an attachment", async () => {
     serveBucket(null);
     const fetchHeaders = {
+      ...updater,
       "sec-fetch-mode": "cors",
       "sec-fetch-dest": "empty",
       "sec-fetch-site": "same-origin",
@@ -515,7 +518,8 @@ describe("Android app download routes", () => {
   ])("refuses %s to the APK before reading the bucket", async (_name, headers) => {
     serveBucket(JSON.stringify(manifest));
     for (const method of ["GET", "HEAD"]) {
-      const res = await call("/api/app/android/apk", { method, headers });
+      // With the updater's header too, so only the Fetch Metadata check can refuse these.
+      const res = await call("/api/app/android/apk", { method, headers: { ...updater, ...headers } });
       expect(res.status).toBe(403);
       expect(res.headers.get("content-type")).toMatch(/^application\/json/);
       if (method === "GET") expect(await res.json()).toEqual({ error: "fetch_only" });
@@ -524,6 +528,27 @@ describe("Android app download routes", () => {
     expect((await call("/api/app/android/latest", { headers })).status).toBe(200);
     expect(s3Requests.map((r) => r.url)).toEqual([`${BUCKET_URL}/app/android/latest.json`]);
   });
+
+  it.each([
+    ["no Fetch Metadata", {}],
+    [
+      "a same-origin fetch",
+      { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "sec-fetch-site": "same-origin" },
+    ],
+    ["a navigation", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }],
+    ["another header value", { "x-library-updater": "yes" }],
+  ])(
+    "refuses an APK request without the updater's header (%s) before reading the bucket",
+    async (_name, headers) => {
+      serveBucket(null);
+      for (const method of ["GET", "HEAD"]) {
+        const res = await call("/api/app/android/apk", { method, headers });
+        expect(res.status, method).toBe(403);
+        if (method === "GET") expect(await res.json()).toEqual({ error: "fetch_only" });
+      }
+      expect(s3Requests).toHaveLength(0);
+    },
+  );
 
   it("answers other paths under /api/app with 404 and never asks the bucket", async () => {
     serveBucket(JSON.stringify(manifest));
@@ -568,11 +593,11 @@ describe("Android app download routes", () => {
   it("answers 404 for a missing object and 502 when S3 refuses the read", async () => {
     serveBucket(null, null);
     expect((await call("/api/app/android/latest")).status).toBe(404);
-    expect((await call("/api/app/android/apk")).status).toBe(404);
+    expect((await call("/api/app/android/apk", { headers: updater })).status).toBe(404);
     // A 4xx other than 403/404 (aws4fetch retries 5xx answers with backoff).
     s3 = () => new Response("<Error/>", { status: 400 });
     expect((await call("/api/app/android/latest")).status).toBe(502);
-    expect((await call("/api/app/android/apk")).status).toBe(502);
+    expect((await call("/api/app/android/apk", { headers: updater })).status).toBe(502);
   });
 
   it.each([

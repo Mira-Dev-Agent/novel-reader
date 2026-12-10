@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { handleAppRoute } from "../shared/appRoutes.ts";
 import { folderReader, sendResponse, webHeaders } from "./preview-app.ts";
 
 let base: string;
@@ -148,5 +149,25 @@ describe("preview response writer", () => {
     expect(headers.get("sec-fetch-mode")).toBe("navigate");
     expect(headers.get("x-many")).toBe("a, b");
     expect(headers.has("x-none")).toBe(false);
+  });
+
+  it("passes the updater header through to the APK route, as the preview middleware does", async () => {
+    await writeFile(path.join(root, "app", "android", "Library.apk"), "apk bytes");
+    // The same calls the local-content plugin makes for /api/app paths.
+    server = createServer((req, res) => {
+      void handleAppRoute(req.method ?? "GET", req.url ?? "", webHeaders(req.headers), folderReader(root))
+        .then((response) => (response ? sendResponse(res, response) : undefined))
+        .catch(() => {
+          res.destroy();
+        });
+    });
+    await new Promise<void>((resolve) => server?.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/api/app/android/apk`;
+    const withHeader = await fetch(url, { headers: { "x-library-updater": "1" } });
+    expect(withHeader.status).toBe(200);
+    expect(await withHeader.text()).toBe("apk bytes");
+    const without = await fetch(url);
+    expect(without.status).toBe(403);
+    expect(await without.json()).toEqual({ error: "fetch_only" });
   });
 });

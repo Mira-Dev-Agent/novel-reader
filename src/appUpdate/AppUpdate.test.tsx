@@ -2,13 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
-import {
-  CHECK_INTERVAL_MS,
-  FAILED_RETRY_MS,
-  LAST_CHECK_KEY,
-  checkDaily,
-  resetAppUpdate,
-} from "@/src/appUpdate/state.ts";
+import { CHECK_INTERVAL_MS, LAST_CHECK_KEY, checkDaily, resetAppUpdate } from "@/src/appUpdate/state.ts";
 import {
   fakeAppServer,
   manifestFor,
@@ -99,29 +93,51 @@ describe("app update notice", () => {
     await checkDaily(now);
     await checkDaily(now + CHECK_INTERVAL_MS - 1);
     expect(appRequests()).toEqual(["/api/app/android/latest"]);
-    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now, ok: true });
+    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now });
     await checkDaily(now + CHECK_INTERVAL_MS);
     expect(appRequests()).toHaveLength(2);
   });
 
-  it("waits an hour after a failed check instead of retrying on every visit", async () => {
+  it("counts a failed check as the day's automatic check", async () => {
     setAppHint({ version: "1.0.0", code: 10000 });
     const now = 1_800_000_000_000;
     server.next.latest = () => {
       throw new TypeError("Failed to fetch");
     };
     await checkDaily(now);
-    // The page becoming visible again soon after.
+    // The page becoming visible again, soon and much later the same day.
     await checkDaily(now + 1000);
-    await checkDaily(now + FAILED_RETRY_MS - 1);
+    await checkDaily(now + CHECK_INTERVAL_MS - 1);
     expect(appRequests()).toEqual(["/api/app/android/latest"]);
-    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now, ok: false });
-    await checkDaily(now + FAILED_RETRY_MS);
+    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now });
+    await checkDaily(now + CHECK_INTERVAL_MS);
     expect(appRequests()).toHaveLength(2);
-    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({
-      at: now + FAILED_RETRY_MS,
-      ok: true,
+  });
+
+  it("keeps the on-demand check available after a failed automatic one", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    renderApp();
+    await flush();
+    server.next.latest = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await act(() => checkDaily());
+    fireEvent.click(screen.getByRole("button", { name: t.checkForAppUpdate }));
+    await flush();
+    expect(screen.getByText(t.appUpdateTitle("1.1.0"))).toBeTruthy();
+  });
+
+  it("doesn't check again when storage takes reads but refuses writes", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    const now = 1_800_000_000_000;
+    // A record from two days ago, so a check is due; then every write fails (a full quota).
+    localStorage.setItem(LAST_CHECK_KEY, JSON.stringify({ at: now - 2 * CHECK_INTERVAL_MS }));
+    vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
+      throw new DOMException("full", "QuotaExceededError");
     });
+    await checkDaily(now);
+    await checkDaily(now + 1000);
+    expect(appRequests()).toEqual(["/api/app/android/latest"]);
   });
 
   it("sends one request when load and visibility ask together", async () => {
@@ -228,6 +244,16 @@ describe("Settings app row", () => {
     expect(saved).toEqual(["library-1.1.0.apk"]);
   });
 
+  it("doesn't offer a published version older than the installed one", async () => {
+    // Installed 1.2.0; the release was rolled back to 1.1.0 before Settings opened.
+    setAppHint({ version: "1.2.0", code: 10200 });
+    renderApp();
+    await flush();
+    expect(screen.queryByRole("button", { name: t.downloadApp("1.1.0") })).toBeNull();
+    expect(screen.getByText(t.appUpToDate)).toBeTruthy();
+    expect(saved).toEqual([]);
+  });
+
   it("doesn't offer an older version that replaced the one Settings showed", async () => {
     // Installed 1.1.0, Settings shows 1.2.0, then the release is rolled back to 1.0.0.
     setAppHint({ version: "1.1.0", code: 10100 });
@@ -241,7 +267,9 @@ describe("Settings app row", () => {
     await flush();
     expect(saved).toEqual([]);
     expect(screen.queryByText(t.appUpdateTitle("1.0.0"))).toBeNull();
-    expect(screen.getByText(t.appUpToDate)).toBeTruthy();
+    // Both the result notice and the Settings row, which no longer offers the older version.
+    expect(screen.getAllByText(t.appUpToDate)).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: t.downloadApp("1.0.0") })).toBeNull();
     expect(appRequests().filter((path) => path.endsWith("/apk"))).toEqual([]);
   });
 

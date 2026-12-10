@@ -89,12 +89,13 @@ are set.
 The same bucket holds the Android app's newest release under fixed keys: `app/android/Library.apk`, its
 `Library.apk.sha256` and `app/android/latest.json`, `{ version, versionCode, url, sha256, size }`. The
 Worker serves the manifest at `/api/app/android/latest` and the APK at `/api/app/android/apk`, behind the
-same sign-in and owner check as the rest of the API. The APK route answers only the app's own `fetch`: a
-browser navigation to it (opening the address, a link or a frame) is refused before the bucket is read,
-since that would save the file without the app's checksum check.
+same sign-in and owner check as the rest of the API. The APK route answers only the app's own `fetch`,
+which sends an `X-Library-Updater: 1` header that no navigation can add, and also checks the browser's Fetch
+Metadata where it is sent. Opening the address, a link or a frame is refused before the bucket is read, since
+the browser would save the file without the app's checksum check.
 
-Settings always offers the newest APK. Inside the Android app the reader also checks for an update once a day
-(an hour after a check that failed, shared by every open tab) and on request. It recognises the app by a `?app=<version>` launch parameter (app 1.1.0 and later) or, for
+Settings offers the newest APK, unless the app reports a newer installed version. Inside the Android app the reader also checks for an update once a day
+(across every open tab, and counting a check that failed) and on request. It recognises the app by a `?app=<version>` launch parameter (app 1.1.0 and later) or, for
 app 1.0.0, by the app's `android-app://<package>/` referrer. The referrer is only recognised when the build
 sets `VITE_ANDROID_PACKAGE` to the app's package name; the deploy takes it from the `ANDROID_PACKAGE` variable
 of the `production` environment, so it stays out of the repository. Every download is checked against the

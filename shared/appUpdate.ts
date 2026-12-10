@@ -21,6 +21,12 @@ export const APP_APK_KEY = "app/android/Library.apk";
 export const APP_LATEST_PATH = "/api/app/android/latest";
 /** Route that serves the APK; the manifest's `url` must be exactly this. */
 export const APP_APK_PATH = "/api/app/android/apk";
+/**
+ * Request header (and its value) the app's updater sends with every APK request. The APK route answers only
+ * requests that carry it: a page can add it to a `fetch`, but no navigation, link, frame or form can.
+ */
+export const APP_UPDATER_HEADER = "x-library-updater";
+export const APP_UPDATER_VALUE = "1";
 /** Largest APK the manifest may announce: 64 MiB. */
 export const MAX_APK_SIZE = 64 * 1024 * 1024;
 
@@ -100,4 +106,13 @@ export function parseAppManifest(data: unknown): ManifestResult {
  */
 export function isNewerThan(manifest: AppManifest, installedCode: number | null): boolean {
   return installedCode === null || manifest.versionCode > installedCode;
+}
+
+/**
+ * Whether `manifest` may be downloaded on the user's explicit request (the Settings download): a newer
+ * version, or the installed one again (a reinstall), but never an older one, which Android would refuse as a
+ * downgrade anyway. With no installed version known (an ordinary browser tab), any valid manifest may.
+ */
+export function isReinstallable(manifest: AppManifest, installedCode: number | null): boolean {
+  return installedCode === null || manifest.versionCode >= installedCode;
 }

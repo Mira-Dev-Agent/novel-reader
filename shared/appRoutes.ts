@@ -6,9 +6,13 @@
  * Two literal routes, each mapped to one constant bucket key, so no request can name another object:
  * - `GET /api/app/android/latest`: `app/android/latest.json`, checked with `parseAppManifest` before it is
  *   served; a manifest that fails the check answers 502 instead of reaching the app.
- * - `GET /api/app/android/apk`: `app/android/Library.apk`, as an Android package with its size, only to a
- *   script's same-origin `fetch` (see `isScriptFetch`). The app checks those bytes against the manifest before
- *   saving them; a browser navigation to the route would save the file unchecked, so it is refused.
+ * - `GET /api/app/android/apk`: `app/android/Library.apk`, as an Android package with its size, only to
+ *   requests that carry the updater's header (`APP_UPDATER_HEADER`) and whose Fetch Metadata, where the browser
+ *   sends it, describes a same-origin script fetch (see `isUpdaterFetch`). The app checks the bytes against
+ *   the manifest before saving them; a browser navigation to the route would hand them to the browser's
+ *   download unchecked, and since a navigation can't add a request header, it is refused. This only stops
+ *   the route from being opened as a page or link: a script running on the reader's own origin can still read
+ *   the bytes, as it can any other `/api` answer.
  * Both accept GET and HEAD only and send `Cache-Control: no-store`, so a replaced APK or manifest is never
  * answered from a cache. Any other path under `/api/app` answers 404. Callers run their own sign-in check
  * before handing a request here.
@@ -18,6 +22,8 @@ import {
   APP_APK_PATH,
   APP_LATEST_KEY,
   APP_LATEST_PATH,
+  APP_UPDATER_HEADER,
+  APP_UPDATER_VALUE,
   parseAppManifest,
 } from "@/shared/appUpdate.ts";
 
@@ -96,17 +102,21 @@ async function serveLatest(head: boolean, read: ObjectReader): Promise<Response>
 }
 
 /**
- * Whether a request is a script's same-origin `fetch`, judged by the Fetch Metadata headers browsers send:
+ * Whether a request comes from the app's updater. It must carry `APP_UPDATER_HEADER` with its value: a
+ * navigation (address bar, link, `<a download>`, frame, form) can't set a request header, so this holds in
+ * every browser, including those that send no Fetch Metadata. The Fetch Metadata headers, where present, must
+ * also describe a same-origin script fetch:
  * - `Sec-Fetch-Mode: navigate` (or the older `nested-navigate`) is an address-bar visit, a link, a form or a
  *   frame load, `<a download>` included; the browser hands such an answer straight to its download, which
  *   would save whatever the bucket holds without the app's size and checksum check;
  * - `Sec-Fetch-Dest` other than `empty` is a load as a document, frame, embed or other subresource, which can
  *   end in a download as well;
  * - `Sec-Fetch-Site` other than `same-origin` is a request started by another site.
- * A missing header doesn't count against the request: clients outside a browser (and browsers too old to send
- * Fetch Metadata) send none, and they read the response as bytes rather than handing it to an installer.
+ * Missing Fetch Metadata doesn't count against the request (older browsers send none); the updater header
+ * still has to be there.
  */
-function isScriptFetch(headers: Headers): boolean {
+function isUpdaterFetch(headers: Headers): boolean {
+  if (headers.get(APP_UPDATER_HEADER) !== APP_UPDATER_VALUE) return false;
   const mode = headers.get("sec-fetch-mode");
   const dest = headers.get("sec-fetch-dest");
   const site = headers.get("sec-fetch-site");
@@ -131,7 +141,7 @@ async function serveApk(head: boolean, read: ObjectReader): Promise<Response> {
 
 /**
  * Answers an app download route, or returns null when `path` isn't under `/api/app/`, so the caller can try
- * its other routes. `headers` are the request's; the APK route reads their Fetch Metadata. A reader that
+ * its other routes. `headers` are the request's; the APK route reads the updater header and Fetch Metadata. A reader that
  * throws answers 502, as an unreachable store would.
  */
 export async function handleAppRoute(
@@ -146,7 +156,7 @@ export async function handleAppRoute(
   const head = method === "HEAD";
   // Refused before the object is read, so a navigation never opens the APK. The error isn't `forbidden`,
   // which the app reads as the owner denial: this refusal says nothing about the account.
-  if (path === APP_APK_PATH && !isScriptFetch(headers)) return json(403, { error: "fetch_only" }, head);
+  if (path === APP_APK_PATH && !isUpdaterFetch(headers)) return json(403, { error: "fetch_only" }, head);
   try {
     return path === APP_LATEST_PATH ? await serveLatest(head, read) : await serveApk(head, read);
   } catch {

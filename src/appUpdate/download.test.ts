@@ -62,6 +62,8 @@ describe("verified app download", () => {
     expect(phases).toEqual(["checking", "downloading", "verifying"]);
     expect(saved).toEqual([{ name: "library-1.1.0.apk", bytes: APK_A }]);
     expect(server.requests).toEqual(["/api/app/android/latest", "/api/app/android/apk"]);
+    // The APK route answers only requests that carry the updater's header.
+    expect(server.apkHeaders.map((headers) => headers.get("x-library-updater"))).toEqual(["1"]);
   });
 
   it("downloads nothing when the manifest already names another version", async () => {
@@ -162,6 +164,19 @@ describe("verified app download", () => {
       const outcome = await runUpdate(B_120, 10100, deps(), { reinstall: true });
       expect(outcome).toEqual({ kind: "dropped", manifest: C_100 });
       expect(server.requests).toEqual(["/api/app/android/latest"]);
+    });
+
+    it("never downloads a version older than the installed one", async () => {
+      // Installed 1.2.0; the release was rolled back to 1.1.0 before Settings loaded it.
+      const outcome = await runUpdate(A_110, 10200, deps(), { reinstall: true });
+      expect(outcome).toEqual({ kind: "dropped", manifest: A_110 });
+      expect(server.requests).toEqual(["/api/app/android/latest"]);
+    });
+
+    it("downloads any version in an ordinary browser, where the installed one is unknown", async () => {
+      const outcome = await runUpdate(A_110, null, deps(), { reinstall: true });
+      await settle();
+      expect(outcome).toEqual({ kind: "saved", manifest: A_110 });
     });
 
     it("still asks again for a newer version published meanwhile", async () => {

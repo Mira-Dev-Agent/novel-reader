@@ -16,8 +16,11 @@
 import {
   APP_APK_PATH,
   APP_LATEST_PATH,
+  APP_UPDATER_HEADER,
+  APP_UPDATER_VALUE,
   MAX_APK_SIZE,
   isNewerThan,
+  isReinstallable,
   parseAppManifest,
   type AppManifest,
 } from "@/shared/appUpdate.ts";
@@ -59,14 +62,15 @@ export class UpdateError extends Error {
 /**
  * Sends one GET to an app route under a deadline, classifies refusals and errors, and runs `read` on a 2xx
  * answer (inside the deadline, so a stalled body times out too). Once `read` finishes, the answer clears a
- * denial recorded before the request was sent, as any authorised `/api` answer does.
+ * denial recorded before the request was sent, as any authorised `/api` answer does. `headers` are sent
+ * with the request.
  *
  * `outer` aborts the request from outside (an owner denial during an update, see `watchDenial`); the
  * rejection is then the signal's reason, unchanged.
  */
 async function request(
   path: string,
-  accept: string,
+  headers: Record<string, string>,
   timeoutMs: number,
   read: (response: Response) => Promise<void>,
   outer?: AbortSignal,
@@ -79,7 +83,7 @@ async function request(
       let response: Response;
       try {
         response = await fetch(path, {
-          headers: { accept },
+          headers,
           credentials: "same-origin",
           redirect: "manual",
           cache: "no-store",
@@ -126,7 +130,7 @@ export async function fetchLatest(signal?: AbortSignal): Promise<AppManifest> {
   let text = "";
   await request(
     APP_LATEST_PATH,
-    "application/json",
+    { accept: "application/json" },
     LATEST_TIMEOUT_MS,
     async (response) => {
       text = await response.text();
@@ -193,7 +197,8 @@ export async function fetchVerifiedApk(
   let bytes = new Uint8Array(0);
   await request(
     APP_APK_PATH,
-    APK_TYPE,
+    // The APK route answers only requests carrying the updater's header (shared/appRoutes.ts).
+    { accept: APK_TYPE, [APP_UPDATER_HEADER]: APP_UPDATER_VALUE },
     APK_TIMEOUT_MS,
     async (response) => {
       // A declared length that already disagrees ends the download before the body is read. With a content
@@ -263,9 +268,9 @@ export interface UpdateDeps {
 
 export interface UpdateOptions {
   /**
-   * The user picked the offered version itself (the Settings download), so it is downloaded even when it
-   * isn't newer than the installed app: a reinstall of the same version, or whatever Android then decides
-   * about an older one. A different version published meanwhile is still judged against the installed code.
+   * The user picked the offered version itself (the Settings download), so it is downloaded when it is the
+   * installed version as well as when it is newer (`isReinstallable`); an older one is still dropped. A
+   * different version published meanwhile is judged against the installed code as usual.
    */
   reinstall?: boolean;
 }
@@ -318,7 +323,7 @@ function watchDenial(): { signal: AbortSignal; check: () => void; stop: () => vo
  * 1. The manifest is read again first. If its version changed since the offer was shown, nothing is
  *    downloaded: a version that is still newer comes back as `reprompt`, otherwise `dropped`. Only the
  *    version the user confirmed is ever downloaded. The same version is downloaded if it is newer than the
- *    installed one, or with `reinstall`.
+ *    installed one, or, with `reinstall`, if it is the installed one.
  * 2. The APK is downloaded and checked against that fresh manifest.
  * 3. On a mismatch (the APK was replaced between reading the manifest and downloading it), the manifest is
  *    read once more. The same version means the download is retried once, and a second mismatch fails with
@@ -342,8 +347,10 @@ export async function runUpdate(
     let latest = await fetchLatest(denial.signal);
     denial.check();
     if (latest.versionCode !== offer.versionCode) return settle(latest);
-    if (!options.reinstall && !isNewerThan(latest, installedCode))
-      return { kind: "dropped", manifest: latest };
+    const allowed = options.reinstall
+      ? isReinstallable(latest, installedCode)
+      : isNewerThan(latest, installedCode);
+    if (!allowed) return { kind: "dropped", manifest: latest };
 
     for (let attempt = 0; ; attempt += 1) {
       deps.onPhase("downloading");
