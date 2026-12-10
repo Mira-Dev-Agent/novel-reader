@@ -102,6 +102,20 @@ describe("app launch hint", () => {
     }
   });
 
+  it("trims whitespace around the configured package name, such as a stored value's trailing newline", () => {
+    for (const androidPackage of [`${PACKAGE}\n`, `${PACKAGE}\r\n`, `  ${PACKAGE}\t`]) {
+      const s = sources("https://r.example.test/", REFERRER);
+      expect(detectAppHint({ ...s.src, androidPackage })?.version, JSON.stringify(androidPackage)).toBe(
+        "1.0.0",
+      );
+    }
+    // Still checked as a package name once trimmed.
+    for (const androidPackage of ["\n", " reader\n", "test..reader\n"]) {
+      const s = sources("https://r.example.test/", `android-app://${androidPackage.trim()}/`);
+      expect(detectAppHint({ ...s.src, androidPackage }), JSON.stringify(androidPackage)).toBeNull();
+    }
+  });
+
   it("matches the configured package exactly", () => {
     expect(detectAppHint(sources("https://r.example.test/", `android-app://${PACKAGE}x/`).src)).toBeNull();
   });

@@ -97,8 +97,9 @@ the browser would save the file without the app's checksum check.
 Settings offers the newest APK, unless the app reports a newer installed version. Inside the Android app the reader also checks for an update once a day
 (across every open tab, and counting a check that failed) and on request. It recognises the app by a `?app=<version>` launch parameter (app 1.1.0 and later) or, for
 app 1.0.0, by the app's `android-app://<package>/` referrer. The referrer is only recognised when the build
-sets `VITE_ANDROID_PACKAGE` to the app's package name; the deploy takes it from the `ANDROID_PACKAGE` variable
-of the `production` environment, so it stays out of the repository. Every download is checked against the
+sets `VITE_ANDROID_PACKAGE` to the app's package name; the deploy takes it from the `ANDROID_PACKAGE` secret
+of the `production` environment (a secret, so the run log masks it), so it stays out of the repository and
+the public logs. Surrounding whitespace in the value, such as a trailing newline, is ignored. Every download is checked against the
 manifest's size and SHA-256 before it is saved, and Android installs it only over an app signed with the same
 key.
 

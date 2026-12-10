@@ -43,10 +43,12 @@ jobs:
       - run: npm ci
       - run: npm run check
       # The Android app's package name lets the app recognise launches from app 1.0.0 by their referrer; it
-      # is kept out of the repository, like the Worker's ASSETLINKS_PACKAGE.
+      # is kept out of the repository, like the Worker's ASSETLINKS_PACKAGE. It is a secret, not a variable,
+      # because the run log prints the values of variables in a step's env; the runner masks secrets. Never
+      # echo it. The app trims surrounding whitespace from it (src/appUpdate/hint.ts).
       - run: npm run build
         env:
-          VITE_ANDROID_PACKAGE: ${{ vars.ANDROID_PACKAGE }}
+          VITE_ANDROID_PACKAGE: ${{ secrets.ANDROID_PACKAGE }}
       - name: Deploy the Worker
         run: npx wrangler deploy
         env:

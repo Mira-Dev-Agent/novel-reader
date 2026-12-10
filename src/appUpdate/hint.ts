@@ -41,7 +41,10 @@ export interface HintSources {
   href: string;
   referrer: string;
   storage: Pick<Storage, "getItem" | "setItem"> | null;
-  /** The Android app's package name, whose `android-app://` referrer marks a 1.0.0 launch. */
+  /**
+   * The Android app's package name, whose `android-app://` referrer marks a 1.0.0 launch. Surrounding
+   * whitespace is ignored.
+   */
   androidPackage: string | undefined;
   /** Replaces the current address without a navigation (`history.replaceState`). */
   replaceUrl: (url: string) => void;
@@ -85,7 +88,9 @@ export function detectAppHint(sources: HintSources): AppHint | null {
   }
   const stored = readStored(sources.storage);
   if (stored) return stored;
-  const pkg = sources.androidPackage;
+  // The build value comes from a stored setting that may carry surrounding whitespace (a trailing newline),
+  // so it is trimmed before it is checked as a package name and compared with the referrer.
+  const pkg = sources.androidPackage?.trim();
   if (
     pkg !== undefined &&
     PACKAGE_PATTERN.test(pkg) &&
