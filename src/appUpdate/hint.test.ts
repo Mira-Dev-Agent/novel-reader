@@ -118,6 +118,20 @@ describe("app launch hint", () => {
 
   it("matches the configured package exactly", () => {
     expect(detectAppHint(sources("https://r.example.test/", `android-app://${PACKAGE}x/`).src)).toBeNull();
+    expect(detectAppHint(sources("https://r.example.test/", `android-app://${PACKAGE}x`).src)).toBeNull();
+    expect(detectAppHint(sources("https://r.example.test/", `android-app://${PACKAGE}.x`).src)).toBeNull();
+  });
+
+  it("accepts the app's referrer with or without a trailing slash or path", () => {
+    for (const referrer of [
+      `android-app://${PACKAGE}`,
+      `android-app://${PACKAGE}/`,
+      `android-app://${PACKAGE}/x`,
+    ]) {
+      expect(detectAppHint(sources("https://r.example.test/", referrer).src)?.version, referrer).toBe(
+        "1.0.0",
+      );
+    }
   });
 
   it("still detects the hint when storage is blocked", () => {

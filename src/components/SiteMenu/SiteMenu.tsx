@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { DOWNLOADS_PATH, Link, usePath } from "@/src/lib/router.tsx";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { useLibrary } from "@/src/state/library.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
@@ -126,16 +127,19 @@ export function SiteMenu({
                 )}
               </ul>
             </li>
-            <li>
-              <Link
-                className={styles.item}
-                href={DOWNLOADS_PATH}
-                aria-current={path === DOWNLOADS_PATH ? "page" : undefined}
-              >
-                <Icon d={ICONS.download} />
-                {t.downloads}
-              </Link>
-            </li>
+            {/* Downloads are only offered inside the Android app (offline/enabled.ts). */}
+            {downloadsEnabled() && (
+              <li>
+                <Link
+                  className={styles.item}
+                  href={DOWNLOADS_PATH}
+                  aria-current={path === DOWNLOADS_PATH ? "page" : undefined}
+                >
+                  <Icon d={ICONS.download} />
+                  {t.downloads}
+                </Link>
+              </li>
+            )}
           </ul>
         </nav>
         {children}

@@ -64,6 +64,7 @@ import {
   type NovelRecord,
   type OfflineDb,
 } from "@/src/offline/db.ts";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { coverLockName, downloadLockName, webLocks, type LockManagerLike } from "@/src/offline/locks.ts";
 import { needsDownload, partKey, type StoredLangs } from "@/src/offline/status.ts";
 
@@ -1204,9 +1205,19 @@ function parseMessage(data: unknown): DownloadMessage | null {
   return null;
 }
 
-/** A novel's downloads, re-rendering when they change. */
+const noSubscription = (): (() => void) => () => undefined;
+const noDownloads = (): NovelDownloads => EMPTY;
+
+/**
+ * A novel's downloads, re-rendering when they change. Outside the Android app (offline/enabled.ts) it neither
+ * subscribes nor calls `downloads.get`, whose first call starts a database read, and always answers EMPTY.
+ */
 export function useNovelDownloads(slug: string): NovelDownloads {
-  return useSyncExternalStore(downloads.subscribe, () => downloads.get(slug));
+  const enabled = downloadsEnabled();
+  return useSyncExternalStore(
+    enabled ? downloads.subscribe : noSubscription,
+    enabled ? () => downloads.get(slug) : noDownloads,
+  );
 }
 
 /** A counter that moves whenever any download changes. */

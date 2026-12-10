@@ -3,10 +3,21 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_VERSION } from "@/shared/schema.ts";
 import { clearContentCache } from "@/src/lib/content.ts";
-import { strings } from "@/src/lib/i18n.ts";
+import { APP_NAME, strings } from "@/src/lib/i18n.ts";
 import { Denial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { store } from "@/src/state/store.ts";
 import { App } from "@/src/app/App.tsx";
+import { setAppHint } from "@/src/appUpdate/hint.ts";
+
+// Unless a test says otherwise, the page runs inside the Android app, where downloads and stored copies are
+// available (offline/enabled.ts).
+const IN_APP = { version: "1.1.0", code: 10100 };
+beforeEach(() => {
+  setAppHint(IN_APP);
+});
+afterEach(() => {
+  setAppHint(null);
+});
 
 const t = strings("en");
 let probe: () => Response;
@@ -59,6 +70,38 @@ describe("App while the account is refused", () => {
     await vi.waitFor(() => {
       expect(requests).toContain("/api/content/library.json");
     });
+  });
+});
+
+describe("App outside the Android app", () => {
+  it("shows the denial without mentioning downloads", async () => {
+    setAppHint(null);
+    await act(async () => {
+      render(<App />);
+      await Promise.resolve();
+    });
+    expect(screen.getByText(t.deniedWeb)).toBeTruthy();
+    expect(screen.getByRole("button", { name: t.useAnotherAccount })).toBeTruthy();
+  });
+
+  it("shows the library at /downloads, and the Downloads page inside the app", async () => {
+    const allowed = new Denial(memoryDenialBackend({ generation: 1, denied: false }));
+    await allowed.ready();
+    setDenial(allowed);
+    history.replaceState(null, "", "/downloads");
+    setAppHint(null);
+    const first = render(<App />);
+    await vi.waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name: APP_NAME })).toBeTruthy();
+    });
+    expect(screen.queryByRole("heading", { level: 1, name: t.downloads })).toBeNull();
+    first.unmount();
+    setAppHint(IN_APP);
+    render(<App />);
+    await vi.waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name: t.downloads })).toBeTruthy();
+    });
+    history.replaceState(null, "", "/");
   });
 });
 

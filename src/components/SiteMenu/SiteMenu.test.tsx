@@ -5,6 +5,17 @@ import { SCHEMA_VERSION, type Library } from "@/shared/schema.ts";
 import { navigate } from "@/src/lib/router.tsx";
 import { LibraryContext } from "@/src/state/library.ts";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
+import { setAppHint } from "@/src/appUpdate/hint.ts";
+
+// Unless a test says otherwise, the page runs inside the Android app, where downloads and stored copies are
+// available (offline/enabled.ts).
+const IN_APP = { version: "1.1.0", code: 10100 };
+beforeEach(() => {
+  setAppHint(IN_APP);
+});
+afterEach(() => {
+  setAppHint(null);
+});
 
 const library: Library = {
   schemaVersion: SCHEMA_VERSION,
@@ -106,6 +117,14 @@ describe("site menu", () => {
     expect(document.activeElement).toBe(close);
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(last);
+  });
+
+  it("has no Downloads link outside the Android app", () => {
+    setAppHint(null);
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(within(menu()).getByRole("link", { name: "Home" })).toBeTruthy();
+    expect(within(menu()).queryByRole("link", { name: "Downloads" })).toBeNull();
   });
 
   it("says when the library couldn't load", () => {
