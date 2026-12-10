@@ -1,6 +1,12 @@
 /**
- * Content proxy: `GET /api/content/<key>` reads the object from the private S3 bucket with a read-only key
- * and returns it. Only keys passing `isContentKey` are requested, so nothing else in the bucket is reachable.
+ * Content proxy: `GET /api/content/<key>` reads the object from the private S3 bucket and returns it. Only
+ * keys passing `isContentKey` are requested, so nothing else in the bucket is reachable.
+ *
+ * The bucket is read in one of two ways (`ContentSource`, chosen by the `CONTENT_SOURCE` setting in index.ts):
+ * - `key`: requests signed in the Worker with the read-only IAM key in its secrets;
+ * - `signer`: a presigned URL from the signer Lambda (signer.ts), so the Worker holds no AWS credential.
+ *   A URL S3 refuses with 403 is dropped and signed once more before the answer counts as "not found",
+ *   since an expired or revoked signature also answers 403. A signer failure answers 503, a temporary error.
  *
  * Responses are `private, no-cache`: the browser keeps a copy but revalidates it each time, sending the
  * ETag back as `If-None-Match`, which S3 answers with 304 when the file hasn't changed.
@@ -8,6 +14,7 @@
 import { AwsClient } from "aws4fetch";
 import { isContentKey } from "@/shared/content.ts";
 import { json } from "@/worker/http.ts";
+import { forgetSignedUrl, signedUrl, type SignerConfig } from "@/worker/signer.ts";
 
 export interface S3Config {
   accessKeyId: string;
@@ -16,13 +23,55 @@ export interface S3Config {
   region: string;
 }
 
+/** How the bucket is read; see the file summary. `misconfigured` answers 500 without contacting S3. */
+export type ContentSource =
+  | { mode: "key"; s3: S3Config }
+  | { mode: "signer"; signer: SignerConfig; assertion: string }
+  | { mode: "misconfigured" };
+
 const PASS_HEADERS = ["etag", "last-modified", "content-length"];
 
 /**
  * Sends a signed request for one bucket object. Returns S3's response, or the reply to send instead when the
- * bucket settings are invalid (500) or S3 can't be reached (502).
+ * settings are invalid (500), the signer can't sign (503) or S3 can't be reached (502). `method` is the S3
+ * operation actually performed, which is also what the signer signs.
  */
 export async function fetchS3Object(
+  key: string,
+  method: "GET" | "HEAD",
+  headers: Record<string, string>,
+  source: ContentSource,
+): Promise<{ upstream: Response } | { reply: Response }> {
+  if (source.mode === "misconfigured") return { reply: json(500, { error: "misconfigured" }) };
+  if (source.mode === "signer") return fetchSigned(key, method, headers, source.signer, source.assertion);
+  return fetchWithKey(key, method, headers, source.s3);
+}
+
+async function fetchSigned(
+  key: string,
+  method: "GET" | "HEAD",
+  headers: Record<string, string>,
+  signer: SignerConfig,
+  assertion: string,
+): Promise<{ upstream: Response } | { reply: Response }> {
+  // Two attempts at most: the second only after S3 refused the first URL with 403.
+  for (let attempt = 1; ; attempt++) {
+    const signed = await signedUrl(signer, key, method, assertion);
+    if (!signed.ok) return { reply: json(503, { error: "upstream_unavailable" }) };
+    let upstream: Response;
+    try {
+      // The URL is used exactly as signed; a redirect is never followed, and counts as an unexpected answer.
+      upstream = await fetch(signed.url, { method, headers, redirect: "manual" });
+    } catch {
+      return { reply: json(502, { error: "upstream_unavailable" }) };
+    }
+    if (upstream.status !== 403 || attempt === 2) return { upstream };
+    await upstream.body?.cancel();
+    forgetSignedUrl(signer, key, method);
+  }
+}
+
+async function fetchWithKey(
   key: string,
   method: "GET" | "HEAD",
   headers: Record<string, string>,
@@ -50,14 +99,14 @@ export async function fetchS3Object(
   }
 }
 
-export async function serveContent(key: string, request: Request, config: S3Config): Promise<Response> {
+export async function serveContent(key: string, request: Request, source: ContentSource): Promise<Response> {
   if (!isContentKey(key)) return json(404, { error: "not_found" });
   const headers: Record<string, string> = {};
   const ifNoneMatch = request.headers.get("if-none-match");
   if (ifNoneMatch) headers["if-none-match"] = ifNoneMatch;
 
   // HEAD is forwarded as HEAD so a metadata check doesn't transfer the object.
-  const fetched = await fetchS3Object(key, request.method === "HEAD" ? "HEAD" : "GET", headers, config);
+  const fetched = await fetchS3Object(key, request.method === "HEAD" ? "HEAD" : "GET", headers, source);
   if ("reply" in fetched) return fetched.reply;
   const upstream = fetched.upstream;
 

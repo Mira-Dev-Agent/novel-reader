@@ -5,14 +5,18 @@
  * still verifies the signed token Access adds (`Cf-Access-Jwt-Assertion`) on every API request, so the API
  * stays closed if the Access application is ever misconfigured or the Worker is reached another way:
  * - RS256 signature against the team's published keys (cached in memory, refetched for an unknown key id);
- * - issuer is the team domain and the audience includes the application's AUD tag;
- * - not expired and not used before its start time (60 s clock leeway);
- * - the email belongs to the owner list.
+ * - the claim rules in shared/accessJwt.ts `checkClaims`: issuer is the team domain, the audience (a string or
+ *   an array of strings) includes the application's AUD tag, `exp` is required and `nbf` honoured with 60 s
+ *   of leeway, malformed values fail, and the email belongs to the owner list.
  *
  * The outcome tells three failures apart, so the app can react to each: no valid token (sign in again), a
  * valid token for an account that isn't an owner (no access), and signing keys that couldn't be fetched (a
  * temporary server problem, worth retrying).
  */
+// The decoders and claim rules are the signer's (strict base64url and UTF-8), so the Worker and the signer
+// accept exactly the same assertions and a cached signer URL never outlives that agreement.
+import { checkClaims, decodeJwtJson } from "@/shared/accessJwt.ts";
+import { base64UrlDecode } from "@/shared/signerChannel.ts";
 
 export interface AccessConfig {
   /** Team domain with scheme, e.g. `https://<team>.cloudflareaccess.com`. */
@@ -27,7 +31,6 @@ interface Jwk extends JsonWebKey {
   kid?: string;
 }
 
-const LEEWAY_SECONDS = 60;
 const KEY_TTL_MS = 60 * 60 * 1000;
 
 let keyCache: { team: string; fetchedAt: number; keys: Map<string, CryptoKey> } | null = null;
@@ -35,21 +38,6 @@ let keyCache: { team: string; fetchedAt: number; keys: Map<string, CryptoKey> } 
 /** Clears cached signing keys; used by tests. */
 export function resetAccessKeys(): void {
   keyCache = null;
-}
-
-function base64UrlDecode(part: string): Uint8Array {
-  const base64 = part
-    .replace(/-/g, "+")
-    .replace(/_/g, "/")
-    .padEnd(Math.ceil(part.length / 4) * 4, "=");
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-function decodeJson(part: string): unknown {
-  return JSON.parse(new TextDecoder().decode(base64UrlDecode(part)));
 }
 
 async function fetchKeys(team: string): Promise<Map<string, CryptoKey>> {
@@ -99,7 +87,10 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
   const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
   let header: { alg?: unknown; kid?: unknown };
   try {
-    header = decodeJson(headerPart) as { alg?: unknown; kid?: unknown };
+    const decoded = decodeJwtJson(headerPart);
+    // A header that is valid JSON but not an object (e.g. `null`) is as malformed as one that isn't JSON.
+    if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return UNAUTHENTICATED;
+    header = decoded;
   } catch {
     return UNAUTHENTICATED;
   }
@@ -112,33 +103,25 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
     return { ok: false, reason: "unavailable" };
   }
   if (!key) return UNAUTHENTICATED;
+  const signature = base64UrlDecode(signaturePart);
+  if (!signature) return UNAUTHENTICATED;
   try {
     const valid = await crypto.subtle.verify(
       "RSASSA-PKCS1-v1_5",
       key,
-      base64UrlDecode(signaturePart),
+      signature,
       new TextEncoder().encode(`${headerPart}.${payloadPart}`),
     );
     if (!valid) return UNAUTHENTICATED;
-    const claims = decodeJson(payloadPart) as {
-      iss?: unknown;
-      aud?: unknown;
-      exp?: unknown;
-      nbf?: unknown;
-      email?: unknown;
-    };
-    const now = Date.now() / 1000;
-    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (claims.iss !== team || !audiences.includes(config.audience)) return UNAUTHENTICATED;
-    if (typeof claims.exp !== "number" || claims.exp + LEEWAY_SECONDS < now) return UNAUTHENTICATED;
-    if (typeof claims.nbf === "number" && claims.nbf - LEEWAY_SECONDS > now) return UNAUTHENTICATED;
-    if (typeof claims.email !== "string") return UNAUTHENTICATED;
-    const email = claims.email.toLowerCase();
-    const owners = config.ownerEmails
-      .split(",")
-      .map((e) => e.trim().toLowerCase())
-      .filter(Boolean);
-    return owners.includes(email) ? { ok: true, email } : { ok: false, reason: "not_owner" };
+    // The same claim rules as the signer (shared/accessJwt.ts), so a URL the Worker caches for one request is
+    // never served to an assertion the signer would refuse.
+    const ownerEmails = config.ownerEmails.split(",");
+    return checkClaims(
+      decodeJwtJson(payloadPart),
+      team,
+      { audience: config.audience, ownerEmails },
+      Date.now() / 1000,
+    );
   } catch {
     return UNAUTHENTICATED;
   }

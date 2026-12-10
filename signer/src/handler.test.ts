@@ -1,0 +1,514 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
+import { base64UrlEncode, importChannelKey, signRequest, type SignerOp } from "@/shared/signerChannel.ts";
+import { handle, type FunctionUrlEvent, type SignerDeps } from "@/signer/src/handler.ts";
+import {
+  SETTINGS_TTL_MS,
+  SettingsCache,
+  ssmSettingsReader,
+  type AwsEnvironment,
+  type SignerSettings,
+} from "@/signer/src/settings.ts";
+
+const TEAM = "https://team.example.test";
+const AUD = "test-audience";
+const OWNER = "owner@example.test";
+const KEY_A = base64UrlEncode(new Uint8Array(32).fill(7));
+const KEY_B = base64UrlEncode(new Uint8Array(32).fill(9));
+const AWS: AwsEnvironment = {
+  accessKeyId: "ASIAEXAMPLE",
+  secretAccessKey: "secret",
+  sessionToken: "session-token",
+  region: "ap-southeast-1",
+};
+
+let privateKey: CryptoKey;
+let publicJwk: JsonWebKey;
+
+beforeAll(async () => {
+  const pair = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
+  );
+  privateKey = pair.privateKey;
+  publicJwk = await crypto.subtle.exportKey("jwk", pair.publicKey);
+});
+
+const b64 = (text: string) => base64UrlEncode(new TextEncoder().encode(text));
+
+async function token(claims: Record<string, unknown>, kid = "k1", alg = "RS256"): Promise<string> {
+  const head = b64(JSON.stringify({ alg, kid }));
+  const body = b64(JSON.stringify(claims));
+  const sig = await crypto.subtle.sign(
+    "RSASSA-PKCS1-v1_5",
+    privateKey,
+    new TextEncoder().encode(`${head}.${body}`),
+  );
+  return `${head}.${body}.${base64UrlEncode(new Uint8Array(sig))}`;
+}
+
+let clock: number;
+const nowSeconds = () => Math.floor(clock / 1000);
+const goodClaims = (): Record<string, unknown> => ({
+  iss: TEAM,
+  aud: [AUD],
+  email: OWNER,
+  exp: nowSeconds() + 600,
+  nbf: nowSeconds() - 10,
+});
+
+let settings: SignerSettings;
+let readSettings: ReturnType<typeof vi.fn<() => Promise<SignerSettings>>>;
+let certs: ReturnType<typeof vi.fn<() => Promise<Response>>>;
+let logs: Record<string, unknown>[];
+let deps: SignerDeps;
+
+beforeEach(() => {
+  clock = Date.UTC(2026, 11, 11, 4, 0, 0);
+  settings = {
+    teamOrigin: `${TEAM}/`,
+    accessAud: AUD,
+    ownerEmails: [" Owner@Example.test "],
+    bucket: "test-bucket",
+    channelKeys: { ka: KEY_A },
+  };
+  readSettings = vi.fn(() => Promise.resolve(structuredClone(settings)));
+  certs = vi.fn(() => Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k1", alg: "RS256" }] })));
+  logs = [];
+  deps = {
+    settings: new SettingsCache(readSettings, () => clock),
+    verifier: new AccessJwtVerifier(
+      (input) => {
+        expect(input).toBe(`${TEAM}/cdn-cgi/access/certs`);
+        return certs();
+      },
+      () => clock,
+    ),
+    aws: AWS,
+    now: () => clock,
+    log: (entry) => logs.push(entry),
+  };
+});
+
+async function event(
+  options: {
+    key?: string;
+    op?: SignerOp;
+    keyId?: string;
+    secret?: string;
+    assertion?: string;
+    at?: number;
+  } = {},
+): Promise<FunctionUrlEvent> {
+  const secret = await importChannelKey(options.secret ?? KEY_A, "sign");
+  if (!secret) throw new Error("bad test key");
+  const body = await signRequest(
+    options.keyId ?? "ka",
+    secret,
+    options.op ?? "GET",
+    options.key ?? "library.json",
+    options.assertion ?? (await token(goodClaims())),
+    options.at ?? clock,
+  );
+  return { body: JSON.stringify(body), requestContext: { http: { method: "POST" } } };
+}
+
+async function call(e: FunctionUrlEvent) {
+  const result = await handle(e, deps);
+  return { status: result.statusCode, body: JSON.parse(result.body) as Record<string, unknown>, result };
+}
+
+describe("signing", () => {
+  it("returns a 60-second presigned URL for the requested key and operation", async () => {
+    const { status, body, result } = await call(
+      await event({ key: "novels/a-b/chapters/1.en.json", op: "HEAD" }),
+    );
+    expect(status).toBe(200);
+    expect(result.headers["cache-control"]).toBe("no-store");
+    expect(body.expiresAt).toBe(nowSeconds() + 60);
+    const url = new URL(String(body.url));
+    expect(url.origin).toBe("https://test-bucket.s3.ap-southeast-1.amazonaws.com");
+    expect(url.pathname).toBe("/novels/a-b/chapters/1.en.json");
+    expect(url.searchParams.get("X-Amz-Expires")).toBe("60");
+    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
+    expect(url.searchParams.get("X-Amz-Security-Token")).toBe("session-token");
+    expect(url.searchParams.get("X-Amz-Date")).toBe("20261211T040000Z");
+    expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
+    expect(logs).toEqual([{ outcome: "signed", status: 200, ms: 0 }]);
+  });
+
+  it("signs different URLs for GET and HEAD", async () => {
+    const get = await call(await event({ op: "GET" }));
+    const head = await call(await event({ op: "HEAD" }));
+    expect(get.body.url).not.toBe(head.body.url);
+  });
+
+  it("is also reachable with a base64-encoded body", async () => {
+    const e = await event();
+    const { status } = await call({
+      ...e,
+      body: Buffer.from(e.body ?? "").toString("base64"),
+      isBase64Encoded: true,
+    });
+    expect(status).toBe(200);
+  });
+
+  it("never logs the assertion, URL or settings", async () => {
+    await call(await event());
+    await call(await event({ keyId: "zz" }));
+    const text = JSON.stringify(logs);
+    expect(text).not.toContain("eyJ");
+    expect(text).not.toContain("amazonaws");
+    expect(text).not.toContain(KEY_A);
+    expect(text).not.toContain(OWNER);
+  });
+});
+
+describe("channel", () => {
+  it("answers 405 to anything but POST", async () => {
+    const e = await event();
+    expect((await call({ ...e, requestContext: { http: { method: "GET" } } })).status).toBe(405);
+  });
+
+  it("answers a generic channel error for every channel failure", async () => {
+    const cases: FunctionUrlEvent[] = [
+      await event({ keyId: "unknown" }),
+      await event({ secret: KEY_B }),
+      await event({ at: clock - 61_000 }),
+      await event({ at: clock + 6_000 }),
+      { body: "not json", requestContext: { http: { method: "POST" } } },
+      { body: "x".repeat(17 * 1024), requestContext: { http: { method: "POST" } } },
+      { requestContext: { http: { method: "POST" } } },
+    ];
+    const tampered = await event();
+    const parsed = JSON.parse(tampered.body ?? "{}") as Record<string, unknown>;
+    cases.push({ ...tampered, body: JSON.stringify({ ...parsed, key: "novels/a/novel.json" }) });
+    for (const e of cases) {
+      const { status, body } = await call(e);
+      expect(status).toBe(401);
+      expect(body).toEqual({ error: "channel" });
+    }
+  });
+
+  it("rejects stale or malformed requests before reading settings", async () => {
+    await call(await event({ at: clock - 120_000 }));
+    expect(readSettings).not.toHaveBeenCalled();
+  });
+
+  it("accepts both keys during a rotation and only the new one after it", async () => {
+    settings.channelKeys = { ka: KEY_A, kb: KEY_B };
+    expect((await call(await event({ keyId: "ka" }))).status).toBe(200);
+    expect((await call(await event({ keyId: "kb", secret: KEY_B }))).status).toBe(200);
+
+    // Retirement: the old key disappears from the parameter and takes effect at the next refresh.
+    settings.channelKeys = { kb: KEY_B };
+    expect((await call(await event({ keyId: "ka" }))).status).toBe(200);
+    clock += SETTINGS_TTL_MS;
+    expect((await call(await event({ keyId: "ka" }))).status).toBe(401);
+    expect((await call(await event({ keyId: "kb", secret: KEY_B }))).status).toBe(200);
+
+    // Rollback: putting the old key back restores it after the next refresh.
+    settings.channelKeys = { ka: KEY_A, kb: KEY_B };
+    clock += SETTINGS_TTL_MS;
+    expect((await call(await event({ keyId: "ka" }))).status).toBe(200);
+  });
+});
+
+describe("settings", () => {
+  it("are read once and reused for five minutes", async () => {
+    await call(await event());
+    clock += SETTINGS_TTL_MS - 1;
+    await call(await event());
+    expect(readSettings).toHaveBeenCalledTimes(1);
+    clock += 1;
+    await call(await event());
+    expect(readSettings).toHaveBeenCalledTimes(2);
+  });
+
+  it("answer 503 and keep nothing stale when a refresh fails", async () => {
+    expect((await call(await event())).status).toBe(200);
+    clock += SETTINGS_TTL_MS;
+    readSettings.mockRejectedValueOnce(new Error("throttled"));
+    const failed = await call(await event());
+    expect(failed.status).toBe(503);
+    expect(failed.body).toEqual({ error: "unavailable" });
+    // The next call reads again rather than using the expired settings.
+    expect((await call(await event())).status).toBe(200);
+    expect(readSettings).toHaveBeenCalledTimes(3);
+  });
+
+  it("answer 503 without execution-role credentials", async () => {
+    deps.aws = null;
+    expect((await call(await event())).status).toBe(503);
+  });
+});
+
+describe("assertion", () => {
+  const withClaims = async (claims: Record<string, unknown>) =>
+    call(await event({ assertion: await token(claims) }));
+
+  it("accepts the audience as a string or an array, and an issuer with a trailing slash", async () => {
+    expect((await withClaims({ ...goodClaims(), aud: AUD })).status).toBe(200);
+    expect((await withClaims({ ...goodClaims(), aud: ["other", AUD] })).status).toBe(200);
+    expect((await withClaims({ ...goodClaims(), iss: `${TEAM}/` })).status).toBe(200);
+  });
+
+  it("honours 60 seconds of leeway on exp and nbf", async () => {
+    expect((await withClaims({ ...goodClaims(), exp: nowSeconds() - 59 })).status).toBe(200);
+    expect((await withClaims({ ...goodClaims(), exp: nowSeconds() - 61 })).status).toBe(401);
+    expect((await withClaims({ ...goodClaims(), nbf: nowSeconds() + 59 })).status).toBe(200);
+    expect((await withClaims({ ...goodClaims(), nbf: nowSeconds() + 61 })).status).toBe(401);
+  });
+
+  it("rejects invalid or malformed claims with 401", async () => {
+    const noExp = goodClaims();
+    delete noExp.exp;
+    const bad: Record<string, unknown>[] = [
+      noExp,
+      { ...goodClaims(), exp: null },
+      { ...goodClaims(), exp: String(nowSeconds() + 600) },
+      { ...goodClaims(), nbf: null },
+      { ...goodClaims(), iss: "https://other.example.test" },
+      { ...goodClaims(), iss: null },
+      { ...goodClaims(), aud: "other" },
+      { ...goodClaims(), aud: [AUD, null] },
+      { ...goodClaims(), aud: null },
+      { ...goodClaims(), email: null },
+    ];
+    for (const claims of bad) {
+      const { status, body } = await withClaims(claims);
+      expect(status).toBe(401);
+      expect(body).toEqual({ error: "unauthenticated" });
+    }
+  });
+
+  it("rejects forged, truncated and non-RS256 tokens", async () => {
+    const good = await token(goodClaims());
+    const [h, p] = good.split(".");
+    const forged = `${h ?? ""}.${b64(JSON.stringify({ ...goodClaims(), email: "x@example.test" }))}.${good.split(".")[2] ?? ""}`;
+    for (const assertion of [
+      forged,
+      `${h ?? ""}.${p ?? ""}`,
+      await token(goodClaims(), "k1", "HS256"),
+      "a.b.c",
+    ])
+      expect((await call(await event({ assertion }))).status).toBe(401);
+  });
+
+  it("answers 403 for a valid token whose email isn't an owner", async () => {
+    const { status, body } = await withClaims({ ...goodClaims(), email: "someone@example.test" });
+    expect(status).toBe(403);
+    expect(body).toEqual({ error: "forbidden" });
+  });
+
+  it("answers 503 when the Access keys can't be fetched", async () => {
+    certs.mockRejectedValue(new Error("down"));
+    const { status, body } = await call(await event());
+    expect(status).toBe(503);
+    expect(body).toEqual({ error: "unavailable" });
+  });
+
+  it("refreshes for an unknown key ID at most once a minute", async () => {
+    expect((await call(await event())).status).toBe(200);
+    expect(certs).toHaveBeenCalledTimes(1);
+    const unknown = await token(goodClaims(), "k9");
+    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
+    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
+    expect(certs).toHaveBeenCalledTimes(1);
+    clock += 60_000;
+    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
+    expect(certs).toHaveBeenCalledTimes(2);
+  });
+
+  it("picks up a rotated Access key after the rate limit", async () => {
+    expect((await call(await event())).status).toBe(200);
+    certs.mockImplementation(() =>
+      Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k2", alg: "RS256" }] })),
+    );
+    clock += 60_000;
+    expect((await call(await event({ assertion: await token(goodClaims(), "k2") }))).status).toBe(200);
+  });
+
+  it("lets concurrent requests for a newly rotated key join the running refresh", async () => {
+    expect((await call(await event())).status).toBe(200);
+    clock += 60_000;
+    // The fetch signals when it starts, so the response is released only once a refresh is really running.
+    let release: () => void = () => undefined;
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    certs.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve(Response.json({ keys: [{ ...publicJwk, kid: "k2", alg: "RS256" }] }));
+          };
+          markStarted();
+        }),
+    );
+    const rotated = await token(goodClaims(), "k2");
+    const lookups = vi.spyOn(
+      deps.verifier as unknown as { signingKey: () => Promise<unknown> },
+      "signingKey",
+    );
+    const pending = Promise.all([
+      call(await event({ assertion: rotated })),
+      call(await event({ assertion: rotated })),
+    ]);
+    await started;
+    // Holds the fetch open until the second request has looked up its key: `signingKey` checks the cache and the
+    // running refresh synchronously when called, so by then it has joined the refresh rather than found a cache.
+    await vi.waitFor(() => {
+      expect(lookups).toHaveBeenCalledTimes(2);
+    });
+    release();
+    expect((await pending).map((r) => r.status)).toEqual([200, 200]);
+    expect(certs).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers 503, not 401, when a refresh for an unknown key fails, backs off or finds no usable keys", async () => {
+    expect((await call(await event())).status).toBe(200);
+    clock += 60_000;
+    const unknown = await token(goodClaims(), "k9");
+    certs.mockRejectedValueOnce(new Error("down"));
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    // Inside the 10-second backoff no fetch starts, and the answer is still "unavailable".
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(2);
+    clock += 10_000;
+    certs.mockResolvedValueOnce(Response.json({ keys: [] }));
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    // Keys already cached keep working throughout.
+    expect((await call(await event())).status).toBe(200);
+  });
+
+  it("shares one key fetch between concurrent requests", async () => {
+    const events = await Promise.all([event(), event(), event()]);
+    const results = await Promise.all(events.map(call));
+    expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
+    expect(certs).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("key and operation rules", () => {
+  it("answers 403 for keys and operations it may not sign", async () => {
+    for (const [key, op] of [
+      ["app/android/latest.json", "HEAD"],
+      ["app/android/Library.apk.sha256", "GET"],
+      ["_checks/reader-access.txt", "GET"],
+      ["novels/../library.json", "GET"],
+    ] as const) {
+      const { status, body } = await call(await event({ key, op }));
+      expect(status).toBe(403);
+      expect(body).toEqual({ error: "forbidden" });
+    }
+  });
+
+  it("signs the Android manifest for GET and the APK for GET and HEAD", async () => {
+    expect((await call(await event({ key: "app/android/latest.json", op: "GET" }))).status).toBe(200);
+    expect((await call(await event({ key: "app/android/Library.apk", op: "GET" }))).status).toBe(200);
+    expect((await call(await event({ key: "app/android/Library.apk", op: "HEAD" }))).status).toBe(200);
+  });
+});
+
+describe("SSM settings reader", () => {
+  const good = (): SignerSettings => ({
+    teamOrigin: TEAM,
+    accessAud: AUD,
+    ownerEmails: [OWNER],
+    bucket: "test-bucket",
+    channelKeys: { ka: KEY_A },
+  });
+
+  it("reads the SecureString with decryption and validates it", async () => {
+    const requests: Request[] = [];
+    const read = ssmSettingsReader(
+      "/novel-reader/signer/settings",
+      () => AWS,
+      (input, init) => {
+        const request = new Request(input, init);
+        requests.push(request);
+        return Promise.resolve(
+          Response.json({ Parameter: { Type: "SecureString", Value: JSON.stringify(good()) } }),
+        );
+      },
+    );
+    expect(await read()).toEqual(good());
+    const [request] = requests;
+    expect(request?.url).toBe("https://ssm.ap-southeast-1.amazonaws.com/");
+    expect(request?.headers.get("x-amz-target")).toBe("AmazonSSM.GetParameter");
+    expect(request?.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 Credential=ASIAEXAMPLE\//);
+    expect(await request?.json()).toEqual({ Name: "/novel-reader/signer/settings", WithDecryption: true });
+  });
+
+  it("retries once, then fails", async () => {
+    let calls = 0;
+    const flaky = ssmSettingsReader(
+      "p",
+      () => AWS,
+      () => {
+        calls++;
+        return Promise.resolve(
+          calls === 1
+            ? new Response("throttled", { status: 400 })
+            : Response.json({ Parameter: { Type: "SecureString", Value: JSON.stringify(good()) } }),
+        );
+      },
+    );
+    expect(await flaky()).toEqual(good());
+    expect(calls).toBe(2);
+
+    calls = 0;
+    const down = ssmSettingsReader(
+      "p",
+      () => AWS,
+      () => {
+        calls++;
+        return Promise.reject(new Error("timeout"));
+      },
+    );
+    await expect(down()).rejects.toThrow();
+    expect(calls).toBe(2);
+  });
+
+  it("refuses a plaintext String parameter", async () => {
+    const read = ssmSettingsReader(
+      "p",
+      () => AWS,
+      () => Promise.resolve(Response.json({ Parameter: { Type: "String", Value: JSON.stringify(good()) } })),
+    );
+    await expect(read()).rejects.toThrow("not a SecureString");
+  });
+
+  it("rejects invalid settings without echoing their values", async () => {
+    const invalid: unknown[] = [
+      { ...good(), channelKeys: {} },
+      { ...good(), channelKeys: { ka: "short" } },
+      { ...good(), teamOrigin: "http://team.example.test" },
+      { ...good(), ownerEmails: [] },
+      { ...good(), bucket: "Bad.Bucket" },
+      { ...good(), extra: true },
+    ];
+    for (const value of invalid) {
+      const read = ssmSettingsReader(
+        "p",
+        () => AWS,
+        () =>
+          Promise.resolve(
+            Response.json({ Parameter: { Type: "SecureString", Value: JSON.stringify(value) } }),
+          ),
+      );
+      const error = await read().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).not.toContain(OWNER);
+      expect((error as Error).message).not.toContain(KEY_A);
+    }
+  });
+});

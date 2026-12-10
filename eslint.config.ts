@@ -7,7 +7,7 @@ import reactHooks from "eslint-plugin-react-hooks";
 import globals from "globals";
 
 export default defineConfig(
-  { ignores: ["**/*.module.css.d.ts", "dist", "node_modules", ".wrangler", "coverage"] },
+  { ignores: ["**/*.module.css.d.ts", "dist", "signer/dist", "node_modules", ".wrangler", "coverage"] },
   js.configs.recommended,
   tseslint.configs.strictTypeChecked,
   {
@@ -32,7 +32,7 @@ export default defineConfig(
   },
   {
     // Modules must not import each other in a loop: a cycle makes evaluation order depend on which file loads first.
-    files: ["src/**/*.{ts,tsx}", "shared/**/*.ts", "worker/**/*.ts"],
+    files: ["src/**/*.{ts,tsx}", "shared/**/*.ts", "worker/**/*.ts", "signer/**/*.ts"],
     plugins: { "import-x": importX },
     settings: {
       ...importX.flatConfigs.typescript.settings,
@@ -54,7 +54,7 @@ export default defineConfig(
     languageOptions: { globals: globals.serviceworker },
   },
   {
-    files: ["scripts/**/*.ts"],
+    files: ["scripts/**/*.ts", "signer/**/*.ts"],
     languageOptions: { globals: globals.node },
   },
 );
