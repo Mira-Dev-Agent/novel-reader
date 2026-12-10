@@ -59,9 +59,30 @@ Generated files are committed: `node scripts/fetch-fonts.ts` refreshes the self-
 ### Offline reading
 
 The app is installable (web manifest) and has a service worker (`src/sw/`, built to `/sw.js`) that precaches the
-app shell, assets and fonts, so it opens without a connection. Chapters are downloaded on request into IndexedDB
-(`src/offline/`); content loads fall back to those copies when offline or signed out. Covers of downloaded novels
-are kept in a cache the service worker serves.
+app shell, assets and fonts, so it opens without a connection. Inside the Android app, chapters are downloaded on
+request into IndexedDB (`src/offline/`); content loads fall back to those copies when offline or signed out. Covers
+of downloaded novels are kept in a cache the service worker serves.
+
+Downloads are offered only inside the Android app (`src/offline/enabled.ts`). The page recognises the app by its
+launch hint (`src/appUpdate/hint.ts`): `?app=<version>` on the launch URL, or the app's `android-app://<package>`
+referrer. Elsewhere it shows no download controls, no Downloads page and no download wording, keeps no snapshots
+and never reads stored copies. It doesn't delete them either, since Chrome on the same phone shares storage with
+the app.
+
+This is an interface gate, not access control. The app runs in Chrome, so the server can't tell its requests from
+the browser's, and anyone can add `?app=` to an address by hand. Two other known ways a browser tab can carry the
+hint:
+
+- A window opened from an app tab can inherit that tab's sessionStorage, where the hint is kept.
+- The Custom Tab the app falls back to when the Trusted Web Activity can't be verified still launches with
+  `?app=`.
+
+The gate can also miss the app. A link opened in the app starts on that link's own address, without `?app=`, so
+only the referrer marks it. If sign-in is needed first, the redirect through Access replaces the referrer, and
+downloads stay hidden until the app is reopened from its icon.
+
+The service worker answers cover requests on its own, so a browser tab that loaded pages online can still show
+covers from the shared cache after it goes offline.
 
 ## Configuration
 

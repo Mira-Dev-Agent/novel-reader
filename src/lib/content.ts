@@ -12,6 +12,9 @@
  * tries the network again and picks up fresh content as soon as it is reachable. A missing file (404), an
  * invalid one or one in a newer format never falls back: those answers come from the server itself.
  *
+ * The fallback and the snapshots exist only inside the Android app (offline/enabled.ts). Elsewhere no snapshot
+ * is saved and no stored copy is read, so a failed load fails as it is; the stored data stays for the app.
+ *
  * Denied account (src/state/denial.ts): the Worker's owner denial latches the sticky denial flag the moment
  * it is classified, before the database write that records it, so a stored copy can never be served while
  * that write is pending. While the flag is set, loads return the denial without touching the memory cache or
@@ -40,6 +43,7 @@ import {
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { offlineDb, type OfflineDb } from "@/src/offline/db.ts";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
 import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
 import { getDenial } from "@/src/state/denial.ts";
@@ -243,8 +247,9 @@ async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, st
     memory.set(key, started);
     started.then(
       ({ value, size }) => {
-        // Snapshots are a convenience; a full or unavailable database just leaves the older one.
-        stored.save?.(db, value, size).catch(() => undefined);
+        // Snapshots are a convenience; a full or unavailable database just leaves the older one. Only the
+        // Android app keeps them (offline/enabled.ts), since only it reads stored copies.
+        if (downloadsEnabled()) stored.save?.(db, value, size).catch(() => undefined);
       },
       () => {
         memory.delete(key);
@@ -265,6 +270,8 @@ async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, st
       // Stored copies are held back while denied, and while the denial record is unknown (denial.ts).
       if (getDenial().isDenied()) throw deniedError(key);
       if (getDenial().isBlocked()) throw error;
+      // Outside the Android app stored copies are never read, so the failure stands as it is.
+      if (!downloadsEnabled()) throw error;
       const copy = await readStored(key, parse, stored);
       // Checked again after the read: a denial can arrive (from another tab, the service worker or another
       // request) while IndexedDB answers, and the copy must not be returned then.

@@ -3,6 +3,8 @@
 ## 1.6.0 — 2026-12-11
 
 - **Faster, lighter signer:** in `signer` mode the Worker now gets one set of read-only AWS credentials from the signing service about every ten minutes and uses it for every file, instead of asking for a separate link per file. Content loads without waiting on the signing service for each file, and the service is called far less often. The credentials expire after 15 minutes and can read only the reader's own files. This replaces the per-file links, and `CONTENT_SOURCE` takes `signer` or `key` as before.
+- **Downloads only in the Android app:** download buttons, downloaded marks, the Downloads page and reading saved chapters offline are now available only inside the Android app. In a browser, novels and chapters read online as before, the offline and sign-in messages no longer mention downloads, and `/downloads` shows the library. Chapters already saved stay on the device for the app.
+- **Recognising the app:** the reader also recognises the Android app when Chrome sends its referrer without a trailing slash.
 
 ## 1.5.1 — 2026-12-11
 
