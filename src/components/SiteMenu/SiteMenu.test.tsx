@@ -127,13 +127,23 @@ describe("site menu", () => {
     expect(within(menu()).queryByRole("link", { name: "Downloads" })).toBeNull();
   });
 
-  it("marks Home current at /downloads outside the Android app, where that address shows the library", () => {
-    setAppHint(null);
-    history.replaceState(null, "", "/downloads");
-    renderBar();
-    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
-    expect(within(menu()).getByRole("link", { name: "Home" }).getAttribute("aria-current")).toBe("page");
-  });
+  for (const [where, hint, current] of [
+    ["outside the Android app, where that address shows the library", null, "Home"],
+    ["inside the Android app", IN_APP, "Downloads"],
+  ] as const) {
+    for (const address of ["/downloads", "/downloads/"]) {
+      it(`marks only ${current} current at ${address} ${where}`, () => {
+        setAppHint(hint);
+        history.replaceState(null, "", address);
+        renderBar();
+        fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+        const marked = within(menu())
+          .getAllByRole("link")
+          .filter((link) => link.getAttribute("aria-current") === "page");
+        expect(marked.map((link) => link.textContent)).toEqual([current]);
+      });
+    }
+  }
 
   it("says when the library couldn't load", () => {
     render(

@@ -131,6 +131,9 @@ describe("App after a session renewal", () => {
         render(<App />);
         await Promise.resolve();
       });
+      // Nothing ran at mount, so the calls counted below come from the renewal itself.
+      expect(wake).not.toHaveBeenCalled();
+      expect(resume).not.toHaveBeenCalled();
       renewed();
       expect(wake).toHaveBeenCalledTimes(1);
       expect(resume).toHaveBeenCalledTimes(resumes ? 1 : 0);

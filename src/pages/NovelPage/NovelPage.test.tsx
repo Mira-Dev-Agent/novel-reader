@@ -21,6 +21,7 @@ vi.mock("@/src/pages/NovelPage/NovelDownloads.tsx", async (importOriginal) => {
 const IN_APP = { version: "1.1.0", code: 10100 };
 beforeEach(() => {
   setAppHint(IN_APP);
+  vi.mocked(DownloadNotices).mockClear();
 });
 afterEach(() => {
   setAppHint(null);

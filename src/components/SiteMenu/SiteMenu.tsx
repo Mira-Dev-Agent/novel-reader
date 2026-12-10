@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
-import { DOWNLOADS_PATH, Link, usePath } from "@/src/lib/router.tsx";
+import { DOWNLOADS_PATH, Link, parseRoute, usePath } from "@/src/lib/router.tsx";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { useLibrary } from "@/src/state/library.ts";
 import { useView } from "@/src/state/store.ts";
@@ -34,6 +34,8 @@ export function SiteMenu({
   const t = strings(lang);
   const library = useLibrary();
   const path = usePath();
+  // The parsed route, so variants the router accepts (such as a trailing slash) mark the same page.
+  const page = parseRoute(path).page;
   // The Library submenu starts expanded unless the page adds its own list below, which then gets the room.
   const [libraryOpen, setLibraryOpen] = useState(children === undefined);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -92,7 +94,7 @@ export function SiteMenu({
                 className={styles.item}
                 href="/"
                 aria-current={
-                  path === "/" || (path === DOWNLOADS_PATH && !downloadsEnabled()) ? "page" : undefined
+                  page === "library" || (page === "downloads" && !downloadsEnabled()) ? "page" : undefined
                 }
               >
                 <Icon d={ICONS.home} />
@@ -140,7 +142,7 @@ export function SiteMenu({
                 <Link
                   className={styles.item}
                   href={DOWNLOADS_PATH}
-                  aria-current={path === DOWNLOADS_PATH ? "page" : undefined}
+                  aria-current={page === "downloads" ? "page" : undefined}
                 >
                   <Icon d={ICONS.download} />
                   {t.downloads}
