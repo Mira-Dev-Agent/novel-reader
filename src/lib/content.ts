@@ -14,6 +14,10 @@
  *
  * Requests use `redirect: "manual"`: with an expired session, Cloudflare Access redirects API requests to its
  * sign-in page, and following that redirect would fetch the sign-in page as if it were content.
+ *
+ * Each request has a deadline (`CONTENT_TIMEOUT_MS`) covering the response and its whole body, so a stalled
+ * connection fails like a dropped one: the stored copy if there is one, otherwise `offline`. A download's own
+ * cancel stays a cancel (an AbortError), never reported as a timeout.
  */
 import {
   LIBRARY_KEY,
@@ -26,10 +30,13 @@ import {
   type ParseResult,
 } from "@/shared/content.ts";
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
+import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { offlineDb, type OfflineDb } from "@/src/offline/db.ts";
 import { isNetworkFailure, reportConnection, signInFailure } from "@/src/state/connection.ts";
 
 export const CONTENT_PATH = "/api/content/";
+/** How long a content request, body included, may take before it counts as offline. */
+export const CONTENT_TIMEOUT_MS = 10_000;
 
 /**
  * Why a load failed:
@@ -63,42 +70,21 @@ export interface Fetched<T> {
 /**
  * Fetches and checks one content file from the network, bypassing the memory cache and the downloads
  * (downloads use this directly, so they always store what the server has now). Reports the connection state.
+ * `signal` is the caller's own cancel; the deadline runs on a separate internal signal.
  */
 export async function fetchContent<T>(
   key: string,
   parse: (data: unknown) => ParseResult<T>,
   signal?: AbortSignal,
+  timeoutMs: number = CONTENT_TIMEOUT_MS,
 ): Promise<Fetched<T>> {
-  let response: Response;
-  try {
-    response = await fetch(CONTENT_PATH + key, {
-      headers: { accept: "application/json" },
-      credentials: "same-origin",
-      redirect: "manual",
-      ...(signal ? { signal } : {}),
-    });
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
-    throw new ContentError("offline", "network error", { cause: error });
-  }
-  const refused = signInFailure(response);
-  if (refused) {
-    reportConnection(refused);
-    throw new ContentError(refused, `${key}: ${refused === "session" ? "sign-in expired" : "access denied"}`);
-  }
-  reportConnection("online");
-  if (response.status === 404) throw new ContentError("missing", `${key} not found`);
-  if (!response.ok) throw new ContentError("failed", `${key}: HTTP ${String(response.status)}`);
-  // Reading the body can fail on its own when the connection drops mid-transfer; that is a network failure,
-  // not a bad file, so it falls back like any other offline error.
   let text: string;
   try {
-    text = await response.text();
+    text = await withDeadline(timeoutMs, signal, (deadline) => fetchText(key, deadline, signal));
   } catch (error) {
-    if (signal?.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
-    throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
+    if (!(error instanceof DeadlineError)) throw error;
+    reportConnection("offline");
+    throw new ContentError("offline", `${key}: timed out`, { cause: error });
   }
   let data: unknown;
   try {
@@ -112,6 +98,47 @@ export async function fetchContent<T>(
     throw new ContentError(result.newer ? "newer" : "invalid", result.errors.join("; "));
   }
   return { value: result.value, size: new TextEncoder().encode(text).length };
+}
+
+/**
+ * The request and body of `fetchContent`, under its deadline. `deadline` aborts on the deadline or the
+ * caller's cancel; `cancel` is the caller's own signal, so an abort it caused is passed on as it is.
+ */
+async function fetchText(
+  key: string,
+  deadline: AbortSignal,
+  cancel: AbortSignal | undefined,
+): Promise<string> {
+  let response: Response;
+  try {
+    response = await fetch(CONTENT_PATH + key, {
+      headers: { accept: "application/json" },
+      credentials: "same-origin",
+      redirect: "manual",
+      signal: deadline,
+    });
+  } catch (error) {
+    if (cancel?.aborted || deadline.aborted) throw error;
+    if (isNetworkFailure(error)) reportConnection("offline");
+    throw new ContentError("offline", "network error", { cause: error });
+  }
+  const refused = signInFailure(response);
+  if (refused) {
+    reportConnection(refused);
+    throw new ContentError(refused, `${key}: ${refused === "session" ? "sign-in expired" : "access denied"}`);
+  }
+  reportConnection("online");
+  if (response.status === 404) throw new ContentError("missing", `${key} not found`);
+  if (!response.ok) throw new ContentError("failed", `${key}: HTTP ${String(response.status)}`);
+  // Reading the body can fail on its own when the connection drops mid-transfer; that is a network failure,
+  // not a bad file, so it falls back like any other offline error.
+  try {
+    return await response.text();
+  } catch (error) {
+    if (cancel?.aborted || deadline.aborted) throw error;
+    if (isNetworkFailure(error)) reportConnection("offline");
+    throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
+  }
 }
 
 /** Failures the downloaded copy stands in for. */

@@ -25,6 +25,12 @@
  * to its sign-in page; that redirect (or a 401) is reported as an expired session, so the app offers "Sign in
  * again". The Worker's 403 (an account that isn't allowed) is reported as denied. Either way the change stays
  * queued like any other failure. A network failure is reported as offline.
+ *
+ * Every push and pull has its own deadline (`SYNC_TIMEOUT_MS`) covering the response and its body, so a
+ * stalled connection can't hold the send lock forever. A timed-out push goes through the usual retry path
+ * with the outbox head kept as it is, mutation id included. The push may have been applied with only its
+ * response lost; that is safe, because the Worker applies a mutation and records its id in one transaction
+ * and answers a repeated id with success, so the retry is acknowledged without being applied twice.
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
@@ -39,6 +45,7 @@ import {
   syncPaths,
   type Settings,
 } from "@/shared/sync.ts";
+import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { isNetworkFailure, reportConnection, signInFailure } from "@/src/state/connection.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
@@ -79,6 +86,8 @@ export interface View {
 const STORAGE_KEY = "novel-reader:sync";
 const SEND_LOCK = "novel-reader:send";
 const STATE_LOCK = "novel-reader:state";
+/** How long one push or pull, body included, may take before it is retried later. */
+export const SYNC_TIMEOUT_MS = 15_000;
 const MIN_RETRY = 2_000;
 const MAX_RETRY = 60_000;
 /**
@@ -105,6 +114,8 @@ export interface StoreOptions {
   newId?: () => string;
   /** Runs `task` while holding the named cross-tab lock and returns its result. */
   withLock?: <T>(name: string, task: () => Promise<T>) => Promise<T>;
+  /** Deadline for each push and pull; `SYNC_TIMEOUT_MS` by default. */
+  timeoutMs?: number;
 }
 
 function webLock<T>(name: string, task: () => Promise<T>): Promise<T> {
@@ -134,8 +145,10 @@ export class SyncStore {
   private readonly storage: KeyValueStorage | null;
   private readonly newId: () => string;
   private readonly withLock: <T>(name: string, task: () => Promise<T>) => Promise<T>;
+  private readonly timeoutMs: number;
 
   constructor(options: StoreOptions = {}) {
+    this.timeoutMs = options.timeoutMs ?? SYNC_TIMEOUT_MS;
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.newId = options.newId ?? (() => crypto.randomUUID());
@@ -339,36 +352,45 @@ export class SyncStore {
             ? ["PUT", syncPaths.current(m.slug), { mutationId: m.id, chapter: m.chapter }]
             : ["POST", syncPaths.read(m.slug), { mutationId: m.id, changes: m.changes }];
     try {
-      const response = await this.fetchImpl(path, {
-        method,
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify(body),
-        credentials: "same-origin",
-        redirect: "manual",
-      });
+      const response = await withDeadline(this.timeoutMs, undefined, (signal) =>
+        this.fetchImpl(path, {
+          method,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(body),
+          credentials: "same-origin",
+          redirect: "manual",
+          signal,
+        }),
+      );
       if (!this.reportResponse(response)) return "retry";
       if (response.ok) return "ok";
       return [400, 413, 422].includes(response.status) ? "drop" : "retry";
     } catch (error) {
-      if (isNetworkFailure(error)) reportConnection("offline");
+      if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
       return "retry";
     }
   }
 
   private async pull(): Promise<SyncState | null> {
     try {
-      const response = await this.fetchImpl(SYNC_PATH, {
-        headers: { accept: "application/json" },
-        credentials: "same-origin",
-        redirect: "manual",
+      // The body is read inside the deadline too, so a response whose body stalls is retried as well.
+      const answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
+        const response = await this.fetchImpl(SYNC_PATH, {
+          headers: { accept: "application/json" },
+          credentials: "same-origin",
+          redirect: "manual",
+          signal,
+        });
+        if (!this.reportResponse(response) || !response.ok) return null;
+        return { body: (await response.json()) as unknown };
       });
-      if (!this.reportResponse(response) || !response.ok) return null;
-      const parsed = SyncState.safeParse(await response.json());
+      if (!answer) return null;
+      const parsed = SyncState.safeParse(answer.body);
       if (parsed.success) return parsed.data;
       console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
       return null;
     } catch (error) {
-      if (isNetworkFailure(error)) reportConnection("offline");
+      if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
       return null;
     }
   }

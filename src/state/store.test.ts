@@ -492,3 +492,84 @@ describe("SyncStore sign-in and network failures", () => {
     expect(getConnection()).toBe("online");
   });
 });
+
+describe("stalled connections", () => {
+  it("retries a push whose response was lost with the same mutation id, which the server applies once", async () => {
+    const applied = new Set<string>();
+    const sent: string[] = [];
+    let first = true;
+    const fetchImpl = vi.fn((_path: string, init?: { method?: string; body?: string }) => {
+      if ((init?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      const id = (JSON.parse(init?.body ?? "{}") as { mutationId: string }).mutationId;
+      sent.push(id);
+      // The server commits the change and its id together and answers a repeat with success.
+      applied.add(id);
+      if (first) {
+        first = false;
+        // The response never arrives.
+        return new Promise<Response>(() => undefined);
+      }
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      timeoutMs: 30,
+    });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(getConnection()).toBe("offline");
+    });
+    // The change is still queued, under the same id.
+    const queued = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: { id: string }[] };
+    expect(queued.outbox.map((m) => m.id)).toEqual([sent[0]]);
+
+    await store.sync();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toBe(sent[0]);
+    expect(applied.size).toBe(1);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toEqual([]);
+    expect(getConnection()).toBe("online");
+  });
+
+  it("retries a pull whose body stalls", async () => {
+    const state: SyncState = {
+      settings: null,
+      covers: [{ slug: "novel", cover: "vol3", updatedAt: 1 }],
+      current: [],
+      read: [],
+    };
+    let first = true;
+    const fetchImpl = vi.fn(() => {
+      if (!first) return Promise.resolve(Response.json(state));
+      first = false;
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+          }),
+          { status: 200 },
+        ),
+      );
+    });
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage: null,
+      newId,
+      withLock,
+      timeoutMs: 30,
+    });
+    await store.sync();
+    expect(store.getView().covers).toEqual({});
+    expect(getConnection()).toBe("offline");
+    await store.sync();
+    expect(store.getView().covers).toEqual({ novel: "vol3" });
+  });
+});

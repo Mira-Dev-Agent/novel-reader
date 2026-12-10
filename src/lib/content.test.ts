@@ -14,6 +14,17 @@ import type { OfflineDb } from "@/src/offline/db.ts";
 import { getConnection, reportConnection } from "@/src/state/connection.ts";
 
 const library: Library = { schemaVersion: SCHEMA_VERSION, novels: [] };
+
+/** A 200 response whose body starts arriving and then never finishes. */
+const stalledBody = () =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("{"));
+      },
+    }),
+    { status: 200 },
+  );
 const chapter: ChapterFile = {
   schemaVersion: SCHEMA_VERSION,
   body: [{ t: "p", c: [{ k: "t", text: "Stored text" }] }],
@@ -142,6 +153,49 @@ describe("offline fallback", () => {
     vi.spyOn(broken, "text").mockRejectedValue(new TypeError("network error"));
     fetchMock.mockResolvedValue(broken);
     await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+  });
+
+  it("falls back to the stored copy when the body stalls past the deadline, or reports offline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      setContentDb(fakeDb({ chapter }).db);
+      fetchMock.mockResolvedValue(stalledBody());
+      const stored = loadChapter("novel", "001", "en");
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(stored).resolves.toEqual(chapter);
+      expect(getConnection()).toBe("offline");
+
+      reportConnection("online");
+      setContentDb(fakeDb().db);
+      fetchMock.mockResolvedValue(stalledBody());
+      const missing = loadChapter("novel", "002", "en").catch((e: unknown) => e);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await missing).toMatchObject({ kind: "offline" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("passes a download's own cancel on as an abort, never as a timeout", async () => {
+    // The request never answers until it is aborted, as fetch behaves.
+    vi.stubGlobal(
+      "fetch",
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => {
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        }),
+    );
+    const controller = new AbortController();
+    const fetching = fetchContent("library.json", parseLibrary, controller.signal, 1_000).catch(
+      (e: unknown) => e,
+    );
+    controller.abort();
+    const error = await fetching;
+    expect(error).not.toBeInstanceOf(ContentError);
+    expect((error as DOMException).name).toBe("AbortError");
+    expect(getConnection()).toBe("online");
   });
 
   it("keeps the original error when nothing is stored", async () => {
