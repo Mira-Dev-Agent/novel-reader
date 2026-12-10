@@ -40,6 +40,9 @@ describe("teamOrigin", () => {
       "https://-team.example.test",
       "https://team..example.test",
       "https://[::1]",
+      "https://127.0.0.1",
+      "https://10.0.0.1/",
+      "https://team.example.123",
       "https://xn--tm-ida.example.test%2F",
     ])
       expect(() => teamOrigin(bad), bad).toThrow();

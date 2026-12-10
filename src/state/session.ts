@@ -35,7 +35,9 @@
  *
  * Triggers: a request that reports an expired session (`observeReports`); the browser coming back online
  * while the session is known to be expired; and the page becoming visible after at least `HIDDEN_RECHECK_MS`
- * hidden, which checks `/api/me` once and renews only if that says expired. Nothing starts while offline.
+ * hidden, which checks `/api/me` once and renews only if that says expired. Nothing starts while offline. An
+ * attempt during which the browser went offline (even briefly) never starts a cooldown; once it ends, one
+ * fresh attempt replaces it if the page is online again with the session still expired.
  *
  * On success the connection state returns to online and the `onRenewed` handlers run, so work that failed on
  * the expired session and is still wanted is retried (the page on screen, sync, stopped downloads). On any
@@ -122,6 +124,8 @@ export class SessionRenewal {
   private hiddenAt: number | null = null;
   private readonly listeners = new Set<() => void>();
   private readonly renewedHandlers = new Set<() => void>();
+  /** The running attempt's flags; null between attempts. */
+  private current: AttemptFlags | null = null;
 
   constructor(private readonly env: SessionEnv) {}
 
@@ -170,7 +174,9 @@ export class SessionRenewal {
   renew(): Promise<RenewOutcome> {
     if (this.running) return this.running;
     if (!this.mayStart()) return Promise.resolve("skipped");
-    const running = this.attempt()
+    const flags: AttemptFlags = { interrupted: false };
+    this.current = flags;
+    const running = this.attempt(flags)
       .catch((error: unknown) => {
         console.warn("Couldn't renew the sign-in", error);
         // An unexpected failure (the lock API itself failing) counts like any other, so it isn't retried on
@@ -180,7 +186,13 @@ export class SessionRenewal {
       })
       .then((outcome) => {
         this.running = null;
+        this.current = null;
         this.settle(outcome);
+        // The connection dropped during this attempt, so its failure says nothing about the sign-in and left no
+        // cooldown. Requests that reconnected meanwhile joined it; one fresh attempt now replaces it. If the
+        // page is still offline, the `online` event starts that attempt instead.
+        if (flags.interrupted && outcome === "offline" && this.env.online() && getConnection() === "session")
+          void this.renew();
         return outcome;
       });
     this.running = running;
@@ -202,6 +214,11 @@ export class SessionRenewal {
     const onOnline = () => {
       if (getConnection() === "session") void this.renew();
     };
+    // Marks the running attempt as interrupted: its frame navigation or checks may have failed for want of a
+    // connection, so its outcome can't count as a failed renewal.
+    const onOffline = () => {
+      if (this.current) this.current.interrupted = true;
+    };
     const onStorage = (event: Event) => {
       // Another tab ended the episode; this tab's fallback flag ends with it.
       const { key, newValue } = event as StorageEvent;
@@ -213,12 +230,14 @@ export class SessionRenewal {
       void this.visibilityChanged(doc.visibilityState === "visible");
     };
     target.addEventListener("online", onOnline);
+    target.addEventListener("offline", onOffline);
     target.addEventListener("storage", onStorage);
     doc?.addEventListener("visibilitychange", onVisibility);
     if (doc && doc.visibilityState !== "visible") this.hiddenAt = this.env.now();
     return () => {
       unobserve();
       target.removeEventListener("online", onOnline);
+      target.removeEventListener("offline", onOffline);
       target.removeEventListener("storage", onStorage);
       doc?.removeEventListener("visibilitychange", onVisibility);
     };
@@ -271,14 +290,17 @@ export class SessionRenewal {
     return this.allowedNow() && !this.episodeActive();
   }
 
-  private async attempt(): Promise<RenewOutcome> {
+  private async attempt(flags: AttemptFlags): Promise<RenewOutcome> {
     // Any denial latched while the attempt runs voids its success (see the file comment).
     const watch = watchDenials();
     try {
       const outcome = await this.underLock(async (waited) => {
         const result = await this.locked(waited);
+        if (result !== "failed") return result;
+        // Interrupted by going offline: not a failed renewal, so no cooldown (see `renew`).
+        if (flags.interrupted) return "offline";
         // Recorded before the lock is released, so a tab waiting for it finds the episode when it gets it.
-        if (result === "failed") this.startEpisode();
+        this.startEpisode();
         return result;
       });
       if (outcome === "renewed" && watch.deniedSince()) return "denied";
@@ -307,14 +329,16 @@ export class SessionRenewal {
   /**
    * What a frame that never posted its message means. Its message is the only proof of success, so the
    * outcome is never `renewed`, but the silence has causes that aren't a failed renewal:
-   * - the connection dropped while the frame navigated: `offline`, which starts no episode, so coming back
-   *   online can try again;
+   * - the browser is offline: `offline`, which starts no episode, so coming back online can try again;
    * - Access signed the frame in as an account that isn't an owner, and the Worker answered it with its JSON
    *   403 instead of the page: the bounded `/api/me` check below gets the same 403 and latches it, so stored
    *   content stops showing at once instead of waiting for the next request.
    */
   private async silentFrame(): Promise<RenewOutcome> {
-    if (!this.env.online() || getConnection() === "offline") return "offline";
+    // Only the browser's own signal decides that the check is pointless. The connection state may say offline
+    // because an unrelated request timed out, and skipping the check then would leave an owner denial
+    // unlatched; the bounded check itself tells a denial from a network failure (`offline`, no cooldown).
+    if (!this.env.online()) return "offline";
     const after = await this.check();
     if (after === "denied" || after === "offline") return after;
     return "failed";
@@ -457,6 +481,12 @@ export class SessionRenewal {
   private emit(): void {
     for (const listener of [...this.listeners]) listener();
   }
+}
+
+/** What happened to one attempt while it ran. */
+interface AttemptFlags {
+  /** The browser went offline at some point during the attempt. */
+  interrupted: boolean;
 }
 
 /**

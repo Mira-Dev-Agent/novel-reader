@@ -15,20 +15,30 @@ export type Resource<T> =
  * A load that failed because the sign-in session had expired is tied to the quiet renewal (session.ts):
  * - while a renewal runs, it still shows as loading;
  * - once a renewal succeeds, it is loaded again. That covers a renewal that succeeded while the load was still
- *   out, too (its request went with the old token).
+ *   out, too (its request went with the old token), and one that succeeded after the load failed but before
+ *   React put the error on screen.
  * Only the load for the current key is retried, so a page left meanwhile isn't loaded again.
  */
 export function useResource<T>(key: string | null, load: () => Promise<T>): Resource<T> {
-  const [state, setState] = useState<{ key: string | null; attempt: number; result: Resource<T> }>({
+  const [state, setState] = useState<{
+    key: string | null;
+    attempt: number;
+    result: Resource<T>;
+    /** How many renewals had succeeded when the load that gave `result` started. */
+    renewals: number;
+  }>({
     key,
     attempt: 0,
     result: { status: "loading" },
+    renewals: 0,
   });
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => {
     setAttempt((n) => n + 1);
   }, []);
-  const { renewing } = useRenewal();
+  const { renewing, renewals } = useRenewal();
+  /** Whether the current load failed on an expired session; read by the renewal handler below. */
+  const failedRef = useRef(false);
 
   // The latest `load` is kept in a ref so the effect below reruns only when `key` or the attempt changes.
   const loadRef = useRef(load);
@@ -41,43 +51,54 @@ export function useResource<T>(key: string | null, load: () => Promise<T>): Reso
     let live = true;
     const session = getSession();
     const renewalsBefore = session.renewalCount();
+    failedRef.current = false;
     loadRef.current().then(
       (value) => {
-        if (live) setState({ key, attempt, result: { status: "ok", value } });
+        if (live) setState({ key, attempt, result: { status: "ok", value }, renewals: renewalsBefore });
       },
       (error: unknown) => {
         if (!live) return;
         const contentError =
           error instanceof ContentError ? error : new ContentError("failed", String(error), { cause: error });
-        // The session was renewed while this request was out with the expired one: ask again.
-        if (contentError.kind === "session" && session.renewalCount() !== renewalsBefore) retry();
-        else setState({ key, attempt, result: { status: "error", error: contentError, retry } });
+        if (contentError.kind === "session") {
+          // The session was renewed while this request was out with the expired one: ask again.
+          if (session.renewalCount() !== renewalsBefore) {
+            retry();
+            return;
+          }
+          // Set now, not when React commits the error below, so a renewal that succeeds in between still
+          // finds this load and retries it.
+          failedRef.current = true;
+        }
+        setState({
+          key,
+          attempt,
+          result: { status: "error", error: contentError, retry },
+          renewals: renewalsBefore,
+        });
       },
     );
     return () => {
       live = false;
+      failedRef.current = false;
     };
   }, [key, attempt, retry]);
 
   const current = state.key === key && state.attempt === attempt;
   const expired = current && state.result.status === "error" && state.result.error.kind === "session";
 
-  // Read by the renewal handler below, which outlives renders.
-  const expiredRef = useRef(expired);
-  useLayoutEffect(() => {
-    expiredRef.current = expired;
-  });
   useEffect(
     () =>
       getSession().onRenewed(() => {
-        if (expiredRef.current) retry();
+        if (failedRef.current) retry();
       }),
     [retry],
   );
 
   // A result for another key or an earlier attempt is stale: show loading until the current one arrives.
   if (!current) return { status: "loading" };
-  // An expired session that a renewal is working on isn't shown as an error until the renewal fails.
-  if (expired && renewing) return { status: "loading" };
+  // An expired session that a renewal is working on isn't shown as an error until the renewal fails, and one
+  // that a renewal has fixed since the load started is already being loaded again.
+  if (expired && (renewing || renewals !== state.renewals)) return { status: "loading" };
   return state.result;
 }

@@ -731,6 +731,71 @@ describe("denials", () => {
 });
 
 describe("a frame that never answers", () => {
+  it("still checks /api/me when another request reported offline but the browser is online, and latches the 403", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    w.setMe(forbidden);
+    const t = w.tab({
+      onFrame: () => {
+        // An unrelated sync request times out meanwhile and reports offline; the browser stays online.
+        reportConnection("offline");
+      },
+    });
+    const renewing = t.session.renew();
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    expect(await renewing).toBe("denied");
+    expect(w.checks()).toBe(1);
+    expect(getDenial().isDenied()).toBe(true);
+    expect(t.session.episodeActive()).toBe(false);
+  });
+
+  it("counts a network failure of that check as offline, without a cooldown", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    w.setMe(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    const t = w.tab();
+    const renewing = t.session.renew();
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    expect(await renewing).toBe("offline");
+    expect(w.checks()).toBe(1);
+    expect(t.session.episodeActive()).toBe(false);
+  });
+
+  it("tries once more with a fresh frame after reconnecting during an attempt, with no cooldown from the interrupted one", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    const window = fakeWindow();
+    let frames = 0;
+    const t = w.tab({
+      onFrame: (_frame, reply) => {
+        if (++frames === 1) {
+          // The connection drops and returns while the first frame navigates; that frame never answers, and
+          // the check after it still finds the session expired.
+          w.net.online = false;
+          window.dispatchEvent(new Event("offline"));
+          w.net.online = true;
+          window.dispatchEvent(new Event("online"));
+        } else reply();
+      },
+    });
+    let calls = 0;
+    w.setMe(() => (++calls === 1 ? expired() : ok()));
+    const stop = t.session.start(window);
+    showConnection("session");
+    const first = t.session.renew();
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    expect(await first).toBe("offline");
+    await vi.waitFor(() => {
+      expect(t.session.renewalCount()).toBe(1);
+    });
+    expect(t.frames).toHaveLength(2);
+    expect(t.session.episodeActive()).toBe(false);
+    expect(getConnection()).toBe("online");
+    stop();
+  });
+
   it("checks /api/me after the timeout and latches the Worker's 403 for an account that isn't an owner", async () => {
     vi.useFakeTimers();
     const w = world();

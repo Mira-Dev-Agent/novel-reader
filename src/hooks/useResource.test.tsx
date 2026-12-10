@@ -42,6 +42,20 @@ function renewal() {
   return {
     session,
     start: () => session.renew(),
+    /** Resolves once the attempt's frame is open. */
+    frameOpen: () =>
+      waitFor(() => {
+        expect(pending).not.toBeNull();
+      }),
+    /** Posts the frame's message at once, without waiting for anything. */
+    post: () => {
+      const frame = pending as unknown as { source: MessageEventSource; attempt: string };
+      handler?.({
+        data: { type: RENEWED_MESSAGE, attempt: frame.attempt },
+        origin: ORIGIN,
+        source: frame.source,
+      } as unknown as MessageEvent);
+    },
     answer: async (running: Promise<unknown>) => {
       await waitFor(() => {
         expect(pending).not.toBeNull();
@@ -180,6 +194,37 @@ describe("useResource and sign-in renewal", () => {
     await waitFor(() => {
       expect(result.current).toEqual({ status: "ok", value: "text" });
     });
+  });
+
+  it("loads again when the renewal succeeds after the load failed but before its error was committed", async () => {
+    const r = renewal();
+    const running = r.start();
+    await r.frameOpen();
+    let rejectFirst: (error: unknown) => void = () => undefined;
+    let calls = 0;
+    const load = vi.fn(() =>
+      ++calls === 1
+        ? new Promise<string>((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+        : Promise.resolve("text"),
+    );
+    const { result } = renderHook(() => useResource("chapter", load));
+    await waitFor(() => {
+      expect(load).toHaveBeenCalledTimes(1);
+    });
+    // Inside one act, React commits nothing until the end: the load's error is queued, then the renewal
+    // succeeds, and only then does the error reach the screen.
+    await act(async () => {
+      rejectFirst(expired("chapter"));
+      for (let i = 0; i < 5; i++) await Promise.resolve();
+      r.post();
+      await running;
+    });
+    await waitFor(() => {
+      expect(result.current).toEqual({ status: "ok", value: "text" });
+    });
+    expect(load).toHaveBeenCalledTimes(2);
   });
 
   it("leaves other errors alone", async () => {

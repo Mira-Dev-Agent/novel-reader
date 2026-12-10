@@ -22,6 +22,12 @@ const COMMITTED = "frame-src 'self'";
 const HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
 
 /**
+ * A host whose last label is all digits. The URL parser reads such a host as an IPv4 address (`127.0.0.1`), and
+ * no DNS top-level domain is numeric, so it is never a team host name.
+ */
+const NUMERIC_TAIL = /(?:^|\.)\d+$/;
+
+/**
  * The team origin from the setting, normalised to lower-case `https://host`. Surrounding whitespace (a stored
  * secret may end in a newline) is trimmed first. Anything else that isn't `https://` plus one concrete host
  * name, with at most a trailing slash, fails the build rather than producing a policy that allows something
@@ -32,7 +38,7 @@ export function teamOrigin(value: string | undefined): string | null {
   const raw = value?.trim() ?? "";
   if (raw === "") return null;
   const host = /^https:\/\/([^/]+)\/?$/i.exec(raw)?.[1];
-  if (host === undefined || !HOST.test(host))
+  if (host === undefined || !HOST.test(host) || NUMERIC_TAIL.test(host))
     throw new Error(`${TEAM_ORIGIN_SETTING} must be https:// followed by one host name`);
   const origin = `https://${host.toLowerCase()}`;
   let parsed: string;
