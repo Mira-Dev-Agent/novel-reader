@@ -6,8 +6,8 @@
  *   page, which `fetch` with `redirect: "manual"` reports as an `opaqueredirect` (or answers 401). Only a full
  *   page load can sign in again.
  * - `denied`: the server refused the signed-in account (the Worker's 403: a valid sign-in that isn't on the
- *   owner list, or a token the Worker rejects). Signing in again through the same account wouldn't help, so the
- *   app says so instead of offering a reload, which would only loop.
+ *   owner list; a missing, forged or expired token gets 401 and counts as `session`). Signing in again through
+ *   the same account wouldn't help, so the app says so instead of offering a reload, which would only loop.
  *
  * Content loads and sync report here; downloaded content keeps working in every failure state.
  */
