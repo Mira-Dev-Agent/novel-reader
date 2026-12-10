@@ -14,10 +14,13 @@
  *
  * Concurrent requests on an isolate without usable credentials share one signer call. The shared promise
  * resolves with plain data, which other requests may await. If the request that started the call is cancelled,
- * the Workers runtime may cancel the call's I/O with it, so the promise may never settle. Each waiter therefore
- * waits at most `SIGNER_TIMEOUT_MS`. It then retires that call, so no later request joins it, and joins or
- * starts a replacement shared call, waiting for it once more. A shared call that failed is not repeated by its
- * waiters.
+ * the Workers runtime may cancel the call's I/O with it, so the promise may never settle. Each shared call
+ * therefore has a deadline, `SIGNER_TIMEOUT_MS` after it started (its own fetch gives up by then):
+ * - a request finding a shared call past its deadline drops it and starts a new one, without waiting;
+ * - a waiter still waiting at the deadline moves to the call's replacement, which the first such waiter
+ *   starts and records on the dead call, so every waiter on it shares that one replacement and its result,
+ *   including a failure. A waiter whose replacement also misses its deadline answers `ok: false`.
+ * A shared call that failed is not repeated by its waiters.
  *
  * After S3 refuses a request (403), `refreshAfterRefusal` decides whether to try fresh credentials. S3 also
  * answers 403 for a missing object, since the credentials can't list the bucket. So only credentials that are
@@ -91,7 +94,16 @@ const REGION_PATTERN = /^[a-z0-9-]+$/;
 const ACCESS_KEY_PATTERN = /^[A-Z0-9]{16,128}$/;
 
 let entry: CredentialEntry | null = null;
-let inFlight: { configId: string; promise: Promise<CredentialsResult> } | null = null;
+/** A signer call other requests can join; see the file summary. */
+interface SharedCall {
+  readonly configId: string;
+  readonly promise: Promise<CredentialsResult>;
+  readonly startedAt: number;
+  /** The call that replaced this one after it missed its deadline. */
+  replacement: SharedCall | null;
+}
+
+let inFlight: SharedCall | null = null;
 let keyCache: { secret: string; key: CryptoKey } | null = null;
 
 /** Clears cached credentials, the shared call and the imported channel key; used by tests. */
@@ -219,12 +231,27 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 }
 
 /** Starts a signer call that concurrent requests for the same configuration can join. */
-function startShared(config: SignerConfig, id: string, assertion: string): Promise<CredentialsResult> {
+function startShared(config: SignerConfig, id: string, assertion: string): SharedCall {
   const promise = requestCredentials(config, id, assertion).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
   });
-  inFlight = { configId: id, promise };
-  return promise;
+  inFlight = { configId: id, promise, startedAt: Date.now(), replacement: null };
+  return inFlight;
+}
+
+/** The running shared call for `id`, or null. A call past its deadline is dropped and counts as none. */
+function liveShared(id: string): SharedCall | null {
+  if (inFlight?.configId !== id) return null;
+  if (Date.now() - inFlight.startedAt >= SIGNER_TIMEOUT_MS) {
+    inFlight = null;
+    return null;
+  }
+  return inFlight;
+}
+
+/** Waits for `call` until its deadline; null if it hasn't settled by then. */
+function untilDeadline(call: SharedCall): Promise<CredentialsResult | null> {
+  return within(call.promise, Math.max(0, call.startedAt + SIGNER_TIMEOUT_MS - Date.now()));
 }
 
 /** Credentials usable for at least `REFRESH_MARGIN_MS`, from the cache or the signer. */
@@ -238,15 +265,14 @@ export async function readCredentials(config: SignerConfig, assertion: string): 
   if (entry?.configId === id && entry.credentials.expiresAtMs - Date.now() > REFRESH_MARGIN_MS)
     return { ok: true, entry };
 
-  const shared = inFlight?.configId === id ? inFlight.promise : null;
-  if (!shared) return startShared(config, id, assertion);
-  const joined = await within(shared, SIGNER_TIMEOUT_MS);
-  // A settled shared call (success or failure) is the answer; only a call that never settled is replaced.
+  const shared = liveShared(id);
+  if (!shared) return startShared(config, id, assertion).promise;
+  // A settled shared call (success or failure) is the answer; only a call that missed its deadline is replaced.
+  const joined = await untilDeadline(shared);
   if (joined) return joined;
-  if (inFlight?.promise === shared) inFlight = null;
-  // Another waiter may already have started the replacement; joining it keeps one call per isolate.
-  const replacement = inFlight?.configId === id ? inFlight.promise : startShared(config, id, assertion);
-  return (await within(replacement, SIGNER_TIMEOUT_MS)) ?? { ok: false };
+  // The first waiter past the deadline records the replacement; later ones, even much later, reuse it.
+  shared.replacement ??= liveShared(id) ?? startShared(config, id, assertion);
+  return (await untilDeadline(shared.replacement)) ?? { ok: false };
 }
 
 /**

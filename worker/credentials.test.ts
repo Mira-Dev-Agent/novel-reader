@@ -333,18 +333,23 @@ describe("signer mode", () => {
       expect(signerCalls).toHaveLength(1);
     });
 
-    it("replace a call that never settles, and later renewals don't wait on it", async () => {
+    /** Fakes timers and the clock; `hangs` is how many signer calls never answer, in order. */
+    function stalledSigner(hangs: number) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       vi.setSystemTime(Date.UTC(2026, 11, 11, 4, 0, 0));
-      let hang = true;
+      let left = hangs;
       signer = async (request) => {
-        if (hang) {
-          hang = false;
+        if (left > 0) {
+          left--;
           // Stands in for a call whose originating request was cancelled: it never answers.
           return new Promise<Response>(() => undefined);
         }
         return defaultSigner(request);
       };
+    }
+
+    it("replace a call that never settles, and later renewals don't wait on it", async () => {
+      stalledSigner(1);
       void readCredentials(config, assertion);
       await vi.waitFor(() => {
         expect(signerCalls).toHaveLength(1);
@@ -361,6 +366,37 @@ describe("signer mode", () => {
         readCredentials(config, assertion),
       ]);
       expect(renewals.every((r) => r.ok)).toBe(true);
+      expect(signerCalls).toHaveLength(3);
+    });
+
+    it("give every waiter on a dead call the same replacement, however late it joined", async () => {
+      stalledSigner(1);
+      void readCredentials(config, assertion);
+      await vi.waitFor(() => {
+        expect(signerCalls).toHaveLength(1);
+      });
+      const early = readCredentials(config, assertion);
+      await vi.advanceTimersByTimeAsync(3000);
+      const late = readCredentials(config, assertion);
+      await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS - 3000);
+      const results = await Promise.all([early, late]);
+      expect(results.every((r) => r.ok)).toBe(true);
+      expect(signerCalls).toHaveLength(2);
+    });
+
+    it("let a request after a dead replacement start a fresh call without waiting", async () => {
+      stalledSigner(2);
+      void readCredentials(config, assertion);
+      await vi.waitFor(() => {
+        expect(signerCalls).toHaveLength(1);
+      });
+      const waiting = readCredentials(config, assertion);
+      await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
+      expect(signerCalls).toHaveLength(2);
+      await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
+      expect((await waiting).ok).toBe(false);
+      // No timer is advanced from here: a request joining the dead replacement would never finish.
+      expect((await readCredentials(config, assertion)).ok).toBe(true);
       expect(signerCalls).toHaveLength(3);
     });
   });
@@ -633,6 +669,8 @@ describe("contract with the bundled signer", () => {
   let stsRequests: URLSearchParams[];
   /** When set, the stand-in STS reads the request but never answers. */
   let stsHangs = false;
+  /** For each withheld request, how long (ms) the client kept its connection open. */
+  let stsHeldFor: Promise<number>[] = [];
   let handler: (
     event: unknown,
   ) => Promise<{ statusCode: number; headers: Record<string, string>; body: string }>;
@@ -645,7 +683,17 @@ describe("contract with the bundled signer", () => {
       req.on("end", () => {
         const params = new URLSearchParams(body);
         stsRequests.push(params);
-        if (stsHangs) return;
+        if (stsHangs) {
+          const received = performance.now();
+          stsHeldFor.push(
+            new Promise((resolve) => {
+              req.socket.once("close", () => {
+                resolve(performance.now() - received);
+              });
+            }),
+          );
+          return;
+        }
         const expiration = new Date(
           Date.now() + Number(params.get("DurationSeconds") ?? "0") * 1000,
         ).toISOString();
@@ -685,8 +733,9 @@ describe("contract with the bundled signer", () => {
 
   afterAll(async () => {
     vi.unstubAllEnvs();
+    const closed = new Promise((resolve) => sts.close(resolve));
     sts.closeAllConnections();
-    await new Promise((resolve) => sts.close(resolve));
+    await closed;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -758,16 +807,20 @@ describe("contract with the bundled signer", () => {
   it("answers 503 within the STS time limit when STS doesn't answer, after one attempt", async () => {
     resetCredentialsCache();
     stsHangs = true;
+    stsHeldFor = [];
     const before = stsRequests.length;
-    const started = Date.now();
-    const res = await call("/api/content/library.json");
-    const elapsed = Date.now() - started;
-    stsHangs = false;
-    expect(res.status).toBe(503);
-    expect(signerCalls.at(-1)).toEqual({ error: "unavailable" });
-    expect(stsRequests.length - before).toBe(1);
-    // STS gets at most 2 seconds; the rest is the local signer and Worker work.
-    expect(elapsed).toBeLessThan(4000);
+    try {
+      const res = await call("/api/content/library.json");
+      expect(res.status).toBe(503);
+      expect(signerCalls.at(-1)).toEqual({ error: "unavailable" });
+      expect(stsRequests.length - before).toBe(1);
+      // Measured at the stand-in, from receiving the request to the client closing the connection, so
+      // signing and Access checks don't count. STS is limited to 2 seconds; the margin covers socket teardown.
+      const [held] = await Promise.all(stsHeldFor);
+      expect(held).toBeLessThan(3000);
+    } finally {
+      stsHangs = false;
+    }
   }, 15_000);
 
   it("agrees on the MAC: a wrong Worker key is refused by the bundle as a channel error", async () => {
