@@ -17,6 +17,13 @@ article.ja {
   max-width: 36em;
   line-break: strict;
 }
+/* Links in the chapter text take the app's pressed colour while tapped. */
+article a {
+  transition: var(--press-transition);
+}
+article a:active {
+  color: var(--press-ink);
+}
 .chHead {
   text-align: center;
   padding: 56px 0 28px;
