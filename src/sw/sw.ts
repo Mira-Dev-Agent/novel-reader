@@ -49,14 +49,12 @@ const { install, navigation, cover } = createHandlers({
   coversCache: COVERS_CACHE,
   timeoutMs: NETWORK_TIMEOUT_MS,
   locks: webLocks(),
+  update: () => {
+    worker.registration.update().catch(() => undefined);
+  },
   denial: {
-    isDenied: async () => {
-      try {
-        return (await db.getDenial()).denied;
-      } catch {
-        return false;
-      }
-    },
+    // A failed read rejects, so the handlers treat the record as unknown and serve no cached cover.
+    isDenied: async () => (await db.getDenial()).denied,
     record: async () => {
       await db.recordDenial();
       for (const client of await worker.clients.matchAll({ includeUncontrolled: true }))

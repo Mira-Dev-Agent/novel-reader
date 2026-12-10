@@ -55,6 +55,7 @@ function setup(
     coversCache: "covers",
     timeoutMs: 50,
     locks,
+    update: () => undefined,
     denial,
     ...extra,
   });
@@ -188,9 +189,43 @@ describe("build marker", () => {
     expect(await (await answer).text()).toContain("own");
   });
 
-  it("returns another build's page when no shell is cached yet", async () => {
-    const { navigation } = setup(() => Promise.resolve(page("newer", "fff999")), { shell: memoryCache() });
+  it("returns another build's page when its own shell is missing, and looks for the newer worker", async () => {
+    const update = vi.fn();
+    const { navigation } = setup(
+      () => Promise.resolve(page("newer", "fff999")),
+      { shell: memoryCache() },
+      memoryLocks(),
+      undefined,
+      { update },
+    );
     expect(await (await navigation(navigate())).text()).toContain("newer");
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for the newer worker when it serves its own shell in place of another build's page", async () => {
+    const update = vi.fn();
+    const { navigation } = setup(
+      () => Promise.resolve(page("newer", "fff999")),
+      { shell: ownShell() },
+      memoryLocks(),
+      undefined,
+      { update },
+    );
+    expect(await (await navigation(navigate())).text()).toContain("own");
+    expect(update).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't look for another worker when the page belongs to this build", async () => {
+    const update = vi.fn();
+    const { navigation } = setup(
+      () => Promise.resolve(page("fresh", REVISION)),
+      { shell: ownShell() },
+      memoryLocks(),
+      undefined,
+      { update },
+    );
+    await navigation(navigate());
+    expect(update).not.toHaveBeenCalled();
   });
 });
 
@@ -346,5 +381,71 @@ describe("cover while the account is refused", () => {
     // A page opened afterwards reads the same record before rendering (src/state/denial.ts).
     const page = new OfflineDb(() => openDatabase(factory, "shared"));
     expect(await page.getDenial()).toEqual({ generation: 1, denied: true });
+  });
+
+  it("records an owner denial that arrives after the cached copy was served, for a page to read", async () => {
+    const factory = new IDBFactory();
+    const db = new OfflineDb(() => openDatabase(factory, "late"));
+    let respond: (response: Response) => void = () => undefined;
+    const work: Promise<unknown>[] = [];
+    const response = await setup(
+      () =>
+        new Promise<Response>((resolve) => {
+          respond = resolve;
+        }),
+      { covers: memoryCache({ [COVER]: image("stored") }) },
+      memoryLocks(),
+      {
+        isDenied: async () => (await db.getDenial()).denied,
+        record: async () => {
+          await db.recordDenial();
+        },
+      },
+    ).cover(coverRequest(), (w) => work.push(w));
+    // The deadline passed: the cached copy was served while the record still said allowed.
+    expect(await response.text()).toBe("stored");
+    respond(forbidden());
+    await Promise.all(work);
+    const page = new OfflineDb(() => openDatabase(factory, "late"));
+    expect(await page.getDenial()).toEqual({ generation: 1, denied: true });
+  });
+
+  it("refreshes a downloaded cover with a fresh copy that arrives after the deadline", async () => {
+    let respond: (response: Response) => void = () => undefined;
+    const covers = memoryCache({ [COVER]: image("old") });
+    const work: Promise<unknown>[] = [];
+    const response = await setup(
+      () =>
+        new Promise<Response>((resolve) => {
+          respond = resolve;
+        }),
+      { covers },
+    ).cover(coverRequest(), (w) => work.push(w));
+    expect(await response.text()).toBe("old");
+    respond(image("new"));
+    await Promise.all(work);
+    expect(await covers.entries.get(COVER)?.text()).toBe("new");
+  });
+
+  it("serves no cached copy while the denial record can't be read", async () => {
+    const covers = memoryCache({ [COVER]: image("stored") });
+    const unreadable = {
+      isDenied: () => Promise.reject(new Error("unreadable")),
+      record: () => Promise.resolve(),
+    };
+    const offline = await setup(
+      () => Promise.reject(new TypeError("offline")),
+      { covers },
+      memoryLocks(),
+      unreadable,
+    ).cover(coverRequest(), () => undefined);
+    expect(offline.type).toBe("error");
+    const failed = await setup(
+      () => Promise.resolve(new Response("", { status: 502 })),
+      { covers },
+      memoryLocks(),
+      unreadable,
+    ).cover(coverRequest(), () => undefined);
+    expect(failed.status).toBe(502);
   });
 });

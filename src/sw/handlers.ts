@@ -46,9 +46,14 @@ export interface HandlerEnv {
   timeoutMs: number;
   /** Cross-tab locks; a cover refresh holds the novel's cover lock (see locks.ts). */
   locks: LockManagerLike;
+  /** Asks the browser to check for a newer worker (`registration.update()`); never throws. */
+  update: () => void;
   /** The shared denial record (src/state/denial.ts), which the worker reads and writes directly. */
   denial: {
-    /** Whether the record says the account is refused; false when it can't be read. */
+    /**
+     * Whether the record says the account is refused. Rejects when the record can't be read; cached copies
+     * are then held back, since an unread record may hold a denial.
+     */
     isDenied: () => Promise<boolean>;
     /** Records an owner denial (a new generation) and tells the open pages to read the record again. */
     record: () => Promise<void>;
@@ -125,16 +130,24 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * Network first, within `timeoutMs`, which covers reading the page's build marker too. What the network
    * answers is returned untouched (redirects, including the `opaqueredirect` of a sign-in redirect, and
    * error pages such as 401, 403 and 503), with one exception: an HTML page from another build. Its assets
-   * may not be cached by this worker, so the worker's own cached shell is served instead; the newer worker
-   * installs meanwhile, and the page's "Update ready" notice then switches to it. A network failure or a
-   * response (or body) slower than `timeoutMs` also gets the cached shell, so the app opens offline; on a
-   * timeout the request still finishes in the background.
+   * may not be cached by this worker, so the worker's own cached shell is served instead, and the browser is
+   * asked to check for the worker of the server's build; once it has installed, the page's "Update ready"
+   * notice switches to it. A network failure or a response (or body) slower than `timeoutMs` also gets the
+   * cached shell, so the app opens offline; on a timeout the request still finishes in the background.
+   *
+   * Another build's page is returned as it is only when this worker has no shell of its own cached (it was
+   * evicted). The page just arrived over the network, and its assets are served by the same deploy and are
+   * not this worker's precached files, so they go to the network too (routing.ts); they load whenever the page
+   * itself could. The alternative, an error page, would leave the app unusable while it is online. The update
+   * check then brings a worker whose cache matches the server's build, so the next offline start works.
    */
   async function navigation(request: Request): Promise<Response> {
     const network = env.fetch(request);
     const checked = network.then(async (response) => {
       if (!response.ok || !isHtml(response)) return response;
       if (await isOwnShell(response)) return response;
+      // The server runs another build: look for its worker now rather than at the browser's next check.
+      env.update();
       return (await cachedShell()) ?? response;
     });
     try {
@@ -157,30 +170,30 @@ export function createHandlers(env: HandlerEnv): Handlers {
    *
    * A 403 is passed straight through with no cached fallback; when it is the Worker's owner denial, the
    * denial is recorded too, even with no page open, so the next page load starts denied. Before any cached
-   * cover is served, the denial record is read, and while it is set the cached copy is refused like the
-   * network one.
+   * cover is served, the denial record is read; while it is set the cached copy is refused like the network
+   * one, and while it can't be read no cached copy is served at all.
+   *
+   * The network's answer is handled (`settle`) whenever it arrives, whatever this request was answered with:
+   * a 403 that comes after the deadline, when the cached copy has already been served, still records the
+   * denial, and a fresh copy that comes late still refreshes the cache. `waitUntil` keeps the worker alive
+   * for that work. When the network answers in time with the owner denial, the denial is recorded before
+   * the 403 is returned, so the page that asked already sees it.
    */
   async function cover(request: Request, waitUntil: (work: Promise<unknown>) => void): Promise<Response> {
     const key = new URL(request.url).pathname;
     const cache = await env.openCache(env.coversCache);
+    const network = env.fetch(request.url, { credentials: "same-origin", redirect: "manual" });
+    // Registered before anything else reads the response, so `settle` takes its clones before the body is
+    // used. A failed fetch is handled by the fallback below.
+    const settled = network.then((response) => settle(cache, key, response)).catch(() => undefined);
+    waitUntil(settled);
     try {
-      const response = await withTimeout(
-        env.fetch(request.url, { credentials: "same-origin", redirect: "manual" }),
-        env.timeoutMs,
-      );
+      const response = await withTimeout(network, env.timeoutMs);
       if (response !== "timeout") {
-        if (response.ok && response.type === "basic") {
-          waitUntil(refresh(cache, key, response.clone()));
-          return response;
-        }
+        if (response.ok && response.type === "basic") return response;
         if (response.status === 404) return response;
         if (response.status === 403) {
-          if ((await refusalOf(response)) === "denied") {
-            const recording = env.denial.record().catch(() => undefined);
-            waitUntil(recording);
-            // Recorded before answering, so the page that asked already sees the denial.
-            await recording;
-          }
+          await settled;
           return response;
         }
         return (await cached(cache, key)) ?? response;
@@ -191,9 +204,32 @@ export function createHandlers(env: HandlerEnv): Handlers {
     return (await cached(cache, key)) ?? Response.error();
   }
 
-  /** The cached copy of a cover, or the refusal while the account is denied. */
+  /**
+   * What the network's cover answer means beyond the response itself: a fresh copy refreshes the cached one,
+   * and the Worker's owner denial is recorded in the shared record. Both read clones taken synchronously at
+   * the start, so the response stays readable for the page.
+   */
+  async function settle(cache: CacheLike, key: string, response: Response): Promise<void> {
+    if (response.ok && response.type === "basic") {
+      await refresh(cache, key, response.clone());
+      return;
+    }
+    if (response.status === 403 && (await refusalOf(response)) === "denied")
+      await env.denial.record().catch(() => undefined);
+  }
+
+  /**
+   * The cached copy of a cover; the refusal while the account is denied; nothing while the denial record
+   * can't be read (it is read again on the next request).
+   */
   async function cached(cache: CacheLike, key: string): Promise<Response | undefined> {
-    if (await env.denial.isDenied()) return deniedResponse();
+    let denied: boolean;
+    try {
+      denied = await env.denial.isDenied();
+    } catch {
+      return undefined;
+    }
+    if (denied) return deniedResponse();
     return cache.match(key);
   }
 
