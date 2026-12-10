@@ -10,6 +10,7 @@ import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
 import { loadLibrary } from "@/src/lib/content.ts";
 import { parseRoute, usePath } from "@/src/lib/router.tsx";
+import { DownloadsPage } from "@/src/pages/DownloadsPage/DownloadsPage.tsx";
 import { LibraryPage } from "@/src/pages/LibraryPage/LibraryPage.tsx";
 import { LibraryContext } from "@/src/state/library.ts";
 import { store, useView } from "@/src/state/store.ts";
@@ -42,6 +43,7 @@ export function App() {
 
   function page(value: Library): ReactNode {
     if (route.page === "library") return <LibraryPage library={value} />;
+    if (route.page === "downloads") return <DownloadsPage library={value} />;
     const found = findNovel(value, route.slug);
     if (!found) return <Redirect to={{ page: "library" }} />;
     if (!found.canonical) return <Redirect to={{ ...route, slug: found.entry.slug }} />;

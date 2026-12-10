@@ -28,12 +28,16 @@ header.bar {
   font-weight: 600;
   color: var(--muted);
   text-decoration: none;
+  transition: var(--press-transition);
 }
 /* Hover only where a pointer hovers, so a tap on a touch screen doesn't leave it highlighted. */
 @media (hover: hover) {
   .bar .brand:hover {
     color: var(--text);
   }
+}
+.bar .brand:active {
+  color: var(--accent);
 }
 .bar .brand:focus-visible {
   outline: 2px solid var(--accent);
@@ -82,30 +86,39 @@ header.bar {
 .bar .novel .ja {
   font-family: var(--font-ja);
 }
+/* The language toggle: one pill button holding both labels, with the current language's half raised. */
 .lang {
   display: flex;
+  border: 0;
   background: var(--line);
   border-radius: 999px;
   padding: 3px;
+  cursor: pointer;
+  transition: var(--press-transition);
 }
-.lang button {
-  border: 0;
-  background: transparent;
+.lang:active {
+  background: var(--press);
+}
+.lang span {
   padding: 6px 12px;
   border-radius: 999px;
   font-size: 13px;
   font-weight: 600;
-  cursor: pointer;
   color: var(--muted);
 }
-.lang button[aria-pressed="true"] {
+/* Keyboard focus ring that follows the pill's rounded shape. */
+.lang:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.lang span.active {
   background: var(--surface);
   color: var(--text);
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
 }
-/* Narrow phones: tighter language buttons leave room for the chapter title. */
+/* Narrow phones: tighter language labels leave room for the chapter title. */
 @media (max-width: 420px) {
-  .lang button {
+  .lang span {
     padding: 6px 9px;
   }
   /* Chapter titles are long; the app name gives way to them on narrow phones. */

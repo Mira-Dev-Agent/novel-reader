@@ -58,6 +58,7 @@
   text-align: left;
   text-decoration: none;
   cursor: pointer;
+  transition: var(--press-transition);
 }
 .item svg {
   flex: none;
@@ -72,6 +73,9 @@
   .item:hover {
     background: var(--accent-soft);
   }
+}
+.item:active {
+  background: var(--press);
 }
 .item:focus-visible {
   outline: 2px solid var(--accent);

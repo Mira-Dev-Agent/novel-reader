@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { richOf } from "@/shared/content.ts";
 import type { ChapterEntry, ChapterFile, Lang, NovelManifest } from "@/shared/schema.ts";
-import { AnchorScope, firstAnchors } from "@/src/components/blocks/anchors.tsx";
+import { AnchorScope, firstAnchors, footnoteIndex } from "@/src/components/blocks/anchors.tsx";
 import { Blocks } from "@/src/components/blocks/Blocks.tsx";
 import { TlNotes } from "@/src/components/blocks/TlNotes.tsx";
 import { Status } from "@/src/components/Status/Status.tsx";
@@ -109,10 +109,13 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
   const t = strings(lang);
   const root = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
-  const anchors = useMemo(() => {
+  const { anchors, footnotes } = useMemo(() => {
     const { text, footnotes } = richOf([...(file.foreword ?? []), ...file.body, ...(file.afterword ?? [])]);
-    return firstAnchors([...text, ...footnotes.map((f) => f.c)]);
-  }, [file]);
+    return {
+      anchors: firstAnchors([...text, ...footnotes.map((f) => f.c)]),
+      footnotes: footnoteIndex(lang, text, footnotes),
+    };
+  }, [file, lang]);
 
   // Marks the chapter read once the end of the text is on screen while the page is visible.
   useEffect(() => {
@@ -135,7 +138,7 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
   }, [slug, id]);
 
   return (
-    <AnchorScope anchors={anchors}>
+    <AnchorScope anchors={anchors} footnotes={footnotes}>
       <div ref={root}>
         {file.foreword && (
           <details className={cx(styles.afterword, styles.foreword)}>
@@ -153,7 +156,7 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
         )}
         <TlNotes notes={file.tlNotes} lang={lang} />
       </div>
-      <TlTip root={root} notes={file.tlNotes} />
+      <TlTip root={root} notes={file.tlNotes} footnotes={footnotes.text} lang={lang} />
     </AnchorScope>
   );
 }

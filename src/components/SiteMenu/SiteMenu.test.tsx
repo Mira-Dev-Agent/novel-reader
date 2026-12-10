@@ -99,7 +99,8 @@ describe("site menu", () => {
     renderBar();
     fireEvent.click(screen.getByRole("button", { name: "Menu" }));
     const close = within(menu()).getByRole("button", { name: "Close menu" });
-    const last = within(menu()).getByRole("link", { name: "Novel second" });
+    // The Downloads link is the drawer's last control.
+    const last = within(menu()).getByRole("link", { name: "Downloads" });
     last.focus();
     fireEvent.keyDown(document, { key: "Tab" });
     expect(document.activeElement).toBe(close);

@@ -21,6 +21,8 @@ A web reader for novel translations. The app is a React + TypeScript single-page
 | `hooks/`      | Shared hooks                                                                                   |
 | `state/`      | The sync store holding settings, reading position and read marks                               |
 | `lib/`        | Content loading, router, strings, version and small helpers                                    |
+| `offline/`    | Downloads database, download manager and service-worker registration                           |
+| `sw/`         | The service worker and its routing rules                                                       |
 | `styles/`     | Global stylesheets: theme tokens, base element rules and the few app-wide shared classes       |
 
 Every component has its own `*.module.css` (CSS Modules) next to it. Class names are used in TypeScript as `styles.camelCase`; `npm run css:types` generates the typings (`*.module.css.d.ts`, not committed) and runs automatically before `lint`, `typecheck` and `build`, so a misspelled class fails `npm run check`. After adding or renaming a class, run it once so the editor sees the change.
@@ -37,7 +39,24 @@ npm run dev        # app on the Vite dev server
 npm run check      # lint, formatting, type check and tests
 npm run build      # production build into dist/
 npm run worker:dev # Worker locally with the built assets
+npx vite preview   # the production build, with its service worker, on a local server
 ```
+
+`npm run dev` and `vite preview` both serve `/api/content/` from `NOVEL_READER_CONTENT_DIR` (see below), so the
+built app, its service worker and downloads can be tried offline locally. With
+`NOVEL_READER_SESSION_EXPIRED=1` every `/api` request is redirected to another origin, as Access does once the
+sign-in has expired.
+
+Generated files are committed: `node scripts/fetch-fonts.ts` refreshes the self-hosted fonts in
+`src/assets/fonts/` and `src/styles/fonts.css`, and `node scripts/make-icons.ts` redraws the app icons in
+`public/icons/`.
+
+### Offline reading
+
+The app is installable (web manifest) and has a service worker (`src/sw/`, built to `/sw.js`) that precaches the
+app shell, assets and fonts, so it opens without a connection. Chapters are downloaded on request into IndexedDB
+(`src/offline/`); content loads fall back to those copies when offline or signed out. Covers of downloaded novels
+are kept in a cache the service worker serves.
 
 ## Configuration
 
@@ -50,6 +69,8 @@ The Worker reads these secrets (set with `wrangler secret put`, never committed)
 | `OWNER_EMAILS`                             | Comma-separated emails allowed to use the API                             |
 | `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket                                      |
 | `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region                                             |
+| `ASSETLINKS_PACKAGE`                       | Android app package name for `/.well-known/assetlinks.json` (optional)    |
+| `ASSETLINKS_FINGERPRINTS`                  | Comma-separated SHA-256 signing certificate fingerprints for that file    |
 
 Reading state is kept in the SQLite-backed Durable Object `ReadingState` (binding `SYNC`), which creates
 its tables on first use. For local app development
@@ -57,7 +78,9 @@ without the Worker, set `NOVEL_READER_CONTENT_DIR` to a folder laid out like the
 `npm run dev`.
 
 Cloudflare Access protects the whole hostname; `/access-denied` is the page Access sends refused sign-ins
-to and must be excluded from Access (a bypass application for that path).
+to and must be excluded from Access (a bypass application for that path). `/.well-known/assetlinks.json`
+needs the same kind of bypass so Android can verify the app; it answers 404 until both `ASSETLINKS_*` settings
+are set.
 
 ## Versioning
 

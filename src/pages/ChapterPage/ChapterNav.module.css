@@ -18,6 +18,11 @@
   text-decoration: none;
   color: inherit;
   background: var(--surface);
+  transition: var(--press-transition);
+}
+.chapterNav a:active {
+  background: var(--press);
+  border-color: var(--accent);
 }
 .chapterNav a small,
 .chapterNav > span small {
@@ -48,6 +53,9 @@
   .chapterNav a.contents:hover {
     color: var(--accent);
   }
+}
+.chapterNav a.contents:active {
+  color: var(--accent);
 }
 .chapterNav a.next {
   text-align: right;

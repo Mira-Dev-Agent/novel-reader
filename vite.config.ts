@@ -1,78 +1,188 @@
-import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readFile, readdir } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { build, runnerImport, type Connect } from "vite";
 import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import type * as Content from "@/shared/content.ts";
 
 const here = (p: string) => path.resolve(import.meta.dirname, p);
+/** Project imports use `@/` (the repository root) instead of relative paths; mirrors `paths` in tsconfig.base.json. */
+const alias = [{ find: /^@\//, replacement: here(".") + "/" }];
 
 /**
- * Development only: serves `/api/content/<key>` from a local folder laid out like the bucket, so the app can
- * be run against built content without the Worker. The folder comes from `NOVEL_READER_CONTENT_DIR`; without
- * it the content API answers 404 as it would for missing files. Only valid content keys are served, so a
- * request can't read files outside the folder.
+ * Local servers only (`vite` and `vite preview`): serves `/api/content/<key>` from a local folder laid out like
+ * the bucket, so the app can be run against built content without the Worker. The folder comes from
+ * `NOVEL_READER_CONTENT_DIR`; without it the content API answers 404 as it would for missing files. Only valid
+ * content keys are served, so a request can't read files outside the folder. Other `/api` paths answer 404.
  *
- * The key check is loaded through the dev server (`ssrLoadModule`) rather than imported here: the config file
- * is bundled before any alias exists, so a static import of `shared/` code, which uses `@/` paths,
- * wouldn't resolve. Vite caches the loaded module, so this costs one load per server start.
+ * Under `vite preview` the built app runs with its service worker, so offline behaviour can be tried locally.
+ * `NOVEL_READER_SESSION_EXPIRED=1` makes every `/api` request redirect to another origin, as Cloudflare Access
+ * does once the sign-in session has expired.
+ *
+ * The key check is loaded through Vite (`ssrLoadModule` on the dev server, `runnerImport` for preview) rather
+ * than imported here: the config file is bundled before any alias exists, so a static import of `shared/`
+ * code, which uses `@/` paths, wouldn't resolve. The module is loaded once per server start.
  */
-function devContent(): Plugin {
+function localContent(): Plugin {
   const prefix = "/api/content/";
+  const middleware =
+    (loadKeyCheck: () => Promise<(key: string) => boolean>, log: (message: string) => void) =>
+    (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction) => {
+      const root = process.env.NOVEL_READER_CONTENT_DIR;
+      const url = req.url ?? "";
+      if (url !== "/api" && !url.startsWith("/api/")) {
+        next();
+        return;
+      }
+      const reply = (status: number, type: string, body: string | Buffer) => {
+        res.statusCode = status;
+        res.setHeader("content-type", type);
+        res.setHeader("cache-control", "no-store");
+        res.end(body);
+      };
+      if (process.env.NOVEL_READER_SESSION_EXPIRED === "1") {
+        res.statusCode = 302;
+        res.setHeader("location", "https://sign-in.invalid/");
+        res.end();
+        return;
+      }
+      let key = "";
+      try {
+        if (url.startsWith(prefix)) key = decodeURIComponent(url.slice(prefix.length).split("?")[0] ?? "");
+      } catch {
+        // Malformed percent-encoding names no file.
+      }
+      loadKeyCheck().then(
+        (isContentKey) => {
+          if (!root || !isContentKey(key)) {
+            reply(404, "application/json", '{"error":"not_found"}');
+            return;
+          }
+          readFile(path.join(root, ...key.split("/"))).then(
+            (data) => {
+              reply(200, key.endsWith(".webp") ? "image/webp" : "application/json; charset=utf-8", data);
+            },
+            () => {
+              reply(404, "application/json", '{"error":"not_found"}');
+            },
+          );
+        },
+        (error: unknown) => {
+          log(`local-content: ${String(error)}`);
+          reply(500, "application/json", '{"error":"internal"}');
+        },
+      );
+    };
   return {
-    name: "dev-content",
+    name: "local-content",
     apply: "serve",
     configureServer(server) {
-      const root = process.env.NOVEL_READER_CONTENT_DIR;
-      server.middlewares.use((req, res, next) => {
-        const url = req.url ?? "";
-        if (!url.startsWith("/api/")) {
-          next();
-          return;
-        }
-        const reply = (status: number, type: string, body: string | Buffer) => {
-          res.statusCode = status;
-          res.setHeader("content-type", type);
-          res.setHeader("cache-control", "no-store");
-          res.end(body);
-        };
-        let key = "";
-        try {
-          if (url.startsWith(prefix)) key = decodeURIComponent(url.slice(prefix.length).split("?")[0] ?? "");
-        } catch {
-          // Malformed percent-encoding names no file.
-        }
-        void (server.ssrLoadModule("@/shared/content.ts") as Promise<typeof Content>).then(
-          ({ isContentKey }) => {
-            if (!root || !isContentKey(key)) {
-              reply(404, "application/json", '{"error":"not_found"}');
-              return;
-            }
-            readFile(path.join(root, ...key.split("/"))).then(
-              (data) => {
-                reply(200, key.endsWith(".webp") ? "image/webp" : "application/json; charset=utf-8", data);
-              },
-              () => {
-                reply(404, "application/json", '{"error":"not_found"}');
-              },
-            );
-          },
-          (error: unknown) => {
-            server.config.logger.error(`dev-content: ${String(error)}`);
-            reply(500, "application/json", '{"error":"internal"}');
-          },
+      const load = () =>
+        (server.ssrLoadModule("@/shared/content.ts") as Promise<typeof Content>).then((m) => m.isContentKey);
+      server.middlewares.use(
+        middleware(load, (m) => {
+          server.config.logger.error(m);
+        }),
+      );
+    },
+    configurePreviewServer(server) {
+      let loaded: Promise<(key: string) => boolean> | null = null;
+      const load = () =>
+        (loaded ??= runnerImport<typeof Content>(here("shared/content.ts"), {
+          configFile: false,
+          logLevel: "error",
+          resolve: { alias },
+        }).then((result) => result.module.isContentKey));
+      server.middlewares.use(
+        middleware(load, (m) => {
+          server.config.logger.error(m);
+        }),
+      );
+    },
+  };
+}
+
+/** Every file under `dir`, as paths relative to it with forward slashes. */
+async function listFiles(dir: string, base = ""): Promise<string[]> {
+  const out: string[] = [];
+  for (const entry of await readdir(path.join(dir, base), { withFileTypes: true })) {
+    const rel = base ? `${base}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...(await listFiles(dir, rel)));
+    else out.push(rel);
+  }
+  return out;
+}
+
+/** Built files the service worker doesn't precache: maps, the worker itself, Workers config and index.html (cached as `/`). */
+const notPrecached = (file: string) =>
+  file.endsWith(".map") ||
+  file === "sw.js" ||
+  file === "index.html" ||
+  file === "_headers" ||
+  file === "_redirects" ||
+  file.startsWith(".well-known/");
+
+/**
+ * Production builds only: once the app is written to the output folder, builds `src/sw/sw.ts` as a classic
+ * script at `<outDir>/sw.js`, with `__PRECACHE__` set to the list of built files to precache and a revision
+ * that hashes index.html and each of those files with its path. Any change to the app, its assets or the public
+ * files therefore gives a new revision, a new worker script and a fresh shell cache.
+ */
+function serviceWorker(): Plugin {
+  let outDir = "";
+  return {
+    name: "service-worker",
+    apply: "build",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    async closeBundle() {
+      const files = (await listFiles(outDir)).filter((file) => !notPrecached(file)).sort();
+      const hash = createHash("sha256");
+      for (const file of ["index.html", ...files]) {
+        hash.update(file);
+        hash.update(
+          createHash("sha256")
+            .update(await readFile(path.join(outDir, file)))
+            .digest(),
         );
+      }
+      const precache = { revision: hash.digest("hex").slice(0, 16), urls: files.map((file) => `/${file}`) };
+      await build({
+        configFile: false,
+        logLevel: "warn",
+        publicDir: false,
+        resolve: { alias },
+        define: { __PRECACHE__: JSON.stringify(precache) },
+        build: {
+          outDir,
+          emptyOutDir: false,
+          copyPublicDir: false,
+          sourcemap: false,
+          lib: {
+            entry: here("src/sw/sw.ts"),
+            formats: ["iife"],
+            name: "serviceWorker",
+            fileName: () => "sw.js",
+          },
+        },
       });
     },
   };
 }
 
 export default defineConfig({
-  plugins: [react(), devContent()],
-  // Project imports use `@/` (the repository root) instead of relative paths; mirrors `paths` in tsconfig.base.json.
-  resolve: {
-    alias: [{ find: /^@\//, replacement: here(".") + "/" }],
+  plugins: [react(), localContent(), serviceWorker()],
+  resolve: { alias },
+  build: {
+    outDir: "dist",
+    sourcemap: true,
+    // Fonts stay separate files, never inlined as data: URLs: the Content Security Policy allows fonts only from
+    // the app's own origin, and the service worker precaches them as files.
+    assetsInlineLimit: (file) => (file.endsWith(".woff2") ? false : undefined),
   },
-  build: { outDir: "dist", sourcemap: true },
   // Class names are used from TypeScript as `styles.camelCase`; this must match the `--camelCase` option of the
   // `css:types` script that generates the typings.
   css: { modules: { localsConvention: "camelCaseOnly" } },

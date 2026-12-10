@@ -243,6 +243,17 @@ export const ChapterFile = z
   .strict();
 export type ChapterFile = z.infer<typeof ChapterFile>;
 
+/**
+ * A chapter file's version tag: a short hash of the file's exact bytes, written by the upload tool. Only its
+ * equality matters to readers, so any printable ASCII without spaces is accepted, leaving the tool free to
+ * change the hash's encoding or length without breaking readers that are already deployed.
+ */
+export const Rev = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[\x21-\x7e]+$/);
+
 export const ChapterEntry = z
   .object({
     id: ChapterId,
@@ -251,6 +262,12 @@ export const ChapterEntry = z
     title: z.object({ en: Label.optional(), ja: Label }).strict(),
     /** Languages with a chapter file. Empty means the chapter is listed but has no text yet. */
     langs: z.array(Lang).max(LANGS.length),
+    /**
+     * Version tag of each language's chapter file. Optional, per language: a manifest without it (from an
+     * older upload tool) is still valid. Readers that keep downloaded copies compare it with the tag the copy
+     * was saved with to tell when a chapter was changed.
+     */
+    rev: z.object({ en: Rev.optional(), ja: Rev.optional() }).strict().optional(),
   })
   .strict();
 export type ChapterEntry = z.infer<typeof ChapterEntry>;

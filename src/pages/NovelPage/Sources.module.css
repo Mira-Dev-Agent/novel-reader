@@ -28,6 +28,9 @@
   color: inherit;
   font-family: var(--ui);
 }
+.srcRow:active .nm {
+  color: var(--accent);
+}
 .srcRow + .srcRow {
   border-top: 1px dashed var(--line);
 }
@@ -80,6 +83,11 @@
   border: 1px solid var(--line);
   color: inherit;
   text-decoration: none;
+  transition: var(--press-transition);
+}
+.chips a:active {
+  background: var(--press);
+  border-color: var(--accent);
 }
 @media (hover: hover) {
   .srcRow:hover .nm,

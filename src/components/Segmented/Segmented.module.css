@@ -10,6 +10,15 @@
   background: var(--bg);
   cursor: pointer;
   font-size: 13px;
+  transition: var(--press-transition);
+}
+.seg button:active {
+  background: var(--press);
+}
+/* Keyboard focus ring that follows the button's rounded corners. */
+.seg button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .seg button[aria-pressed="true"] {
   border-color: var(--accent);

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
-import { Link, usePath } from "@/src/lib/router.tsx";
+import { DOWNLOADS_PATH, Link, usePath } from "@/src/lib/router.tsx";
 import { useLibrary } from "@/src/state/library.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
@@ -9,7 +9,7 @@ import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
 import styles from "@/src/components/SiteMenu/SiteMenu.module.css";
 
 /**
- * The site menu: a drawer from the left with Home and a Library submenu (one link per novel), followed by
+ * The site menu: a drawer from the left with Home, a Library submenu (one link per novel) and Downloads, followed by
  * any page-specific `children` (a chapter page puts the novel's chapter list there).
  *
  * While open the drawer is a modal dialog: it takes focus, scrolls the current page's entry into view,
@@ -125,6 +125,16 @@ export function SiteMenu({
                   <li className={styles.note}>{library === "error" ? t.libraryUnavailable : t.loading}</li>
                 )}
               </ul>
+            </li>
+            <li>
+              <Link
+                className={styles.item}
+                href={DOWNLOADS_PATH}
+                aria-current={path === DOWNLOADS_PATH ? "page" : undefined}
+              >
+                <Icon d={ICONS.download} />
+                {t.downloads}
+              </Link>
             </li>
           </ul>
         </nav>
