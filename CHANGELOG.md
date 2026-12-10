@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.4.0 — unreleased
+## 1.4.0 — 2026-12-10
 
 - **Install as an app:** the reader can be installed from the browser (and is ready for the Android app) with its own icon, and opens without a connection once it has been loaded. When a new version is ready, a notice under the top bar offers Reload; nothing changes underneath you until you choose it.
 - **Download chapters:** every chapter on a novel's contents page has a download button at the end of its row, saving the chapter in both English and Japanese for reading offline. A ring shows while it downloads (tap it to stop), and a filled check once it is saved; tapping the check offers Delete download. Each part heading has the same button for the whole part with a count such as "12/20 downloaded", and the download button in the top bar downloads all chapters or just the unread ones, deletes the novel's downloads, and shows how much is stored. Downloads run a few at a time, can be cancelled, and pick up where they stopped when tried again. If the browser's storage can't be opened (some private windows block it), a download stops at once and says that storage is unavailable. The novel's covers are saved with it.
