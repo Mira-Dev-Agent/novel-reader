@@ -45,7 +45,9 @@ npx vite preview   # the production build, with its service worker, on a local s
 `npm run dev` and `vite preview` both serve `/api/content/` from `NOVEL_READER_CONTENT_DIR` (see below), so the
 built app, its service worker and downloads can be tried offline locally. With
 `NOVEL_READER_SESSION_EXPIRED=1` every `/api` request is redirected to another origin, as Access does once the
-sign-in has expired.
+sign-in has expired. Both also serve the Android app download routes (`/api/app/android/latest` and
+`/api/app/android/apk`) through the Worker's own handlers, reading `app/android/latest.json` and
+`app/android/Library.apk` from the folder named by `NOVEL_READER_APP_DIR`.
 
 Generated files are committed: `node scripts/fetch-fonts.ts` refreshes the self-hosted fonts in
 `src/assets/fonts/` and `src/styles/fonts.css`, and `node scripts/make-icons.ts` redraws the app icons in
@@ -81,6 +83,25 @@ Cloudflare Access protects the whole hostname; `/access-denied` is the page Acce
 to and must be excluded from Access (a bypass application for that path). `/.well-known/assetlinks.json`
 needs the same kind of bypass so Android can verify the app; it answers 404 until both `ASSETLINKS_*` settings
 are set.
+
+### Android app downloads
+
+The same bucket holds the Android app's newest release under fixed keys: `app/android/Library.apk`, its
+`Library.apk.sha256` and `app/android/latest.json`, `{ version, versionCode, url, sha256, size }`. The
+Worker serves the manifest at `/api/app/android/latest` and the APK at `/api/app/android/apk`, behind the
+same sign-in and owner check as the rest of the API. The APK route answers only the app's own `fetch`,
+which sends an `X-Library-Updater: 1` header that no navigation can add, and also checks the browser's Fetch
+Metadata where it is sent. Opening the address, a link or a frame is refused before the bucket is read, since
+the browser would save the file without the app's checksum check.
+
+Settings offers the newest APK, unless the app reports a newer installed version. Inside the Android app the reader also checks for an update once a day
+(across every open tab, and counting a check that failed) and on request. It recognises the app by a `?app=<version>` launch parameter (app 1.1.0 and later) or, for
+app 1.0.0, by the app's `android-app://<package>/` referrer. The referrer is only recognised when the build
+sets `VITE_ANDROID_PACKAGE` to the app's package name; the deploy takes it from the `ANDROID_PACKAGE` secret
+of the `production` environment (a secret, so the run log masks it), so it stays out of the repository and
+the public logs. Surrounding whitespace in the value, such as a trailing newline, is ignored. Every download is checked against the
+manifest's size and SHA-256 before it is saved, and Android installs it only over an app signed with the same
+key.
 
 ## Versioning
 

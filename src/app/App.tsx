@@ -7,10 +7,14 @@
  * downloaded copy. On load in that state, or while the denial state is unsure, the server is asked whether
  * the account is allowed, and again on reconnecting while that still holds. The pages are mounted afresh once
  * the refusal clears, so they load everything again rather than keep the refusal they got.
+ *
+ * While the pages show, the Android app's daily update check runs on load and whenever the page becomes
+ * visible again (checkDaily itself limits it to once a day, inside the app only).
  */
 import { useEffect, type ReactNode } from "react";
 import type { Lang, Library } from "@/shared/schema.ts";
 import { findNovel } from "@/shared/content.ts";
+import { checkDaily } from "@/src/appUpdate/state.ts";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
 import { loadLibrary } from "@/src/lib/content.ts";
@@ -52,6 +56,16 @@ export function App() {
 function Reader({ lang }: { lang: Lang }) {
   const route = parseRoute(usePath());
   const library = useResource("library", loadLibrary);
+  useEffect(() => {
+    void checkDaily();
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void checkDaily();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
 
   if (library.status !== "ok")
     return (
