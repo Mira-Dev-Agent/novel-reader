@@ -351,3 +351,17 @@ describe("denial observations", () => {
     });
   });
 });
+
+describe("the worker's unresolved mark", () => {
+  it("keeps the latest mark, and clears it only for a request sent after it", async () => {
+    const { db } = fresh();
+    expect(await db.getUnresolved()).toBeNull();
+    await db.markUnresolved(100);
+    await db.markUnresolved(50);
+    expect(await db.getUnresolved()).toBe(100);
+    await db.clearUnresolved(100);
+    expect(await db.getUnresolved()).toBe(100);
+    await db.clearUnresolved(101);
+    expect(await db.getUnresolved()).toBeNull();
+  });
+});

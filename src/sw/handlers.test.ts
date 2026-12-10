@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OfflineDb, clearDenialIn, denialOf, openDatabase, recordDenialIn } from "@/src/offline/db.ts";
+import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
 import { coverLockName, memoryLocks } from "@/src/offline/locks.ts";
 import { createHandlers, type CacheLike, type HandlerEnv } from "@/src/sw/handlers.ts";
 import { SHELL_URL } from "@/src/sw/routing.ts";
@@ -47,6 +48,28 @@ const denialEnv = (overrides: Partial<HandlerEnv["denial"]> = {}): HandlerEnv["d
   ...overrides,
 });
 
+/** A durable "unresolved" mark kept in memory, with the database's rules. */
+function memoryUnresolved(): HandlerEnv["unresolved"] {
+  let at: number | null = null;
+  return {
+    get: () => Promise.resolve(at),
+    mark: (next) => {
+      if (at === null || next > at) at = next;
+      return Promise.resolve();
+    },
+    clear: (startedAt) => {
+      if (at !== null && at < startedAt) at = null;
+      return Promise.resolve();
+    },
+  };
+}
+
+/** A clock that moves on by 1 ms on every reading, so requests and answers are strictly ordered. */
+const ticking = () => {
+  let t = 0;
+  return () => (t += 1);
+};
+
 function setup(
   fetch: HandlerEnv["fetch"],
   caches: Record<string, CacheLike>,
@@ -66,6 +89,8 @@ function setup(
     locks,
     update: () => undefined,
     denial,
+    unresolved: memoryUnresolved(),
+    now: ticking(),
     ...extra,
   });
 }
@@ -640,5 +665,76 @@ describe("the worker's denial state", () => {
     await Promise.all(work);
     answer = offline;
     expect((await cover(coverRequest(), () => undefined)).type).toBe("error");
+  });
+});
+
+describe("a worker that stops and starts again", () => {
+  const offline = () => Promise.reject(new TypeError("offline"));
+  const stalled403 = () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("{"));
+        },
+      }),
+      { status: 403, headers: { "content-type": "application/json" } },
+    );
+
+  /** One database, one covers cache and one clock, shared by every run of the worker made with `run`. */
+  function lifetimes() {
+    const factory = new IDBFactory();
+    const db = new OfflineDb(() => openDatabase(factory, "worker"));
+    const covers = memoryCache({ [COVER]: image("stored") });
+    let time = 0;
+    const now = () => (time += 1);
+    const run = (fetch: HandlerEnv["fetch"], record?: (observation: string) => Promise<boolean>) =>
+      setup(
+        fetch,
+        { covers },
+        memoryLocks(),
+        denialEnv({
+          isDenied: async () => (await db.getDenial()).denied,
+          record: record ?? (async (observation) => (await db.recordDenial(observation)).advanced),
+        }),
+        {
+          now,
+          unresolved: {
+            get: () => db.getUnresolved(),
+            mark: (at) => db.markUnresolved(at),
+            clear: (startedAt) => db.clearUnresolved(startedAt),
+          },
+        },
+      );
+    return { db, run };
+  }
+
+  it("refuses cached covers on a page's observation sent to it directly, while its write is pending", async () => {
+    const { run } = lifetimes();
+    // The worker that was asleep is started by the page's message; its write of the observation stalls.
+    const woken = run(offline, () => new Promise(() => undefined));
+    const kept: Promise<unknown>[] = [];
+    expect(woken.message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => kept.push(w))).toBe(true);
+    expect(kept).toHaveLength(1);
+    expect((await woken.cover(coverRequest(), () => undefined)).status).toBe(403);
+    // Other messages are left to the worker's other handling.
+    expect(woken.message({ type: "SKIP_WAITING" }, () => undefined)).toBe(false);
+  });
+
+  it("keeps an unresolved 403 across a restart, until a later request gets a fresh cover", async () => {
+    const { db, run } = lifetimes();
+    const work: Promise<unknown>[] = [];
+    expect(
+      (await run(() => Promise.resolve(stalled403())).cover(coverRequest(), (w) => work.push(w))).status,
+    ).toBe(403);
+    await Promise.all(work);
+    expect(await db.getUnresolved()).not.toBeNull();
+    // A new run of the worker, offline: the record still says allowed, but the mark holds the cover back.
+    expect((await run(offline).cover(coverRequest(), () => undefined)).type).toBe("error");
+    // A later run gets a fresh cover, which ends the mark; offline afterwards, the cover is served.
+    const fresh = run(() => Promise.resolve(image("fresh")));
+    expect(await (await fresh.cover(coverRequest(), (w) => work.push(w))).text()).toBe("fresh");
+    await Promise.all(work);
+    expect(await db.getUnresolved()).toBeNull();
+    expect(await (await run(offline).cover(coverRequest(), () => undefined)).text()).toBe("fresh");
   });
 });

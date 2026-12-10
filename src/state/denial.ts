@@ -498,6 +498,7 @@ function broadcastChannel(): DenialChannel | null {
   return {
     post: (observation) => {
       channel.postMessage({ type: DENIAL_MESSAGE, ...(observation === undefined ? {} : { observation }) });
+      if (observation !== undefined) postToWorker(observation);
     },
     listen: (handler) => {
       channel.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -506,6 +507,20 @@ function broadcastChannel(): DenialChannel | null {
       });
     },
   };
+}
+
+/**
+ * Sends one of this page's observations straight to the controlling service worker as well. The broadcast
+ * reaches a worker only while it runs; a message wakes it, and it writes the observation under the message
+ * event's `waitUntil`. This page keeps writing the observation itself until the record has it, either way.
+ */
+export function postToWorker(observation: string): void {
+  try {
+    if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.controller?.postMessage({ type: DENIAL_MESSAGE, observation });
+  } catch {
+    // No controlling worker reachable: the page's own write still records the observation.
+  }
 }
 
 let current = new Denial(offlineDb, broadcastChannel());

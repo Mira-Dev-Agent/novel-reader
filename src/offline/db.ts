@@ -157,11 +157,17 @@ export function isRecorded(record: DenialRecord, id: string): boolean {
 }
 
 const DENIAL_KEY = "denial";
+/**
+ * The service worker's durable "unresolved" mark (`{ key, at }`): the time a cover 403 arrived whose body it
+ * couldn't classify. Kept beside the denial record so it survives the worker stopping and starting.
+ */
+const UNRESOLVED_KEY = "cover-unresolved";
 
 /**
  * Reads a stored record. 1.4.0 databases have no record, which reads as allowed. Records written by earlier
- * builds of this store kept a list of observation ids instead of per-origin sequences; each of those ids is
- * taken as its own origin.
+ * builds of this store kept a list of observation ids instead of per-origin sequences; each listed id is
+ * parsed like any other (`parseObservation`): `<origin>:<sequence>` counts for that origin up to that
+ * sequence, and an id without a sequence (a plain UUID) counts as sequence 1 of an origin of its own.
  */
 export const denialOf = (stored: unknown): DenialRecord => {
   const r = (typeof stored === "object" && stored !== null ? stored : {}) as {
@@ -634,6 +640,41 @@ export class OfflineDb {
       };
     });
     return result;
+  }
+
+  /** The time of the service worker's unresolved cover 403 (`UNRESOLVED_KEY`), or null when there is none. */
+  async getUnresolved(): Promise<number | null> {
+    const stored = (await this.read("state", (s) => s.get(UNRESOLVED_KEY))) as { at?: unknown } | undefined;
+    return typeof stored?.at === "number" ? stored.at : null;
+  }
+
+  /** Marks a cover 403 that arrived at `at` as unresolved; a later mark already stored is kept. */
+  markUnresolved(at: number): Promise<void> {
+    return this.write(["state"], (tx) => {
+      const store = tx.objectStore("state");
+      const read = store.get(UNRESOLVED_KEY);
+      read.onsuccess = () => {
+        const current = (read.result as { at?: unknown } | undefined)?.at;
+        if (typeof current === "number" && current >= at) return;
+        store.put({ key: UNRESOLVED_KEY, at });
+      };
+    });
+  }
+
+  /**
+   * Ends the unresolved mark if it is older than `startedAt`, the time a request was sent that then got a
+   * fresh cover. The check and the delete share one transaction, so a mark set meanwhile by a newer 403
+   * survives a clear by an older request.
+   */
+  clearUnresolved(startedAt: number): Promise<void> {
+    return this.write(["state"], (tx) => {
+      const store = tx.objectStore("state");
+      const read = store.get(UNRESOLVED_KEY);
+      read.onsuccess = () => {
+        const current = (read.result as { at?: unknown } | undefined)?.at;
+        if (typeof current === "number" && current < startedAt) store.delete(UNRESOLVED_KEY);
+      };
+    });
   }
 
   /** Deletes everything downloaded for a novel: chapters, cover records and its whole-download record. */

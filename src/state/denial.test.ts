@@ -8,6 +8,7 @@ import {
   PROBE_PATH,
   handleWorkerMessage,
   memoryDenialBackend,
+  postToWorker,
   setDenial,
   type DenialBackend,
   type DenialChannel,
@@ -589,5 +590,21 @@ describe("redundant clears", () => {
     await second.confirmAuthorised(second.stamp());
     expect(second.isDenied()).toBe(false);
     expect(sent).toEqual([]);
+  });
+});
+
+describe("observations sent to the worker", () => {
+  it("posts an observation straight to the controlling worker", () => {
+    const postMessage = vi.fn();
+    vi.stubGlobal("navigator", { serviceWorker: { controller: { postMessage } } });
+    postToWorker("page:1");
+    expect(postMessage).toHaveBeenCalledWith({ type: DENIAL_MESSAGE, observation: "page:1" });
+  });
+
+  it("does nothing without a controlling worker", () => {
+    vi.stubGlobal("navigator", { serviceWorker: { controller: null } });
+    expect(() => {
+      postToWorker("page:1");
+    }).not.toThrow();
   });
 });

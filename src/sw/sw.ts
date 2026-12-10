@@ -39,7 +39,7 @@ const SHELL_CACHE = shellCacheName(PRECACHE.revision);
 const PRECACHED = new Set(PRECACHE.urls);
 /** The downloads database, for the shared denial record. */
 const db = new OfflineDb(() => openDatabase(indexedDB));
-const { install, navigation, cover, heard } = createHandlers({
+const { install, navigation, cover, heard, message } = createHandlers({
   fetch: (input, init) => fetch(input, init),
   openCache: (name) => caches.open(name),
   shellCache: SHELL_CACHE,
@@ -72,10 +72,17 @@ const { install, navigation, cover, heard } = createHandlers({
     },
     retryMs: 1_000,
   },
+  unresolved: {
+    get: () => db.getUnresolved(),
+    mark: (at) => db.markUnresolved(at),
+    clear: (startedAt) => db.clearUnresolved(startedAt),
+  },
+  now: () => Date.now(),
 });
 
 // Observations pages make reach the worker on the pages' own channel (src/state/denial.ts), at the same time as
-// the other pages. A worker that isn't running misses them; the pages write them themselves too.
+// the other pages. A worker that isn't running misses those; pages therefore also post each observation to the
+// controlling worker, which wakes it (the "message" listener below).
 if (typeof BroadcastChannel !== "undefined")
   new BroadcastChannel(DENIAL_CHANNEL).addEventListener("message", (event: MessageEvent<unknown>) => {
     const observation = denialMessageOf(event.data);
@@ -97,6 +104,13 @@ worker.addEventListener("activate", (event) => {
 });
 
 worker.addEventListener("message", (event) => {
+  // A page's denial observation: `waitUntil` keeps the worker alive while it is written.
+  if (
+    message(event.data, (work) => {
+      event.waitUntil(work);
+    })
+  )
+    return;
   if ((event.data as { type?: unknown } | null)?.type === SKIP_WAITING) void worker.skipWaiting();
 });
 

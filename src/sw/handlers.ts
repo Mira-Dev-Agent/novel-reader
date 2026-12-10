@@ -8,7 +8,7 @@
  * index.html carries a marker with its revision (see `readBuildMarker`), and both install and navigation
  * check it against the worker's own revision.
  */
-import { refusalOf } from "@/src/lib/refusal.ts";
+import { denialMessageOf, refusalOf } from "@/src/lib/refusal.ts";
 import { observationSource } from "@/src/offline/db.ts";
 import { coverLockName, type LockManagerLike } from "@/src/offline/locks.ts";
 import {
@@ -67,9 +67,22 @@ export interface HandlerEnv {
      * changed the record (they read it again); never throws.
      */
     announce: (observation?: string) => void;
-    /** The first delay before writing a denial again after a failed write; it doubles on each failure. */
+    /** The first delay before a failed write is tried again; it doubles on each failure. */
     retryMs: number;
   };
+  /**
+   * The durable "unresolved" mark (`OfflineDb.getUnresolved` and its neighbours), so a cover 403 the worker
+   * couldn't classify still holds cached covers back after the worker stops and starts again.
+   */
+  unresolved: {
+    /** The mark's time, or null; rejects when it can't be read (cached covers are then held back). */
+    get: () => Promise<number | null>;
+    mark: (at: number) => Promise<void>;
+    /** Ends a mark older than `startedAt`, in the same transaction as the check. */
+    clear: (startedAt: number) => Promise<void>;
+  };
+  /** The current time in milliseconds (`Date.now`), for ordering requests against an unresolved 403. */
+  now: () => number;
 }
 
 /** Attempts at writing an observed denial per worker wake-up; later cover requests start new ones. */
@@ -93,6 +106,11 @@ export interface Handlers {
    * written like the worker's own, but not announced to the pages again, since they heard it from the page.
    */
   heard: (observation: string) => Promise<void>;
+  /**
+   * A message a page posted to this worker. A denial observation is handled with `heard`, under `waitUntil`
+   * so the worker stays alive while writing it. Returns whether the message was one of these.
+   */
+  message: (data: unknown, waitUntil: (work: Promise<unknown>) => void) => boolean;
 }
 
 export function createHandlers(env: HandlerEnv): Handlers {
@@ -102,14 +120,12 @@ export function createHandlers(env: HandlerEnv): Handlers {
   const nextObservation = observationSource();
   /** 403 answers whose body is still being read, within `timeoutMs`, to tell whether they are the owner denial. */
   let classifying = 0;
-  /** Counts the cover requests sent, so an answer can be ordered against an unresolved 403. */
-  let sent = 0;
   /**
-   * Set when a cover 403's body couldn't be classified in time (it stalled or couldn't be read): it may have
-   * been the owner denial. Holds the count of requests sent by then; a fresh cover answer to a request sent
-   * after it shows the server accepts the account again, and ends it.
+   * When a cover 403 arrived whose body couldn't be classified in time (it stalled or couldn't be read): it may
+   * have been the owner denial. Set in memory at once and stored durably (`env.unresolved`); a fresh cover
+   * answer to a request sent after it shows the server accepts the account again, and ends both.
    */
-  let unresolved: number | null = null;
+  let unresolvedAt: number | null = null;
   let persisting: Promise<void> | null = null;
 
   async function cachedShell(): Promise<Response | undefined> {
@@ -216,8 +232,9 @@ export function createHandlers(env: HandlerEnv): Handlers {
    *   make one generation between them, even when a recovery has cleared it in between;
    * - while a 403's body is still being classified (for at most `timeoutMs`), the worker can't tell whether it
    *   is a denial, so no cached cover is served. A 403 that couldn't be classified in that time, or whose body
-   *   couldn't be read, leaves the worker unresolved: still no cached covers, until a later request is
-   *   answered with a fresh cover, which the server only sends to an account it accepts;
+   *   couldn't be read, leaves the worker unresolved, in memory and durably: still no cached covers, even after
+   *   the worker restarts, until a request sent after that 403 arrived is answered with a fresh cover, which
+   *   the server only sends to an account it accepts;
    * - otherwise the shared record is read before a cached cover is served, as the last step before returning
    *   it; while it says denied the cached copy is refused like the network one, and while it can't be read no
    *   cached copy is served at all.
@@ -232,12 +249,13 @@ export function createHandlers(env: HandlerEnv): Handlers {
     // A denial observed earlier that the record still lacks: try writing it again now the worker is awake.
     if (unwritten.size > 0) waitUntil(persistDenial());
     const cache = await env.openCache(env.coversCache);
-    sent += 1;
-    const order = sent;
+    const startedAt = env.now();
     const network = env.fetch(request.url, { credentials: "same-origin", redirect: "manual" });
     // Registered before anything else reads the response, so `settle` runs (and counts a 403 as being
     // classified) before the code below sees the response. A failed fetch is handled by the fallback below.
-    const settled = network.then((response) => settle(cache, key, response, order)).catch(() => undefined);
+    const settled = network
+      .then((response) => settle(cache, key, response, startedAt))
+      .catch(() => undefined);
     waitUntil(settled);
     try {
       const response = await withTimeout(network, env.timeoutMs);
@@ -256,17 +274,22 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * What the network's cover answer means beyond the response itself: a fresh copy refreshes the cached one,
    * and the Worker's owner denial is observed. Both read clones, so the response stays readable for the page.
    * A 403 counts as being classified from the moment it arrives (synchronously, before the response reaches
-   * any other code) until its body has been read or `timeoutMs` has passed. `order` is the request's place
-   * among those sent, for ending an unresolved 403.
+   * any other code) until its body has been read or `timeoutMs` has passed. `startedAt` is when the request
+   * was sent, for ending an unresolved 403.
    */
-  async function settle(cache: CacheLike, key: string, response: Response, order: number): Promise<void> {
+  async function settle(cache: CacheLike, key: string, response: Response, startedAt: number): Promise<void> {
     if (response.ok && response.type === "basic") {
-      // A request sent after the unresolved 403 got a fresh cover: the server accepts the account.
-      if (unresolved !== null && order > unresolved) unresolved = null;
-      await refresh(cache, key, response.clone());
+      // A request sent after the unresolved 403 arrived got a fresh cover: the server accepts the account. The
+      // durable mark is cleared too, whether this run of the worker set it or an earlier one did.
+      // The clone is taken before anything is awaited, while the page hasn't read the body yet.
+      const copy = response.clone();
+      if (unresolvedAt !== null && startedAt > unresolvedAt) unresolvedAt = null;
+      await env.unresolved.clear(startedAt).catch(() => undefined);
+      await refresh(cache, key, copy);
       return;
     }
     if (response.status !== 403) return;
+    const arrivedAt = env.now();
     classifying += 1;
     const classification = refusalOf(response);
     let refusal: Awaited<typeof classification> | "timeout";
@@ -277,7 +300,8 @@ export function createHandlers(env: HandlerEnv): Handlers {
     }
     if (refusal === "denied") await observeDenial(nextObservation());
     else if (refusal === "timeout" || refusal === "unreadable") {
-      unresolved = sent;
+      unresolvedAt = Math.max(unresolvedAt ?? arrivedAt, arrivedAt);
+      await retrying(() => env.unresolved.mark(arrivedAt));
       // A body that still arrives late is classified then; if it is the owner denial, it is observed.
       void classification.then((late) => {
         if (late === "denied") void observeDenial(nextObservation());
@@ -294,6 +318,30 @@ export function createHandlers(env: HandlerEnv): Handlers {
     unwritten.add(observation);
     env.denial.announce(observation);
     return persistDenial();
+  }
+
+  function message(data: unknown, waitUntil: (work: Promise<unknown>) => void): boolean {
+    const observation = denialMessageOf(data);
+    if (typeof observation !== "string") return false;
+    waitUntil(heard(observation));
+    return true;
+  }
+
+  /**
+   * Runs a write, retrying with a growing delay up to DENIAL_WRITE_ATTEMPTS failures; gives up quietly after
+   * that, leaving the in-memory state to hold for as long as this run of the worker lasts.
+   */
+  async function retrying(write: () => Promise<void>): Promise<void> {
+    let delay = env.denial.retryMs;
+    for (let failures = 0; failures < DENIAL_WRITE_ATTEMPTS; failures += 1) {
+      try {
+        await write();
+        return;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        delay *= 2;
+      }
+    }
   }
 
   function heard(observation: string): Promise<void> {
@@ -332,22 +380,24 @@ export function createHandlers(env: HandlerEnv): Handlers {
   /**
    * The cached copy of a cover, unless the worker isn't sure the account is allowed: the refusal while a
    * denial is known (latched but not yet written, or in the record), nothing while a 403 is still being
-   * classified or is unresolved, or while the record can't be read. Once an observation is written, the record alone decides, so
-   * a page's later clear of it takes effect here too. The denial checks come after the cache read, and the
-   * record read is the last await, so a denial observed or committed while the cache answered still refuses
-   * the copy.
+   * classified or is unresolved (in memory, or marked durably by this or an earlier run of the worker), or
+   * while the record or the mark can't be read. Once an observation is written, the record alone decides, so
+   * a page's later clear of it takes effect here too. The denial checks come after the cache read, and reading
+   * the record and the mark is the last await, so a denial or mark committed while the cache answered still
+   * refuses the copy.
    */
   async function cached(cache: CacheLike, key: string): Promise<Response | undefined> {
     const hit = await cache.match(key);
     if (!hit) return undefined;
     let recorded: boolean;
+    let mark: number | null;
     try {
-      recorded = await env.denial.isDenied();
+      [recorded, mark] = await Promise.all([env.denial.isDenied(), env.unresolved.get()]);
     } catch {
       return undefined;
     }
     if (recorded || unwritten.size > 0) return deniedResponse();
-    if (classifying > 0 || unresolved !== null) return undefined;
+    if (classifying > 0 || unresolvedAt !== null || mark !== null) return undefined;
     return hit;
   }
 
@@ -370,7 +420,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
     });
   }
 
-  return { install, navigation, cover, heard };
+  return { install, navigation, cover, heard, message };
 }
 
 /** The first element of a set, in insertion order. */
