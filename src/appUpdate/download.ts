@@ -276,27 +276,28 @@ export interface UpdateOptions {
 }
 
 /**
- * Ends an update once the account is refused. An owner denial recorded while an update runs (by this page, by
- * another tab or by the service worker) means nothing more may be fetched or saved for it: the watched signal
- * aborts the request in flight, and `check` throws at each step that would start a request or save a file.
+ * Ends an update once the account is refused. An owner denial while an update runs (classified by this page,
+ * or heard of from another tab or the service worker) means nothing more may be fetched or saved for it: the
+ * watched signal aborts the request in flight, and `check` throws at each step that would start a request or
+ * save a file.
  *
- * A denial is noticed through the denial state's own API: `isDenied`, and the stamp, whose generation moves
- * on with every recorded denial and whose local count moves on with every denial this page couldn't record.
- * Either moving since the update started means a denial happened meanwhile, even if a later answer already
- * cleared it again. A generation that was unknown at the start (the record not read yet) only counts once the
- * record shows a denial.
+ * It relies on the denial state's in-memory latch, never on the database: `reportDenied` and `heard` latch
+ * an observation synchronously, before its write starts, so `isDenied()` turns true at that moment and the
+ * `subscribe` listeners run then, aborting the update even while the write is pending or failing. `check`
+ * reads `isDenied()` again at each step.
+ *
+ * A denial that came and went between two looks (latched, then superseded by a later authorised answer) is
+ * caught two ways: the listener ran when it latched, and its recorded generation is higher than the one the
+ * update started with (generations move on only when a new observation is recorded).
  */
 function watchDenial(): { signal: AbortSignal; check: () => void; stop: () => void } {
   const denial = getDenial();
-  const start = denial.stamp();
+  const startGeneration = denial.generation();
   const controller = new AbortController();
   const deniedSinceStart = (): boolean => {
-    const now = denial.stamp();
-    return (
-      denial.isDenied() ||
-      now.local !== start.local ||
-      (start.generation !== null && now.generation !== start.generation)
-    );
+    if (denial.isDenied()) return true;
+    const generation = denial.generation();
+    return startGeneration !== null && generation !== null && generation > startGeneration;
   };
   const update = () => {
     if (!controller.signal.aborted && deniedSinceStart())

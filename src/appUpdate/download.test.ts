@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { runUpdate, type UpdatePhase } from "@/src/appUpdate/download.ts";
+import { fetchLatest, runUpdate, type UpdatePhase } from "@/src/appUpdate/download.ts";
 import {
   fakeAppServer,
   manifestFor,
@@ -8,7 +8,7 @@ import {
   type FakeAppServer,
 } from "@/src/appUpdate/testServer.ts";
 import { getConnection, reportConnection } from "@/src/state/connection.ts";
-import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
+import { Denial, getDenial, memoryDenialBackend, setDenial, type DenialBackend } from "@/src/state/denial.ts";
 
 const APK_A = new Uint8Array([1, 1, 1, 1, 1]);
 const APK_B = new Uint8Array([2, 2, 2, 2, 2, 2]);
@@ -327,6 +327,93 @@ describe("verified app download", () => {
       await getDenial().reportDenied();
       await expect(runUpdate(A_110, INSTALLED_1_0_0, deps())).rejects.toMatchObject({ kind: "denied" });
       expect(server.requests).toEqual([]);
+    });
+
+    describe("while the denial's database write is still pending", () => {
+      /** A denial state whose observation writes wait until the test releases them. */
+      function deferredWrites() {
+        const inner = memoryDenialBackend();
+        let release: () => void = () => undefined;
+        const gate = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        const backend: DenialBackend = {
+          ...inner,
+          recordDenial: (observation) => gate.then(() => inner.recordDenial(observation)),
+        };
+        setDenial(new Denial(backend));
+        return { inner, release };
+      }
+
+      it("saves nothing and doesn't retry when the APK completes after the denial", async () => {
+        const db = deferredWrites();
+        // These bytes mismatch, which would otherwise re-read the manifest and download again.
+        const apk = pausedApk(new Uint8Array([9, 9, 9, 9, 9]));
+        const running = runUpdate(A_110, INSTALLED_1_0_0, deps());
+        await apk.asked;
+        void getDenial().reportDenied();
+        apk.send();
+        await expect(running).rejects.toMatchObject({ kind: "denied" });
+        await settle();
+        expect(saved).toEqual([]);
+        expect(server.requests).toEqual(["/api/app/android/latest", "/api/app/android/apk"]);
+        // The write hadn't settled when the update stopped.
+        expect(db.inner.record().generation).toBe(0);
+        db.release();
+      });
+
+      it("saves nothing when the denial is reported while the bytes are hashed", async () => {
+        const db = deferredWrites();
+        const running = runUpdate(A_110, INSTALLED_1_0_0, {
+          ...deps(),
+          onPhase: (phase) => {
+            phases.push(phase);
+            if (phase === "verifying") void getDenial().reportDenied();
+          },
+        });
+        await expect(running).rejects.toMatchObject({ kind: "denied" });
+        await settle();
+        expect(saved).toEqual([]);
+        expect(server.requests.filter((path) => path.endsWith("/apk"))).toHaveLength(1);
+        expect(db.inner.record().generation).toBe(0);
+        db.release();
+      });
+
+      it("stops for a denial heard from another tab", async () => {
+        const db = deferredWrites();
+        const apk = pausedApk(APK_A);
+        const running = runUpdate(A_110, INSTALLED_1_0_0, deps());
+        await apk.asked;
+        void getDenial().heard("observation-from-another-tab");
+        apk.send();
+        await expect(running).rejects.toMatchObject({ kind: "denied" });
+        await settle();
+        expect(saved).toEqual([]);
+        db.release();
+      });
+
+      it("keeps a denial observed after an update request was sent, when that request succeeds", async () => {
+        const db = deferredWrites();
+        let answer: () => void = () => undefined;
+        server.next.latest = () =>
+          new Promise<Response>((resolve) => {
+            answer = () => {
+              resolve(Response.json(A_110));
+            };
+          });
+        const reading = fetchLatest();
+        await vi.waitFor(() => {
+          expect(server.requests).toEqual(["/api/app/android/latest"]);
+        });
+        void getDenial().reportDenied();
+        answer();
+        await expect(reading).resolves.toEqual(A_110);
+        expect(getDenial().isDenied()).toBe(true);
+        db.release();
+        await settle();
+        expect(getDenial().isDenied()).toBe(true);
+        expect(db.inner.record()).toMatchObject({ generation: 1, denied: true });
+      });
     });
   });
 
