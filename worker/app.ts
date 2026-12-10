@@ -1,6 +1,6 @@
 /**
  * The object reader the Worker gives the app download routes (shared/appRoutes.ts): reads from the private
- * bucket through the same content source as the content proxy (the read-only key or the signer). No request
+ * bucket through the same content source as the content proxy (the read-only key or signer credentials). No request
  * headers are forwarded, so S3 never answers a partial (206) or conditional (304) response; anything but 200
  * counts as an upstream error.
  */
