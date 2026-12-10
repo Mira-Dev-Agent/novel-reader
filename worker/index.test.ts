@@ -229,6 +229,24 @@ describe("Access check", () => {
   });
 });
 
+describe("account check", () => {
+  it("answers an owner with ok and no caching", async () => {
+    const res = await call("/api/me");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it("refuses other accounts and missing tokens like every API path, and allows only GET and HEAD", async () => {
+    const denied = await call("/api/me", { claims: { ...goodClaims(), email: "someone@example.test" } });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "forbidden" });
+    expect((await call("/api/me", { claims: null })).status).toBe(401);
+    expect((await call("/api/me", { method: "POST" })).status).toBe(405);
+    expect((await call("/api/me", { method: "HEAD" })).status).toBe(200);
+  });
+});
+
 describe("content proxy", () => {
   it("signs a request for a valid key and passes the ETag through", async () => {
     const res = await call("/api/content/novels/novel/chapters/001-prologue.en.json", {
