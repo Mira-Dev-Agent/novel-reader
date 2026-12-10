@@ -69,7 +69,7 @@ export function NovelDownloadMenu({ novel, state }: { novel: NovelManifest; stat
           <div>{t.storedSize(formatBytes(state.size))}</div>
         </>
       }
-      trigger={({ open, toggle, ref }) => (
+      trigger={({ open, toggle, ref, menuId }) => (
         <button
           type="button"
           ref={ref}
@@ -77,6 +77,7 @@ export function NovelDownloadMenu({ novel, state }: { novel: NovelManifest; stat
           aria-label={job ? `${t.novelDownloads}: ${t.downloading(job.done, job.total)}` : t.novelDownloads}
           aria-haspopup="menu"
           aria-expanded={open}
+          aria-controls={menuId}
           onClick={toggle}
         >
           {job ? (
@@ -124,7 +125,7 @@ export function DownloadNotices({ novel, state }: { novel: NovelManifest; state:
             >
               {t.signInAgain}
             </button>
-          ) : (
+          ) : job.error === "denied" ? null : (
             <button type="button" onClick={() => void downloads.download(novel, job.requested)}>
               {t.retry}
             </button>

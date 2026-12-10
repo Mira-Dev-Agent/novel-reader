@@ -7,13 +7,13 @@
   height: 36px;
   margin: 0 2px 0 4px;
 }
-/* "Updated" dot on the check: a button of its own, with a larger hit area than the visible dot. */
+/* "Updated" dot on the check: a button of its own, with a 24px hit area around the smaller visible dot. */
 .dot {
   position: absolute;
-  top: -4px;
-  right: -4px;
-  width: 20px;
-  height: 20px;
+  top: -6px;
+  right: -6px;
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   padding: 0;

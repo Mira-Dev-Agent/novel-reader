@@ -71,12 +71,13 @@ export function ChapterDownload({
       <ActionMenu
         label={t.downloadedChapter(label)}
         actions={actions}
-        trigger={({ open, toggle, ref }) => (
+        trigger={({ open, toggle, ref, menuId }) => (
           <DownloadButton
             ref={ref}
             state={{ kind: "complete" }}
             label={t.downloadedChapter(label)}
             expanded={open}
+            controls={menuId}
             onClick={toggle}
           />
         )}
@@ -168,12 +169,13 @@ export function PartDownload({
       label={t.partDownloads(title)}
       actions={actions}
       info={t.partCount(stored.length, chapters.length)}
-      trigger={({ open, toggle, ref }) => (
+      trigger={({ open, toggle, ref, menuId }) => (
         <DownloadButton
           ref={ref}
           state={glyph}
           label={`${t.partDownloads(title)}: ${t.partCount(stored.length, chapters.length)}`}
           expanded={open}
+          controls={menuId}
           onClick={toggle}
         />
       )}

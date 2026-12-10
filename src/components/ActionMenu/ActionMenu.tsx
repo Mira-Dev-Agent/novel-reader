@@ -11,10 +11,13 @@ export interface MenuAction {
 
 /**
  * A small popup menu anchored under its trigger. `trigger` renders the button that opens it, given the props
- * it needs (open state, toggle, ref). The menu lists `info` lines (status text, sizes) above its actions.
+ * it needs (open state, toggle, ref, and the open menu's id for `aria-controls`). The popup shows `info`
+ * lines (status text, sizes) above the menu of actions; they sit outside the `role="menu"` element, which
+ * may only hold menu items.
  *
- * It closes on Escape (returning focus to the trigger), on a press outside it, and after an action is chosen.
- * Opening moves focus to the first action, and the arrow keys move between actions.
+ * It closes on Escape (returning focus to the trigger), on a press outside it, when focus moves out of it,
+ * and after an action is chosen. Opening moves focus to the first action, and the arrow keys move between
+ * actions.
  */
 export function ActionMenu({
   label,
@@ -30,7 +33,8 @@ export function ActionMenu({
     open: boolean;
     toggle: () => void;
     ref: RefObject<HTMLButtonElement | null>;
-    menuId: string;
+    /** The menu's id while it is open. */
+    menuId: string | undefined;
   }) => ReactNode;
   className?: string;
 }) {
@@ -70,33 +74,44 @@ export function ActionMenu({
   }, [open]);
 
   return (
-    <span ref={wrap} className={cx(styles.wrap, className)}>
+    <span
+      ref={wrap}
+      className={cx(styles.wrap, className)}
+      onBlur={(e) => {
+        // Tabbing (or clicking) away closes the menu; moves between the trigger and the items don't.
+        if (open && !(e.relatedTarget instanceof Node && wrap.current?.contains(e.relatedTarget)))
+          setOpen(false);
+      }}
+    >
       {trigger({
         open,
         toggle: () => {
           setOpen((o) => !o);
         },
         ref: button,
-        menuId,
+        menuId: open ? menuId : undefined,
       })}
       {open && (
-        <div ref={menu} id={menuId} className={styles.menu} role="menu" aria-label={label}>
+        // Focusable so a click on the info text keeps focus inside, rather than closing the menu.
+        <div className={styles.popup} tabIndex={-1}>
           {info && <div className={styles.info}>{info}</div>}
-          {actions.map((action) => (
-            <button
-              type="button"
-              role="menuitem"
-              key={action.label}
-              className={cx(styles.item, action.danger && styles.danger)}
-              onClick={() => {
-                setOpen(false);
-                button.current?.focus();
-                action.onSelect();
-              }}
-            >
-              {action.label}
-            </button>
-          ))}
+          <div ref={menu} id={menuId} role="menu" aria-label={label}>
+            {actions.map((action) => (
+              <button
+                type="button"
+                role="menuitem"
+                key={action.label}
+                className={cx(styles.item, action.danger && styles.danger)}
+                onClick={() => {
+                  setOpen(false);
+                  button.current?.focus();
+                  action.onSelect();
+                }}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
         </div>
       )}
     </span>

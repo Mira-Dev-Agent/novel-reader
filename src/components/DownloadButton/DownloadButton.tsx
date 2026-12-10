@@ -60,6 +60,7 @@ export function DownloadButton({
   onClick,
   ref,
   expanded,
+  controls,
   className,
 }: {
   state: DownloadGlyphState;
@@ -67,6 +68,8 @@ export function DownloadButton({
   onClick: () => void;
   ref?: Ref<HTMLButtonElement>;
   expanded?: boolean;
+  /** Id of the menu the button opens, while it is open. */
+  controls?: string | undefined;
   className?: string;
 }) {
   return (
@@ -77,6 +80,7 @@ export function DownloadButton({
       aria-label={label}
       aria-haspopup={expanded === undefined ? undefined : "menu"}
       aria-expanded={expanded}
+      aria-controls={controls}
       onClick={onClick}
     >
       <DownloadGlyph state={state} />

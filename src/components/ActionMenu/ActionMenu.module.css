@@ -4,7 +4,7 @@
   flex: none;
 }
 /* Popup under the trigger, aligned to its right edge so it stays on screen at the end of a row. */
-.menu {
+.popup {
   position: absolute;
   z-index: 30;
   top: calc(100% + 4px);
@@ -20,6 +20,9 @@
   font-size: 14px;
   font-weight: 400;
   text-align: left;
+}
+.popup:focus {
+  outline: none;
 }
 .info {
   padding: 6px 10px 8px;
