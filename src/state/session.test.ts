@@ -902,3 +902,74 @@ describe("the visibility check and denials", () => {
     expect(getConnection()).toBe("session");
   });
 });
+
+describe("an interrupted attempt", () => {
+  it("still tries once more when a timeout and the reconnect replaced the expired-session notice", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    const window = fakeWindow();
+    let frames = 0;
+    const t = w.tab({
+      onFrame: (_frame, reply) => {
+        if (++frames === 1) {
+          // Another request times out (`offline`), the connection drops and returns, and the browser's online
+          // event clears the offline notice: nothing shows the session as expired any more.
+          reportConnection("offline");
+          w.net.online = false;
+          window.dispatchEvent(new Event("offline"));
+          w.net.online = true;
+          showConnection("online");
+          window.dispatchEvent(new Event("online"));
+        } else reply();
+      },
+    });
+    let calls = 0;
+    // The check after the silent first frame still finds the session expired.
+    w.setMe(() => (++calls === 1 ? expired() : ok()));
+    const stop = t.session.start(window);
+    reportConnection("session");
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    await vi.waitFor(() => {
+      expect(t.session.renewalCount()).toBe(1);
+    });
+    expect(t.frames).toHaveLength(2);
+    expect(t.session.episodeActive()).toBe(false);
+    stop();
+  });
+
+  it("starts no cooldown when the lock request rejects after the connection dropped", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    const window = fakeWindow();
+    const t = w.tab({
+      onFrame: (_frame, reply) => {
+        reply();
+      },
+    });
+    let reject: (error: Error) => void = () => undefined;
+    let requests = 0;
+    const shared = t.env.locks;
+    t.env.locks = {
+      request: (name, options, task) => {
+        // The first request stays pending until the test rejects it; later ones use the working locks.
+        if (++requests > 1 && shared) return shared.request(name, options, task);
+        return new Promise((_resolve, fail: (error: Error) => void) => {
+          reject = fail;
+        });
+      },
+    };
+    const stop = t.session.start(window);
+    const first = t.session.renew();
+    w.net.online = false;
+    window.dispatchEvent(new Event("offline"));
+    w.net.online = true;
+    window.dispatchEvent(new Event("online"));
+    reject(new Error("lock request failed"));
+    expect(await first).toBe("offline");
+    expect(t.session.episodeActive()).toBe(false);
+    await vi.waitFor(() => {
+      expect(t.session.renewalCount()).toBe(1);
+    });
+    stop();
+  });
+});

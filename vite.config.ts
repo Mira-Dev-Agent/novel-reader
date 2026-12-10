@@ -19,9 +19,9 @@ const alias = [{ find: /^@\//, replacement: here(".") + "/" }];
  * Local servers only (`vite` and `vite preview`): serves `/api/content/<key>` from a local folder laid out like
  * the bucket, so the app can be run against built content without the Worker. The folder comes from
  * `NOVEL_READER_CONTENT_DIR`; without it the content API answers 404 as it would for missing files. Only valid
- * content keys are served, so a request can't read files outside the folder. `/api/me` answers `{ "ok": true }`
- * and `/api/auth/renew` serves the Worker's renewal page (shared/renew.ts), with its headers, for a valid
- * attempt id. Other `/api` paths answer 404.
+ * content keys are served, so a request can't read files outside the folder. `/api/me` answers GET and HEAD
+ * with `{ "ok": true }` (405 otherwise), and `/api/auth/renew` serves the Worker's renewal page
+ * (shared/renew.ts), with its headers, for a valid attempt id. Other `/api` paths answer 404.
  *
  * Under `vite preview` the built app runs with its service worker, so offline behaviour can be tried locally.
  * `NOVEL_READER_SESSION_EXPIRED=1` makes every `/api` request redirect to another origin, as Cloudflare Access
@@ -95,6 +95,11 @@ function localContent(): Plugin {
         return;
       }
       if (pathname === "/api/me") {
+        // The Worker's method guard for this path.
+        if (req.method !== "GET" && req.method !== "HEAD") {
+          reply(405, "application/json", '{"error":"method_not_allowed"}');
+          return;
+        }
         reply(200, "application/json; charset=utf-8", '{"ok":true}');
         return;
       }

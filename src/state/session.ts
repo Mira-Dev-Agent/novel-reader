@@ -126,6 +126,13 @@ export class SessionRenewal {
   private readonly renewedHandlers = new Set<() => void>();
   /** The running attempt's flags; null between attempts. */
   private current: AttemptFlags | null = null;
+  /**
+   * Whether the session is known to have expired and not yet known to work again. Kept apart from the
+   * connection state, which a request timing out or the browser's online event can change to `offline` or
+   * `online` while the session is still expired. Set by a `session` report, an attempt starting, or a check
+   * that finds the session expired; cleared by a renewal, an authenticated answer, or a check that says ok.
+   */
+  private expired = false;
 
   constructor(private readonly env: SessionEnv) {}
 
@@ -173,12 +180,17 @@ export class SessionRenewal {
    */
   renew(): Promise<RenewOutcome> {
     if (this.running) return this.running;
+    // Renewal is only asked for when the session has expired (a report, a check, or a caller that knows).
+    this.expired = true;
     if (!this.mayStart()) return Promise.resolve("skipped");
     const flags: AttemptFlags = { interrupted: false };
     this.current = flags;
     const running = this.attempt(flags)
       .catch((error: unknown) => {
         console.warn("Couldn't renew the sign-in", error);
+        // Interrupted by going offline: the failure may be the lost connection's (a lock request rejecting
+        // after it), so it counts as offline with no cooldown, like an interrupted attempt's own failure.
+        if (flags.interrupted) return "offline" as const;
         // An unexpected failure (the lock API itself failing) counts like any other, so it isn't retried on
         // every request that reports the expiry.
         this.startEpisode();
@@ -190,8 +202,9 @@ export class SessionRenewal {
         this.settle(outcome);
         // The connection dropped during this attempt, so its failure says nothing about the sign-in and left no
         // cooldown. Requests that reconnected meanwhile joined it; one fresh attempt now replaces it. If the
-        // page is still offline, the `online` event starts that attempt instead.
-        if (flags.interrupted && outcome === "offline" && this.env.online() && getConnection() === "session")
+        // page is still offline, the `online` event starts that attempt instead. `expired` rather than the
+        // connection state decides, since a timeout or the online event may have replaced `session` there.
+        if (flags.interrupted && outcome === "offline" && this.env.online() && this.expired)
           void this.renew();
         return outcome;
       });
@@ -209,10 +222,13 @@ export class SessionRenewal {
       // A 2xx to an authenticated request: the session works, so a failed renewal's cooldown is over. Merely
       // reaching the server (`online`: a 404, or a 503 before the token was checked) doesn't end it, or
       // alternating 503s and expiries would open a frame each time.
-      else if (reported === "authenticated" && this.episodeActive()) this.endEpisode();
+      else if (reported === "authenticated") {
+        this.expired = false;
+        if (this.episodeActive()) this.endEpisode();
+      }
     });
     const onOnline = () => {
-      if (getConnection() === "session") void this.renew();
+      if (this.expired || getConnection() === "session") void this.renew();
     };
     // Marks the running attempt as interrupted: its frame navigation or checks may have failed for want of a
     // connection, so its outcome can't count as a failed renewal.
@@ -273,7 +289,9 @@ export class SessionRenewal {
       if (watch.deniedSince()) return;
       // The session works. If the page was showing it as expired, that is over now.
       this.endEpisode();
-      if (getConnection() === "session") this.succeeded();
+      const wasExpired = this.expired || getConnection() === "session";
+      this.expired = false;
+      if (wasExpired) this.succeeded();
     } else if (check === "session") {
       showConnection("session");
       await this.renew();
@@ -353,6 +371,7 @@ export class SessionRenewal {
   }
 
   private succeeded(): void {
+    this.expired = false;
     this.endEpisode();
     this.renewals += 1;
     showConnection("online");
