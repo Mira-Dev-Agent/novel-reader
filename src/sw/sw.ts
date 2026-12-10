@@ -14,8 +14,9 @@
  *   install claims open pages at once, since no older build is serving them.
  * - activate: deletes the shell caches of other builds (the covers cache is kept) and claims open pages.
  *
- * Request handling follows `routeRequest` in routing.ts.
+ * Request handling follows `routeRequest` in routing.ts; navigations and covers are answered by handlers.ts.
  */
+import { createHandlers } from "@/src/sw/handlers.ts";
 import {
   COVERS_CACHE,
   NETWORK_TIMEOUT_MS,
@@ -27,7 +28,6 @@ import {
   runLimited,
   shellCacheName,
   staleCaches,
-  withTimeout,
 } from "@/src/sw/routing.ts";
 
 declare const __PRECACHE__: { revision: string; urls: string[] };
@@ -39,6 +39,13 @@ const SHELL_CACHE = shellCacheName(PRECACHE.revision);
 const PRECACHED = new Set(PRECACHE.urls);
 /** Parallel downloads during install. */
 const INSTALL_CONCURRENCY = 6;
+const { navigation, cover } = createHandlers({
+  fetch: (input, init) => fetch(input, init),
+  openCache: (name) => caches.open(name),
+  shellCache: SHELL_CACHE,
+  coversCache: COVERS_CACHE,
+  timeoutMs: NETWORK_TIMEOUT_MS,
+});
 
 worker.addEventListener("install", (event) => {
   event.waitUntil(precache());
@@ -64,7 +71,12 @@ worker.addEventListener("fetch", (event) => {
   // a service worker (sign-in redirects included).
   if (kind === "navigate") event.respondWith(navigation(event.request));
   else if (kind === "precached") event.respondWith(precached(event.request));
-  else if (kind === "cover") event.respondWith(cover(event.request, event));
+  else if (kind === "cover")
+    event.respondWith(
+      cover(event.request, (work) => {
+        event.waitUntil(work);
+      }),
+    );
 });
 
 async function precache(): Promise<void> {
@@ -88,64 +100,8 @@ async function precache(): Promise<void> {
   });
 }
 
-async function cachedShell(): Promise<Response | undefined> {
-  return (await caches.open(SHELL_CACHE)).match(SHELL_URL);
-}
-
-/**
- * Network first. Whatever the network answers is returned untouched, including error pages and the
- * `opaqueredirect` of a sign-in redirect (the browser then follows it to the sign-in page). Only a network
- * failure or a response slower than NETWORK_TIMEOUT_MS gets the cached shell, so the app opens offline; on a
- * timeout the request still finishes in the background.
- */
-async function navigation(request: Request): Promise<Response> {
-  const network = fetch(request);
-  try {
-    const result = await withTimeout(network, NETWORK_TIMEOUT_MS);
-    if (result !== "timeout") return result;
-  } catch {
-    // Offline or the connection failed: fall back to the shell below.
-  }
-  const shell = await cachedShell();
-  // With no shell cached yet there is nothing better than waiting for the network after all.
-  return shell ?? network;
-}
-
 /** This build's files from the shell cache; the network if one is missing (an install still in progress). */
 async function precached(request: Request): Promise<Response> {
   const hit = await (await caches.open(SHELL_CACHE)).match(new URL(request.url).pathname);
   return hit ?? fetch(request);
-}
-
-/**
- * Covers: network first, with the copy in the covers cache when the network fails, times out, redirects to
- * sign-in or errors. A fresh copy replaces a cached one, so downloaded covers stay current; covers that were
- * never downloaded aren't added. A 404 (the cover was removed) is passed on so the page shows its generated
- * cover.
- */
-async function cover(request: Request, event: FetchEvent): Promise<Response> {
-  const key = new URL(request.url).pathname;
-  const cache = await caches.open(COVERS_CACHE);
-  try {
-    const response = await withTimeout(
-      fetch(request.url, { credentials: "same-origin", redirect: "manual" }),
-      NETWORK_TIMEOUT_MS,
-    );
-    if (response !== "timeout") {
-      if (response.ok && response.type === "basic") {
-        const copy = response.clone();
-        event.waitUntil(
-          cache.match(key).then(async (stored) => {
-            if (stored) await cache.put(key, copy);
-          }),
-        );
-        return response;
-      }
-      if (response.status === 404) return response;
-      return (await cache.match(key)) ?? response;
-    }
-  } catch {
-    // Offline: use the stored copy below.
-  }
-  return (await cache.match(key)) ?? Response.error();
 }
