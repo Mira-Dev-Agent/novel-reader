@@ -1,7 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
 import { base64UrlEncode, importChannelKey, signRequest } from "@/shared/signerChannel.ts";
-import { READABLE_PATTERNS, type AssumeRole } from "@/signer/src/credentials.ts";
+import type { AssumeRole } from "@/signer/src/credentials.ts";
 import { BUDGET_MS, handle, type FunctionUrlEvent, type SignerDeps } from "@/signer/src/handler.ts";
 import {
   SETTINGS_TTL_MS,
@@ -154,7 +154,15 @@ describe("issuing", () => {
         {
           Effect: "Allow",
           Action: "s3:GetObject",
-          Resource: READABLE_PATTERNS.map((p) => `arn:aws:s3:::test-bucket/${p}`),
+          // Written out, not derived from the code's list, so a widened list fails here.
+          Resource: [
+            "arn:aws:s3:::test-bucket/library.json",
+            "arn:aws:s3:::test-bucket/novels/*/novel.json",
+            "arn:aws:s3:::test-bucket/novels/*/chapters/*",
+            "arn:aws:s3:::test-bucket/novels/*/covers/*",
+            "arn:aws:s3:::test-bucket/app/android/latest.json",
+            "arn:aws:s3:::test-bucket/app/android/Library.apk",
+          ],
         },
       ],
     });

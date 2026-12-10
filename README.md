@@ -81,8 +81,9 @@ The Worker reads these secrets (set with `wrangler secret put`, never committed)
 
 The plain variable `CONTENT_SOURCE` (set in the dashboard; `keep_vars` keeps it across deploys) chooses how the
 bucket is read: `key` (the default when unset) signs requests in the Worker with the read-only key; `signer` signs
-them with short-lived credentials from the signer Lambda, so the Worker holds no long-lived AWS credential.
-Switching it needs no deploy, which also makes it the rollback.
+them with short-lived credentials from the signer Lambda instead. Switching it needs no deploy, which also makes
+it the rollback. The key stays in the Worker's secrets for that rollback until its bindings are removed and the
+key itself is revoked.
 
 ### Signer
 

@@ -5,9 +5,9 @@
  * The bucket is read in one of two ways (`ContentSource`, chosen by the `CONTENT_SOURCE` setting in index.ts):
  * - `key`: requests signed with the read-only IAM key in the Worker's secrets;
  * - `signer`: requests signed with short-lived, read-only credentials from the signer Lambda
- *   (credentials.ts), so the Worker holds no long-lived AWS credential. After a 403, credentials.ts decides
- *   whether fresh credentials are worth one more attempt, since a missing object also answers 403. A signer
- *   failure answers 503, a temporary error.
+ *   (credentials.ts) instead of the key. After a 403, credentials.ts decides whether fresh credentials are
+ *   worth one more attempt, since a missing object also answers 403. A signer failure answers 503, a
+ *   temporary error. S3 isn't retried on other errors in this mode: one request per attempt.
  *
  * Every S3 request is sent with `redirect: "manual"`, so a redirect is never followed and counts as an
  * unexpected answer.
@@ -92,7 +92,9 @@ async function signedFetch(
   const client = new AwsClient({
     accessKeyId: config.accessKeyId,
     secretAccessKey: config.secretAccessKey,
-    ...("sessionToken" in config ? { sessionToken: config.sessionToken } : {}),
+    // Issued credentials carry a session token. Their requests also get no automatic retries (aws4fetch
+    // retries 429 and 5xx up to ten times by default), so an S3 outage costs one request, not eleven.
+    ...("sessionToken" in config ? { sessionToken: config.sessionToken, retries: 0 } : {}),
     service: "s3",
     region: config.region,
   });

@@ -19,6 +19,7 @@ import {
   FORCED_REFRESH_MIN_AGE_MS,
   REFRESH_MARGIN_MS,
   SIGNER_TIMEOUT_MS,
+  readCredentials,
   resetCredentialsCache,
 } from "@/worker/credentials.ts";
 import worker, { type Env } from "@/worker/index.ts";
@@ -286,72 +287,82 @@ describe("signer mode", () => {
     expect(bucketCalls).toHaveLength(1);
   });
 
-  it("shares one signer call between concurrent requests on a cold isolate", async () => {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
+  describe("shared signer calls", () => {
+    // These call `readCredentials` directly: it joins a running call synchronously, so a waiter started while
+    // the gated call is pending is known to have joined it, whatever the timing of the Access checks.
+    const config = { url: SIGNER, keyId: "k1", key: CHANNEL_KEY };
+    const assertion = "header.payload.signature";
+    let release: () => void;
+    beforeEach(() => {
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      signer = async (request) => {
+        await gate;
+        return defaultSigner(request);
+      };
     });
-    signer = async (request) => {
-      await gate;
-      return defaultSigner(request);
-    };
-    const pending = Promise.all([
-      call("/api/content/library.json"),
-      call("/api/content/novels/a/novel.json"),
-      call("/api/content/novels/a/covers/c.webp"),
-    ]);
-    await vi.waitFor(() => {
-      expect(signerCalls).toHaveLength(1);
-    });
-    release();
-    expect((await pending).map((r) => r.status)).toEqual([200, 200, 200]);
-    expect(signerCalls).toHaveLength(1);
-  });
 
-  it("makes its own call when a shared call never settles", async () => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    let first = true;
-    signer = async (request) => {
-      if (first) {
-        first = false;
-        // Stands in for a call whose originating request was cancelled: it never answers.
-        return new Promise<Response>(() => undefined);
-      }
-      return defaultSigner(request);
-    };
-    void call("/api/content/library.json");
-    await vi.waitFor(() => {
+    it("share one call between concurrent requests on a cold isolate", async () => {
+      const first = readCredentials(config, assertion);
+      await vi.waitFor(() => {
+        expect(signerCalls).toHaveLength(1);
+      });
+      const others = [readCredentials(config, assertion), readCredentials(config, assertion)];
+      release();
+      const results = await Promise.all([first, ...others]);
+      expect(results.every((r) => r.ok)).toBe(true);
       expect(signerCalls).toHaveLength(1);
     });
-    const waiting = call("/api/content/novels/a/novel.json");
-    // The waiter's timer exists once it has joined the shared call.
-    await vi.waitFor(() => {
-      expect(vi.getTimerCount()).toBeGreaterThan(0);
-    });
-    await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
-    expect((await waiting).status).toBe(200);
-    expect(signerCalls).toHaveLength(2);
-  });
 
-  it("doesn't repeat a shared call that failed", async () => {
-    let release: () => void = () => undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    signer = async () => {
-      await gate;
-      return Response.json({ error: "unavailable" }, { status: 503 });
-    };
-    const pending = Promise.all([
-      call("/api/content/library.json"),
-      call("/api/content/novels/a/novel.json"),
-    ]);
-    await vi.waitFor(() => {
+    it("don't repeat a shared call that failed", async () => {
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      signer = async () => {
+        await gate;
+        return Response.json({ error: "unavailable" }, { status: 503 });
+      };
+      const first = readCredentials(config, assertion);
+      await vi.waitFor(() => {
+        expect(signerCalls).toHaveLength(1);
+      });
+      const other = readCredentials(config, assertion);
+      release();
+      expect((await Promise.all([first, other])).map((r) => r.ok)).toEqual([false, false]);
       expect(signerCalls).toHaveLength(1);
     });
-    release();
-    expect((await pending).map((r) => r.status)).toEqual([503, 503]);
-    expect(signerCalls).toHaveLength(1);
+
+    it("replace a call that never settles, and later renewals don't wait on it", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      vi.setSystemTime(Date.UTC(2026, 11, 11, 4, 0, 0));
+      let hang = true;
+      signer = async (request) => {
+        if (hang) {
+          hang = false;
+          // Stands in for a call whose originating request was cancelled: it never answers.
+          return new Promise<Response>(() => undefined);
+        }
+        return defaultSigner(request);
+      };
+      void readCredentials(config, assertion);
+      await vi.waitFor(() => {
+        expect(signerCalls).toHaveLength(1);
+      });
+      const waiting = readCredentials(config, assertion);
+      await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
+      expect((await waiting).ok).toBe(true);
+      expect(signerCalls).toHaveLength(2);
+
+      // The next renewal starts at once (no timer is advanced) and is shared again.
+      vi.setSystemTime(Date.now() + 900_000 - REFRESH_MARGIN_MS);
+      const renewals = await Promise.all([
+        readCredentials(config, assertion),
+        readCredentials(config, assertion),
+      ]);
+      expect(renewals.every((r) => r.ok)).toBe(true);
+      expect(signerCalls).toHaveLength(3);
+    });
   });
 
   describe("after S3 refuses a request (403)", () => {
@@ -516,6 +527,12 @@ describe("signer mode", () => {
     expect(bucketCalls).toHaveLength(1);
   });
 
+  it("sends one S3 request per attempt when S3 fails, without automatic retries", async () => {
+    bucket = () => new Response("slow down", { status: 503 });
+    expect((await call("/api/content/library.json")).status).toBe(502);
+    expect(bucketCalls).toHaveLength(1);
+  });
+
   it("answers 502 when S3 can't be reached, and never follows a redirect", async () => {
     bucket = () => {
       throw new TypeError("network");
@@ -568,15 +585,14 @@ describe("signer mode, Android routes", () => {
   });
 
   it("sends no Range or conditional headers for the APK and accepts only 200", async () => {
-    bucket = (r) => {
-      expect(r.headers.get("range")).toBeNull();
-      expect(r.headers.get("if-none-match")).toBeNull();
-      return new Response("pa", { status: 206 });
-    };
+    bucket = () => new Response("pa", { status: 206 });
     const res = await call("/api/app/android/apk", {
       headers: { ...apkHeaders, range: "bytes=0-1", "if-none-match": '"x"' },
     });
     expect(res.status).toBe(502);
+    expect(bucketCalls).toHaveLength(1);
+    expect(bucketCalls[0]?.headers.get("range")).toBeNull();
+    expect(bucketCalls[0]?.headers.get("if-none-match")).toBeNull();
   });
 
   it("signs the APK GET and HEAD with the session token", async () => {
@@ -615,6 +631,8 @@ describe("contract with the bundled signer", () => {
   let dir: string;
   let sts: Server;
   let stsRequests: URLSearchParams[];
+  /** When set, the stand-in STS reads the request but never answers. */
+  let stsHangs = false;
   let handler: (
     event: unknown,
   ) => Promise<{ statusCode: number; headers: Record<string, string>; body: string }>;
@@ -627,6 +645,7 @@ describe("contract with the bundled signer", () => {
       req.on("end", () => {
         const params = new URLSearchParams(body);
         stsRequests.push(params);
+        if (stsHangs) return;
         const expiration = new Date(
           Date.now() + Number(params.get("DurationSeconds") ?? "0") * 1000,
         ).toISOString();
@@ -666,6 +685,7 @@ describe("contract with the bundled signer", () => {
 
   afterAll(async () => {
     vi.unstubAllEnvs();
+    sts.closeAllConnections();
     await new Promise((resolve) => sts.close(resolve));
     rmSync(dir, { recursive: true, force: true });
   });
@@ -716,10 +736,39 @@ describe("contract with the bundled signer", () => {
     expect(assume?.get("RoleArn")).toBe("arn:aws:iam::000000000000:role/test-origin-read");
     expect(assume?.get("RoleSessionName")).toBe("novel-reader-signer");
     expect(assume?.get("DurationSeconds")).toBe("900");
-    expect(JSON.parse(assume?.get("Policy") ?? "{}")).toMatchObject({
-      Statement: [{ Effect: "Allow", Action: "s3:GetObject" }],
+    expect(JSON.parse(assume?.get("Policy") ?? "{}")).toEqual({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Action: "s3:GetObject",
+          Resource: [
+            "arn:aws:s3:::test-bucket/library.json",
+            "arn:aws:s3:::test-bucket/novels/*/novel.json",
+            "arn:aws:s3:::test-bucket/novels/*/chapters/*",
+            "arn:aws:s3:::test-bucket/novels/*/covers/*",
+            "arn:aws:s3:::test-bucket/app/android/latest.json",
+            "arn:aws:s3:::test-bucket/app/android/Library.apk",
+          ],
+        },
+      ],
     });
   });
+
+  it("answers 503 within the STS time limit when STS doesn't answer, after one attempt", async () => {
+    resetCredentialsCache();
+    stsHangs = true;
+    const before = stsRequests.length;
+    const started = Date.now();
+    const res = await call("/api/content/library.json");
+    const elapsed = Date.now() - started;
+    stsHangs = false;
+    expect(res.status).toBe(503);
+    expect(signerCalls.at(-1)).toEqual({ error: "unavailable" });
+    expect(stsRequests.length - before).toBe(1);
+    // STS gets at most 2 seconds; the rest is the local signer and Worker work.
+    expect(elapsed).toBeLessThan(4000);
+  }, 15_000);
 
   it("agrees on the MAC: a wrong Worker key is refused by the bundle as a channel error", async () => {
     resetCredentialsCache();

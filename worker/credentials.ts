@@ -15,8 +15,9 @@
  * Concurrent requests on an isolate without usable credentials share one signer call. The shared promise
  * resolves with plain data, which other requests may await. If the request that started the call is cancelled,
  * the Workers runtime may cancel the call's I/O with it, so the promise may never settle. Each waiter therefore
- * waits at most `SIGNER_TIMEOUT_MS` and then makes its own call, once. A shared call that failed is not
- * repeated by its waiters.
+ * waits at most `SIGNER_TIMEOUT_MS`. It then retires that call, so no later request joins it, and joins or
+ * starts a replacement shared call, waiting for it once more. A shared call that failed is not repeated by its
+ * waiters.
  *
  * After S3 refuses a request (403), `refreshAfterRefusal` decides whether to try fresh credentials. S3 also
  * answers 403 for a missing object, since the credentials can't list the bucket. So only credentials that are
@@ -240,8 +241,12 @@ export async function readCredentials(config: SignerConfig, assertion: string): 
   const shared = inFlight?.configId === id ? inFlight.promise : null;
   if (!shared) return startShared(config, id, assertion);
   const joined = await within(shared, SIGNER_TIMEOUT_MS);
-  // A settled shared call (success or failure) is the answer; only a call that never settled is retried.
-  return joined ?? requestCredentials(config, id, assertion);
+  // A settled shared call (success or failure) is the answer; only a call that never settled is replaced.
+  if (joined) return joined;
+  if (inFlight?.promise === shared) inFlight = null;
+  // Another waiter may already have started the replacement; joining it keeps one call per isolate.
+  const replacement = inFlight?.configId === id ? inFlight.promise : startShared(config, id, assertion);
+  return (await within(replacement, SIGNER_TIMEOUT_MS)) ?? { ok: false };
 }
 
 /**
