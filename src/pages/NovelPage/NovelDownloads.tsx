@@ -56,7 +56,7 @@ export function NovelDownloadMenu({ novel, state }: { novel: NovelManifest; stat
       danger: true,
       onSelect: () => {
         if (confirm(t.confirmDeleteNovel(novel.title[view.settings.lang])))
-          void downloads.removeAll(novel.slug);
+          void downloads.removeAll(novel.slug, { clearUnusedCovers: true });
       },
     });
   return (

@@ -2,6 +2,7 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { describe, expect, it } from "vitest";
 import {
+  EpochChangedError,
   MIGRATIONS,
   OfflineDb,
   StorageUnavailableError,
@@ -71,6 +72,41 @@ describe("OfflineDb", () => {
     expect(await db.deleteNovelIfEmpty("novel")).toBe(true);
     expect(await db.listCovers("novel")).toEqual([]);
     expect(await db.getNovel("novel")).toBeUndefined();
+  });
+
+  it("keeps whole-download flags that two connections change at the same time", async () => {
+    const factory = new IDBFactory();
+    const tab = () => new OfflineDb(() => openDatabase(factory, "flags"));
+    const [a, b, c] = [tab(), tab(), tab()];
+    await Promise.all([
+      a.addWholePart("novel", "p1", 0),
+      b.addWholePart("novel", "p2", 0),
+      c.setWholeNovel("novel", 0),
+    ]);
+    expect(await a.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: true, wholeParts: ["p1", "p2"] });
+    await Promise.all([a.clearWhole("novel", ["p1"]), b.addWholePart("novel", "p3", 0)]);
+    expect(await a.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: false, wholeParts: ["p2", "p3"] });
+  });
+
+  it("drops a flag, chapter or cover write whose epoch is out of date", async () => {
+    const { db } = fresh();
+    expect(await db.getEpoch("novel")).toBe(0);
+    expect(await db.bumpEpoch("novel")).toBe(1);
+    await expect(db.setWholeNovel("novel", 0)).rejects.toBeInstanceOf(EpochChangedError);
+    await expect(db.addWholePart("novel", "p1", 0)).rejects.toBeInstanceOf(EpochChangedError);
+    await expect(
+      db.putChapter("novel", "001", [{ lang: "en", data: {}, rev: null, size: 1 }], 0),
+    ).rejects.toBeInstanceOf(EpochChangedError);
+    await expect(db.putCover({ slug: "novel", key: "vol1", size: 1 }, 0)).rejects.toBeInstanceOf(
+      EpochChangedError,
+    );
+    expect(await db.getNovel("novel")).toBeUndefined();
+    expect(await db.listChapterMeta("novel")).toEqual([]);
+    expect(await db.listCovers("novel")).toEqual([]);
+    // With the current epoch the writes go through, and deleting the novel keeps the epoch.
+    await db.putChapter("novel", "001", [{ lang: "en", data: {}, rev: null, size: 1 }], 1);
+    await db.deleteNovel("novel");
+    expect(await db.getEpoch("novel")).toBe(1);
   });
 
   it("keeps snapshots", async () => {

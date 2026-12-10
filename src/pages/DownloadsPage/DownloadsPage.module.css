@@ -72,6 +72,17 @@
   margin: 0 0 8px;
   font-size: 13.5px;
 }
+/* The "Clear unused covers" button with its explanation beside it. */
+.covers {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin: 12px 0;
+}
+.covers .note {
+  margin: 0;
+}
 .note {
   margin: 0 0 8px;
   font-size: 12.5px;

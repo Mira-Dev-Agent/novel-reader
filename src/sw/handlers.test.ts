@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { coverLockName, memoryLocks } from "@/src/offline/locks.ts";
 import { createHandlers, type CacheLike, type HandlerEnv } from "@/src/sw/handlers.ts";
 import { SHELL_URL } from "@/src/sw/routing.ts";
 
@@ -25,13 +26,14 @@ function memoryCache(entries: Record<string, Response> = {}): CacheLike & { entr
   };
 }
 
-function setup(fetch: HandlerEnv["fetch"], caches: Record<string, CacheLike>) {
+function setup(fetch: HandlerEnv["fetch"], caches: Record<string, CacheLike>, locks = memoryLocks()) {
   return createHandlers({
     fetch,
     openCache: (name) => Promise.resolve(caches[name] ?? memoryCache()),
     shellCache: "shell",
     coversCache: "covers",
     timeoutMs: 50,
+    locks,
   });
 }
 
@@ -121,6 +123,32 @@ describe("cover", () => {
     covers.entries.delete(COVER);
     finish();
     await Promise.all(work);
+    expect(covers.entries.has(COVER)).toBe(false);
+  });
+
+  it("waits for the cover lock before refreshing, and skips a cover deleted while it waited", async () => {
+    const locks = memoryLocks();
+    const covers = memoryCache({ [COVER]: image("old") });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A page's explicit delete holds the lock and removes the cover.
+    const deleting = locks.request(coverLockName("novel"), async () => {
+      await held;
+      covers.entries.delete(COVER);
+    });
+    const work: Promise<unknown>[] = [];
+    const response = await setup(() => Promise.resolve(image("new")), { covers }, locks).cover(
+      coverRequest(),
+      (w) => work.push(w),
+    );
+    expect(await response.text()).toBe("new");
+    await vi.waitFor(() => {
+      expect(locks.pending()).toEqual([coverLockName("novel")]);
+    });
+    release();
+    await Promise.all([deleting, ...work]);
     expect(covers.entries.has(COVER)).toBe(false);
   });
 

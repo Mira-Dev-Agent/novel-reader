@@ -136,6 +136,8 @@ const en = {
   deleteNovelDownloads: (title: string) => `Delete the downloads of ${title}`,
   confirmDeleteNovel: (title: string) => `Delete all downloaded chapters of ${title}?`,
   delete: "Delete",
+  clearUnusedCovers: "Clear unused covers",
+  clearUnusedCoversNote: "Removes saved covers of novels with no chapters downloaded.",
   siteDataNote:
     "Downloads are kept in this browser's storage for this site. Clearing the browser's data for the site, or uninstalling the app, removes them.",
 };
@@ -266,6 +268,8 @@ const ja: Strings = {
   deleteNovelDownloads: (title: string) => `${title}のダウンロードを削除`,
   confirmDeleteNovel: (title: string) => `${title}のダウンロードをすべて削除しますか？`,
   delete: "削除",
+  clearUnusedCovers: "使われていない表紙を削除",
+  clearUnusedCoversNote: "ダウンロードした話がない小説の保存済み表紙を削除します。",
   siteDataNote:
     "ダウンロードはこのブラウザのサイト用ストレージに保存されます。サイトのデータを消去するか、アプリをアンインストールすると削除されます。",
 };

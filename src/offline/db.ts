@@ -3,14 +3,22 @@
  * browsing offline, which parts of each novel were downloaded as a whole, and the sizes of cached covers (the
  * images themselves are in the service worker's covers cache).
  *
- * Object stores (schema version 1):
+ * Object stores (schema version 2):
  * - `chapterMeta` [slug, id, lang] → { slug, id, lang, rev, size, savedAt }: what is stored, read on its own
  *   so listing a novel's downloads never loads the chapter text;
  * - `chapterData` [slug, id, lang] → { slug, id, lang, data }: the chapter file as downloaded;
  * - `snapshots` key → { key, data, size, savedAt }: `library.json` and `novels/<slug>/novel.json`;
  * - `novels` slug → { slug, wholeNovel, wholeParts }: the novel or parts downloaded as a whole;
- * - `covers` [slug, key] → { slug, key, size }.
+ * - `covers` [slug, key] → { slug, key, size };
+ * - `epochs` slug → { slug, epoch }: the novel's download epoch (version 2; see below).
  * A chapter's meta and data records are always written and deleted together in one transaction.
+ *
+ * Download epochs: an explicit delete of a novel's downloads bumps its epoch first. A download or cover save
+ * captures the epoch when it starts, and every write it makes (a chapter, a whole-download flag, a cover
+ * record) checks the epoch inside the same readwrite transaction as the write and aborts without writing if
+ * it changed (`EpochChangedError`). Because the check and the write share one transaction, a bump from
+ * another tab can't slip in between, so nothing a download started before the delete can land after it. The
+ * epoch record is never deleted, so the counter only moves forward.
  *
  * The schema changes only through MIGRATIONS: entry n upgrades a database at version n to version n + 1, and
  * opening runs every step from the stored version up, so a database from any earlier release is brought up
@@ -82,7 +90,28 @@ export const MIGRATIONS: readonly Migration[] = [
     db.createObjectStore("novels", { keyPath: "slug" });
     db.createObjectStore("covers", { keyPath: ["slug", "key"] });
   },
+  (db) => {
+    db.createObjectStore("epochs", { keyPath: "slug" });
+  },
 ];
+
+interface EpochRecord {
+  slug: string;
+  epoch: number;
+}
+
+/** A novel's downloads were deleted after this write's download started, so the write was dropped. */
+export class EpochChangedError extends Error {
+  constructor() {
+    super("The novel's downloads were deleted since this download started");
+    this.name = "EpochChangedError";
+  }
+}
+
+const epochOf = (record: unknown): number =>
+  typeof record === "object" && record !== null && typeof (record as EpochRecord).epoch === "number"
+    ? (record as EpochRecord).epoch
+    : 0;
 
 /** Resolves with a request's result. */
 export function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -204,6 +233,57 @@ export class OfflineDb {
     await finished;
   }
 
+  /**
+   * A write that happens only while the novel's epoch still equals `epoch`: one readwrite transaction over
+   * `stores` and `epochs` reads the epoch first, then either runs `run` or aborts, writing nothing, and
+   * rejects with EpochChangedError.
+   */
+  private async writeIfEpoch(
+    slug: string,
+    epoch: number,
+    stores: string[],
+    run: (tx: IDBTransaction) => void,
+  ): Promise<void> {
+    // An object, so the check after the await isn't narrowed to its starting value.
+    const outcome = { stale: false };
+    try {
+      await this.write([...stores, "epochs"], (tx) => {
+        const read = tx.objectStore("epochs").get(slug);
+        // Requests made in a success callback keep the transaction open, so the writes join it.
+        read.onsuccess = () => {
+          if (epochOf(read.result) !== epoch) {
+            outcome.stale = true;
+            tx.abort();
+            return;
+          }
+          run(tx);
+        };
+      });
+    } catch (error) {
+      if (outcome.stale) throw new EpochChangedError();
+      throw error;
+    }
+  }
+
+  /** The novel's download epoch; 0 until its downloads are first deleted. */
+  async getEpoch(slug: string): Promise<number> {
+    return epochOf(await this.read("epochs", (s) => s.get(slug)));
+  }
+
+  /** Moves the novel's download epoch on by one in its own transaction and returns the new value. */
+  async bumpEpoch(slug: string): Promise<number> {
+    let next = 0;
+    await this.write(["epochs"], (tx) => {
+      const store = tx.objectStore("epochs");
+      const read = store.get(slug);
+      read.onsuccess = () => {
+        next = epochOf(read.result) + 1;
+        store.put({ slug, epoch: next } satisfies EpochRecord);
+      };
+    });
+    return next;
+  }
+
   getChapterData(slug: string, id: string, lang: Lang): Promise<ChapterData | undefined> {
     return this.read("chapterData", (s) => s.get([slug, id, lang]) as IDBRequest<ChapterData | undefined>);
   }
@@ -216,10 +296,13 @@ export class OfflineDb {
     return this.read("chapterMeta", (s) => s.getAll() as IDBRequest<ChapterMeta[]>);
   }
 
-  /** Stores one chapter's files (all its languages) in one transaction, replacing earlier copies. */
-  putChapter(slug: string, id: string, files: readonly ChapterFileToStore[]): Promise<void> {
+  /**
+   * Stores one chapter's files (all its languages) in one transaction, replacing earlier copies. With an
+   * `epoch`, the write happens only if the novel's epoch still has that value (EpochChangedError otherwise).
+   */
+  putChapter(slug: string, id: string, files: readonly ChapterFileToStore[], epoch?: number): Promise<void> {
     const savedAt = Date.now();
-    return this.write(["chapterMeta", "chapterData"], (tx) => {
+    const run = (tx: IDBTransaction) => {
       const meta = tx.objectStore("chapterMeta");
       const data = tx.objectStore("chapterData");
       for (const file of files) {
@@ -233,7 +316,14 @@ export class OfflineDb {
         } satisfies ChapterMeta);
         data.put({ slug, id, lang: file.lang, data: file.data } satisfies ChapterData);
       }
-    });
+    };
+    const stores = ["chapterMeta", "chapterData"];
+    return epoch === undefined ? this.write(stores, run) : this.writeIfEpoch(slug, epoch, stores, run);
+  }
+
+  /** How many chapter files of the novel are stored. */
+  countChapters(slug: string): Promise<number> {
+    return this.read("chapterMeta", (s) => s.count(novelRange(slug)));
   }
 
   /** Deletes the given files of a novel; with no list, all its chapter files. */
@@ -267,6 +357,68 @@ export class OfflineDb {
     });
   }
 
+  /**
+   * Reads, changes and writes the novel's download record in one transaction, so changes from different
+   * tabs to different fields (or different parts) all survive. `change` returns the new record, or null to
+   * leave the store as it is. Resolves with the record as stored afterwards.
+   */
+  private async changeNovel(
+    slug: string,
+    change: (record: NovelRecord | undefined) => NovelRecord | null,
+    epoch?: number,
+  ): Promise<NovelRecord | undefined> {
+    let result: NovelRecord | undefined;
+    const run = (tx: IDBTransaction) => {
+      const store = tx.objectStore("novels");
+      const read = store.get(slug) as IDBRequest<NovelRecord | undefined>;
+      read.onsuccess = () => {
+        result = read.result;
+        const next = change(read.result);
+        if (!next) return;
+        store.put(next);
+        result = next;
+      };
+    };
+    if (epoch === undefined) await this.write(["novels"], run);
+    else await this.writeIfEpoch(slug, epoch, ["novels"], run);
+    return result;
+  }
+
+  /** Records that the whole novel was downloaded, if its epoch is still `epoch` (EpochChangedError otherwise). */
+  async setWholeNovel(slug: string, epoch: number): Promise<NovelRecord> {
+    const record = await this.changeNovel(
+      slug,
+      (r) => ({ slug, wholeNovel: true, wholeParts: [...(r?.wholeParts ?? [])] }),
+      epoch,
+    );
+    return record ?? { slug, wholeNovel: true, wholeParts: [] };
+  }
+
+  /** Records that a part was downloaded as a whole, if the epoch is still `epoch` (EpochChangedError otherwise). */
+  async addWholePart(slug: string, part: string, epoch: number): Promise<NovelRecord> {
+    const record = await this.changeNovel(
+      slug,
+      (r) => {
+        const parts = r?.wholeParts ?? [];
+        return parts.includes(part)
+          ? null
+          : { slug, wholeNovel: r?.wholeNovel ?? false, wholeParts: [...parts, part] };
+      },
+      epoch,
+    );
+    return record ?? { slug, wholeNovel: false, wholeParts: [part] };
+  }
+
+  /**
+   * Clears the whole-novel flag and removes the given parts' flags, after some of their chapters were
+   * deleted. A novel without a record gets none.
+   */
+  clearWhole(slug: string, parts: readonly string[]): Promise<NovelRecord | undefined> {
+    return this.changeNovel(slug, (r) =>
+      r ? { slug, wholeNovel: false, wholeParts: r.wholeParts.filter((p) => !parts.includes(p)) } : null,
+    );
+  }
+
   listCovers(slug?: string): Promise<CoverRecord[]> {
     return this.read("covers", (s) =>
       slug === undefined
@@ -275,9 +427,24 @@ export class OfflineDb {
     );
   }
 
-  putCover(record: CoverRecord): Promise<void> {
-    return this.write(["covers"], (tx) => {
+  getCover(slug: string, key: string): Promise<CoverRecord | undefined> {
+    return this.read("covers", (s) => s.get([slug, key]) as IDBRequest<CoverRecord | undefined>);
+  }
+
+  /** Records a cached cover's size; with an `epoch`, only if the novel's epoch still has that value. */
+  putCover(record: CoverRecord, epoch?: number): Promise<void> {
+    const run = (tx: IDBTransaction) => {
       tx.objectStore("covers").put(record);
+    };
+    return epoch === undefined
+      ? this.write(["covers"], run)
+      : this.writeIfEpoch(record.slug, epoch, ["covers"], run);
+  }
+
+  /** Deletes a novel's cover records. */
+  deleteCoverRecords(slug: string): Promise<void> {
+    return this.write(["covers"], (tx) => {
+      tx.objectStore("covers").delete(novelRange(slug));
     });
   }
 

@@ -30,7 +30,7 @@ export const SKIP_WAITING = "SKIP_WAITING";
 export const shellCacheName = (revision: string): string => SHELL_CACHE_PREFIX + revision;
 
 const SEGMENT = "[a-z0-9]+(?:-[a-z0-9]+)*";
-const COVER_PATH = new RegExp(`^/api/content/novels/${SEGMENT}/covers/${SEGMENT}\\.webp$`);
+const COVER_PATH = new RegExp(`^/api/content/novels/(${SEGMENT})/covers/${SEGMENT}\\.webp$`);
 
 export type RouteKind = "navigate" | "precached" | "cover" | "pass";
 
@@ -56,6 +56,11 @@ export function isNetworkOnly(path: string): boolean {
 
 export function isCoverPath(path: string): boolean {
   return COVER_PATH.test(path);
+}
+
+/** The novel slug of a cover path, or null when the path isn't a cover's. */
+export function coverSlug(path: string): string | null {
+  return COVER_PATH.exec(path)?.[1] ?? null;
 }
 
 /** How the worker answers a request; see the file comment for the rules. */

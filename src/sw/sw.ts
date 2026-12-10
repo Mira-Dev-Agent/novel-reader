@@ -16,6 +16,7 @@
  *
  * Request handling follows `routeRequest` in routing.ts; navigations and covers are answered by handlers.ts.
  */
+import { webLocks } from "@/src/offline/locks.ts";
 import { createHandlers } from "@/src/sw/handlers.ts";
 import {
   COVERS_CACHE,
@@ -45,6 +46,7 @@ const { navigation, cover } = createHandlers({
   shellCache: SHELL_CACHE,
   coversCache: COVERS_CACHE,
   timeoutMs: NETWORK_TIMEOUT_MS,
+  locks: webLocks(),
 });
 
 worker.addEventListener("install", (event) => {

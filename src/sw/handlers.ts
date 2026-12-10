@@ -2,7 +2,8 @@
  * The service worker's responses for navigations and covers. The worker's globals (`fetch`, `caches`) are
  * passed in, so the handlers can be unit tested with stand-ins; sw.ts wires them to the real ones.
  */
-import { SHELL_URL, withTimeout } from "@/src/sw/routing.ts";
+import { coverLockName, type LockManagerLike } from "@/src/offline/locks.ts";
+import { SHELL_URL, coverSlug, withTimeout } from "@/src/sw/routing.ts";
 
 /** The parts of the Cache API the handlers use. */
 export interface CacheLike {
@@ -18,6 +19,8 @@ export interface HandlerEnv {
   coversCache: string;
   /** How long the network may take before the cached copy is used instead. */
   timeoutMs: number;
+  /** Cross-tab locks; a cover refresh holds the novel's cover lock (see locks.ts). */
+  locks: LockManagerLike;
 }
 
 export interface Handlers {
@@ -79,17 +82,22 @@ export function createHandlers(env: HandlerEnv): Handlers {
   }
 
   /**
-   * Replaces a downloaded cover with a fresh copy. The body is read before checking that the cover is still
-   * stored, so the check and the write follow each other directly: a cover deleted while the image was still
-   * arriving isn't written back.
+   * Replaces a downloaded cover with a fresh copy. The body is read first; then, holding the novel's cover
+   * lock, the cover is checked to still be cached and only then written. Pages delete covers only under the
+   * same lock, so a cover deleted while the image was arriving (or while this waited for the lock) isn't
+   * written back, and a delete can't run between the check and the write.
    */
   async function refresh(cache: CacheLike, key: string, copy: Response): Promise<void> {
     const body = await copy.blob();
-    if (!(await cache.match(key))) return;
-    await cache.put(
-      key,
-      new Response(body, { status: copy.status, statusText: copy.statusText, headers: copy.headers }),
-    );
+    const slug = coverSlug(key);
+    if (!slug) return;
+    await env.locks.request(coverLockName(slug), async () => {
+      if (!(await cache.match(key))) return;
+      await cache.put(
+        key,
+        new Response(body, { status: copy.status, statusText: copy.statusText, headers: copy.headers }),
+      );
+    });
   }
 
   return { navigation, cover };

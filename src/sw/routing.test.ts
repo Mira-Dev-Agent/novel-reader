@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   SHELL_CACHE_PREFIX,
   COVERS_CACHE,
+  coverSlug,
   installProblem,
   isImmutable,
   routeRequest,
@@ -14,6 +15,14 @@ import {
 const ORIGIN = "https://reader.example.test";
 const precached = new Set(["/assets/index-abc.js", "/icons/icon.svg", "/manifest.webmanifest"]);
 const req = (path: string, mode = "cors", method = "GET") => ({ url: ORIGIN + path, method, mode });
+
+describe("coverSlug", () => {
+  it("reads the novel slug from a cover path only", () => {
+    expect(coverSlug("/api/content/novels/some-novel/covers/vol-1.webp")).toBe("some-novel");
+    expect(coverSlug("/api/content/novels/some-novel/novel.json")).toBeNull();
+    expect(coverSlug("/api/content/novels/a/b/covers/vol1.webp")).toBeNull();
+  });
+});
 
 describe("routeRequest", () => {
   it("serves navigations from the network with the shell as fallback", () => {

@@ -1,7 +1,8 @@
 /**
  * The Downloads page: each novel with downloaded chapters, with its chapter count, stored size and a delete
- * button, then the storage the browser reports for the whole app and a note on how downloads can be lost.
- * The list is re-read whenever a download changes.
+ * button, then the storage the browser reports for the whole app, "Clear unused covers" (covers kept for
+ * novels that no longer have chapters downloaded) and a note on how downloads can be lost. The list is
+ * re-read whenever a download changes.
  */
 import { useEffect, useState } from "react";
 import type { Library } from "@/shared/schema.ts";
@@ -95,6 +96,20 @@ export function DownloadsPage({ library }: { library: Library }) {
             {t.storageUsed(formatBytes(estimate.usage), formatBytes(estimate.quota))}
           </p>
         )}
+        <div className={styles.covers}>
+          <button
+            type="button"
+            className={styles.delete}
+            onClick={() => {
+              downloads.clearUnusedCovers().catch((error: unknown) => {
+                console.warn("Couldn't clear unused covers", error);
+              });
+            }}
+          >
+            {t.clearUnusedCovers}
+          </button>
+          <span className={styles.note}>{t.clearUnusedCoversNote}</span>
+        </div>
         <p className={styles.note}>{t.siteDataNote}</p>
       </section>
     </PageShell>
