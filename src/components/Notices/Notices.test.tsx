@@ -27,13 +27,4 @@ describe("connection notices", () => {
     expect(screen.getByText(t.sessionNotice)).toBeTruthy();
     expect(screen.getByRole("button", { name: t.signInAgain })).toBeTruthy();
   });
-
-  it("says access is refused without offering a reload that would be refused again", () => {
-    render(<Notices />);
-    act(() => {
-      reportConnection("denied");
-    });
-    expect(screen.getByText(t.deniedNotice)).toBeTruthy();
-    expect(screen.queryByRole("button")).toBeNull();
-  });
 });

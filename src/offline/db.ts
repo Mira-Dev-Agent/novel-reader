@@ -3,14 +3,16 @@
  * browsing offline, which parts of each novel were downloaded as a whole, and the sizes of cached covers (the
  * images themselves are in the service worker's covers cache).
  *
- * Object stores (schema version 2):
+ * Object stores (schema version 3):
  * - `chapterMeta` [slug, id, lang] → { slug, id, lang, rev, size, savedAt }: what is stored, read on its own
  *   so listing a novel's downloads never loads the chapter text;
  * - `chapterData` [slug, id, lang] → { slug, id, lang, data }: the chapter file as downloaded;
  * - `snapshots` key → { key, data, size, savedAt }: `library.json` and `novels/<slug>/novel.json`;
  * - `novels` slug → { slug, wholeNovel, wholeParts }: the novel or parts downloaded as a whole;
  * - `covers` [slug, key] → { slug, key, size };
- * - `epochs` slug → { slug, epoch }: the novel's download epoch (version 2; see below).
+ * - `epochs` slug → { slug, epoch }: the novel's download epoch (version 2; see below);
+ * - `state` key → app-wide records (version 3): `denial` → { key, generation, denied }, the one authoritative
+ *   record of whether the server refused this account (see src/state/denial.ts).
  * A chapter's meta and data records are always written and deleted together in one transaction.
  *
  * Download epochs: an explicit delete of a novel's downloads bumps its epoch first. A download or cover save
@@ -93,7 +95,26 @@ export const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.createObjectStore("epochs", { keyPath: "slug" });
   },
+  (db) => {
+    db.createObjectStore("state", { keyPath: "key" });
+  },
 ];
+
+/** Whether the server refused this account, and the number of refusals ever recorded (never reset). */
+export interface DenialRecord {
+  generation: number;
+  denied: boolean;
+}
+
+const DENIAL_KEY = "denial";
+
+const denialOf = (record: unknown): DenialRecord => {
+  const r = (typeof record === "object" && record !== null ? record : {}) as Partial<DenialRecord>;
+  return {
+    generation: typeof r.generation === "number" ? r.generation : 0,
+    denied: r.denied === true,
+  };
+};
 
 interface EpochRecord {
   slug: string;
@@ -471,6 +492,47 @@ export class OfflineDb {
       };
     });
     return deleted;
+  }
+
+  async getDenial(): Promise<DenialRecord> {
+    return denialOf(await this.read("state", (s) => s.get(DENIAL_KEY)));
+  }
+
+  /**
+   * Records an owner denial: one readwrite transaction moves the generation on and sets `denied`, even when
+   * it was set already, so every denial is newer than any request sent before it. Returns the new record.
+   */
+  async recordDenial(): Promise<DenialRecord> {
+    let next: DenialRecord = { generation: 0, denied: true };
+    await this.write(["state"], (tx) => {
+      const store = tx.objectStore("state");
+      const read = store.get(DENIAL_KEY);
+      read.onsuccess = () => {
+        next = { generation: denialOf(read.result).generation + 1, denied: true };
+        store.put({ key: DENIAL_KEY, ...next });
+      };
+    });
+    return next;
+  }
+
+  /**
+   * Clears the denial, but only if no denial was recorded since `generation` (the generation a page knew when
+   * it sent the request that was then authorised). The check and the write share one transaction, which
+   * IndexedDB runs atomically against every other tab and the service worker. Returns the record afterwards.
+   */
+  async clearDenial(generation: number): Promise<DenialRecord> {
+    let result: DenialRecord = { generation: 0, denied: false };
+    await this.write(["state"], (tx) => {
+      const store = tx.objectStore("state");
+      const read = store.get(DENIAL_KEY);
+      read.onsuccess = () => {
+        result = denialOf(read.result);
+        if (!result.denied || result.generation !== generation) return;
+        result = { generation, denied: false };
+        store.put({ key: DENIAL_KEY, ...result });
+      };
+    });
+    return result;
   }
 
   /** Deletes everything downloaded for a novel: chapters, cover records and its whole-download record. */

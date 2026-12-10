@@ -1,4 +1,7 @@
+import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
 import { coverLockName, memoryLocks } from "@/src/offline/locks.ts";
 import { createHandlers, type CacheLike, type HandlerEnv } from "@/src/sw/handlers.ts";
 import { SHELL_URL } from "@/src/sw/routing.ts";
@@ -26,7 +29,12 @@ function memoryCache(entries: Record<string, Response> = {}): CacheLike & { entr
   };
 }
 
-function setup(fetch: HandlerEnv["fetch"], caches: Record<string, CacheLike>, locks = memoryLocks()) {
+function setup(
+  fetch: HandlerEnv["fetch"],
+  caches: Record<string, CacheLike>,
+  locks = memoryLocks(),
+  denial: HandlerEnv["denial"] = { isDenied: () => Promise.resolve(false), record: () => Promise.resolve() },
+) {
   return createHandlers({
     fetch,
     openCache: (name) => Promise.resolve(caches[name] ?? memoryCache()),
@@ -34,6 +42,7 @@ function setup(fetch: HandlerEnv["fetch"], caches: Record<string, CacheLike>, lo
     coversCache: "covers",
     timeoutMs: 50,
     locks,
+    denial,
   });
 }
 
@@ -191,5 +200,56 @@ describe("cover", () => {
   it("gives a network error when offline with nothing stored", async () => {
     const response = await run(() => Promise.reject(new TypeError("offline")), memoryCache());
     expect(response.type).toBe("error");
+  });
+});
+
+describe("cover while the account is refused", () => {
+  const forbidden = () => Response.json({ error: "forbidden" }, { status: 403 });
+
+  it("passes the Worker's 403 straight through, without the stored copy, and records the denial", async () => {
+    const record = vi.fn(() => Promise.resolve());
+    const covers = memoryCache({ [COVER]: image("stored") });
+    const response = await setup(() => Promise.resolve(forbidden()), { covers }, memoryLocks(), {
+      isDenied: () => Promise.resolve(false),
+      record,
+    }).cover(coverRequest(), () => undefined);
+    expect(response.status).toBe(403);
+    expect(record).toHaveBeenCalledTimes(1);
+  });
+
+  it("passes another 403 through without recording a denial", async () => {
+    const record = vi.fn(() => Promise.resolve());
+    const response = await setup(
+      () => Promise.resolve(Response.json({ error: "cross_origin" }, { status: 403 })),
+      { covers: memoryCache({ [COVER]: image("stored") }) },
+      memoryLocks(),
+      { isDenied: () => Promise.resolve(false), record },
+    ).cover(coverRequest(), () => undefined);
+    expect(response.status).toBe(403);
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("refuses the cached copy while denied", async () => {
+    const response = await setup(
+      () => Promise.reject(new TypeError("offline")),
+      { covers: memoryCache({ [COVER]: image("stored") }) },
+      memoryLocks(),
+      { isDenied: () => Promise.resolve(true), record: () => Promise.resolve() },
+    ).cover(coverRequest(), () => undefined);
+    expect(response.status).toBe(403);
+  });
+
+  it("records a denial it sees with no page open in the shared record a page then reads", async () => {
+    const factory = new IDBFactory();
+    const db = new OfflineDb(() => openDatabase(factory, "shared"));
+    await setup(() => Promise.resolve(forbidden()), { covers: memoryCache() }, memoryLocks(), {
+      isDenied: async () => (await db.getDenial()).denied,
+      record: async () => {
+        await db.recordDenial();
+      },
+    }).cover(coverRequest(), () => undefined);
+    // A page opened afterwards reads the same record before rendering (src/state/denial.ts).
+    const page = new OfflineDb(() => openDatabase(factory, "shared"));
+    expect(await page.getDenial()).toEqual({ generation: 1, denied: true });
   });
 });

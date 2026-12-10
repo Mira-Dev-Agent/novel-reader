@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
 import { getConnection, reportConnection } from "@/src/state/connection.ts";
+import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { SyncStore, compact } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
@@ -35,6 +36,9 @@ const newId = () => `mutation-${String(++ids)}`;
 /** Runs lock tasks at once, so saves happen synchronously in tests. */
 const withLock = <T>(_name: string, task: () => Promise<T>) => task();
 
+beforeEach(() => {
+  setDenial(new Denial(memoryDenialBackend()));
+});
 afterEach(() => {
   vi.useRealTimers();
 });
@@ -472,7 +476,7 @@ describe("SyncStore sign-in and network failures", () => {
     expect(store.getView().covers).toEqual({ novel: "vol2" });
   });
 
-  it("reports the Worker's 403 as no access and a pull's TypeError as offline", async () => {
+  it("records the Worker's 403 as a denial and reports a pull's TypeError as offline", async () => {
     reportConnection("online");
     const forbidden = vi.fn(() => Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 })));
     await new SyncStore({
@@ -481,7 +485,8 @@ describe("SyncStore sign-in and network failures", () => {
       newId,
       withLock,
     }).sync();
-    expect(getConnection()).toBe("denied");
+    expect(getDenial().isDenied()).toBe(true);
+    setDenial(new Denial(memoryDenialBackend()));
 
     const fake = server({ fail: true });
     await new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock }).sync();
@@ -571,5 +576,58 @@ describe("stalled connections", () => {
     expect(getConnection()).toBe("offline");
     await store.sync();
     expect(store.getView().covers).toEqual({ novel: "vol3" });
+  });
+});
+
+describe("denied account", () => {
+  it("sends and pulls nothing while denied, keeping the outbox, and syncs once the flag clears", async () => {
+    await getDenial().reportDenied();
+    const fake = server();
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    await store.sync();
+    expect(fake.calls).toEqual([]);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
+
+    await getDenial().confirmAuthorised(getDenial().generation());
+    await store.sync();
+    expect(fake.calls.map((c) => c.method)).toEqual(["PUT", "GET"]);
+  });
+
+  it("stops a drain at the next request once a denial comes in, keeping the rest queued", async () => {
+    const calls: string[] = [];
+    const fetchImpl = vi.fn(async (_path: string, init?: { method?: string }) => {
+      calls.push(init?.method ?? "GET");
+      // Another tab records a denial while the first change is being sent.
+      if (calls.length === 1) await getDenial().reportDenied();
+      return new Response(null, { status: 204 });
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    store.setCurrent("novel", "c1");
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+    await store.sync();
+    expect(calls).toEqual(["PUT"]);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
+  });
+
+  it("doesn't take sync's cross-origin 403 for a denial, and keeps the change queued", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(Response.json({ error: "cross_origin" }, { status: 403 })));
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(fetchImpl).toHaveBeenCalled();
+    });
+    await store.sync();
+    expect(getDenial().isDenied()).toBe(false);
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
   });
 });

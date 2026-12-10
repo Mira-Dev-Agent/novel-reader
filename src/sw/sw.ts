@@ -16,6 +16,8 @@
  *
  * Request handling follows `routeRequest` in routing.ts; navigations and covers are answered by handlers.ts.
  */
+import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
+import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
 import { webLocks } from "@/src/offline/locks.ts";
 import { createHandlers } from "@/src/sw/handlers.ts";
 import {
@@ -40,6 +42,8 @@ const SHELL_CACHE = shellCacheName(PRECACHE.revision);
 const PRECACHED = new Set(PRECACHE.urls);
 /** Parallel downloads during install. */
 const INSTALL_CONCURRENCY = 6;
+/** The downloads database, for the shared denial record. */
+const db = new OfflineDb(() => openDatabase(indexedDB));
 const { navigation, cover } = createHandlers({
   fetch: (input, init) => fetch(input, init),
   openCache: (name) => caches.open(name),
@@ -47,6 +51,20 @@ const { navigation, cover } = createHandlers({
   coversCache: COVERS_CACHE,
   timeoutMs: NETWORK_TIMEOUT_MS,
   locks: webLocks(),
+  denial: {
+    isDenied: async () => {
+      try {
+        return (await db.getDenial()).denied;
+      } catch {
+        return false;
+      }
+    },
+    record: async () => {
+      await db.recordDenial();
+      for (const client of await worker.clients.matchAll({ includeUncontrolled: true }))
+        client.postMessage({ type: DENIAL_MESSAGE });
+    },
+  },
 });
 
 worker.addEventListener("install", (event) => {

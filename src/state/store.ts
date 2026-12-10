@@ -23,8 +23,14 @@
  *
  * Requests use `redirect: "manual"`. With an expired sign-in session, Cloudflare Access redirects API requests
  * to its sign-in page; that redirect (or a 401) is reported as an expired session, so the app offers "Sign in
- * again". The Worker's 403 (an account that isn't allowed) is reported as denied. Either way the change stays
- * queued like any other failure. A network failure is reported as offline.
+ * again". The Worker's owner denial (a 403 with `{ "error": "forbidden" }`) records the sticky denial flag
+ * (src/state/denial.ts); any other 403, such as the `cross_origin` check, is a plain failure. Either way the
+ * change stays queued like any other failure. A network failure is reported as offline.
+ *
+ * While the account is denied nothing is sent or pulled: `sync` checks the flag before taking the send lock,
+ * and `drain` before every send and pull, so a denial seen mid-drain stops it with the outbox intact. Syncing
+ * resumes once the flag clears. A 2xx clears the flag only if no denial was recorded since that request was
+ * sent.
  *
  * Every push and pull has its own deadline (`SYNC_TIMEOUT_MS`) covering the response and its body, so a
  * stalled connection can't hold the send lock forever. A timed-out push goes through the usual retry path
@@ -46,7 +52,9 @@ import {
   type Settings,
 } from "@/shared/sync.ts";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
-import { isNetworkFailure, reportConnection, signInFailure } from "@/src/state/connection.ts";
+import { refusalOf } from "@/src/lib/refusal.ts";
+import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
+import { getDenial } from "@/src/state/denial.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
 const Stamp = z.number().optional();
@@ -293,6 +301,10 @@ export class SyncStore {
     // Changes a failed save left pending are saved first, whatever the network is doing, even while an
     // earlier sync is still waiting on a request.
     await this.savePending();
+    const denial = getDenial();
+    await denial.ready();
+    // Denied: nothing is sent, and no retry is scheduled; `start` syncs again once the flag clears.
+    if (denial.isDenied()) return;
     if (this.draining) {
       this.requestsWhileBusy += 1;
       return;
@@ -307,7 +319,7 @@ export class SyncStore {
       this.draining = false;
     }
     if (!ok) {
-      this.scheduleRetry();
+      if (!getDenial().isDenied()) this.scheduleRetry();
       return;
     }
     this.retryDelay = MIN_RETRY;
@@ -318,6 +330,7 @@ export class SyncStore {
   /** Sends the outbox oldest first, then pulls; false when something must be retried later. */
   private async drain(): Promise<boolean> {
     for (let head = this.load().outbox[0]; head; head = this.load().outbox[0]) {
+      if (getDenial().isDenied()) return false;
       const sent = head;
       const expired = sent.at !== undefined && Date.now() - sent.at > MAX_CHANGE_AGE;
       const result = expired ? "drop" : await this.send(sent);
@@ -332,6 +345,7 @@ export class SyncStore {
     }
     // Accepted changes recorded before this request are in the state it returns.
     const included = new Set(this.load().acked.map((m) => m.id));
+    if (getDenial().isDenied()) return false;
     const state = await this.pull();
     if (!state) return false;
     // If this can't be saved the stored snapshot and acked list stay as they were, still consistent with
@@ -351,6 +365,7 @@ export class SyncStore {
           : m.kind === "current"
             ? ["PUT", syncPaths.current(m.slug), { mutationId: m.id, chapter: m.chapter }]
             : ["POST", syncPaths.read(m.slug), { mutationId: m.id, changes: m.changes }];
+    const seen = getDenial().generation();
     try {
       const response = await withDeadline(this.timeoutMs, undefined, (signal) =>
         this.fetchImpl(path, {
@@ -362,7 +377,7 @@ export class SyncStore {
           signal,
         }),
       );
-      if (!this.reportResponse(response)) return "retry";
+      if (!(await this.reportResponse(response, seen))) return "retry";
       if (response.ok) return "ok";
       return [400, 413, 422].includes(response.status) ? "drop" : "retry";
     } catch (error) {
@@ -372,6 +387,7 @@ export class SyncStore {
   }
 
   private async pull(): Promise<SyncState | null> {
+    const seen = getDenial().generation();
     try {
       // The body is read inside the deadline too, so a response whose body stalls is retried as well.
       const answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
@@ -381,7 +397,7 @@ export class SyncStore {
           redirect: "manual",
           signal,
         });
-        if (!this.reportResponse(response) || !response.ok) return null;
+        if (!(await this.reportResponse(response, seen)) || !response.ok) return null;
         return { body: (await response.json()) as unknown };
       });
       if (!answer) return null;
@@ -395,14 +411,24 @@ export class SyncStore {
     }
   }
 
-  /** Reports whether the server was reached; false (and the reason reported) when sign-in stopped the request. */
-  private reportResponse(response: Response): boolean {
-    const refused = signInFailure(response);
-    if (refused) {
-      reportConnection(refused);
+  /**
+   * Reports how the server answered; false when the request was refused (an expired session, the owner
+   * denial, which records the denial flag, or another 403). `seen` is the denial generation the request was
+   * sent under, so its success clears the flag only if no denial came in meanwhile.
+   */
+  private async reportResponse(response: Response, seen: number): Promise<boolean> {
+    const refusal = await refusalOf(response);
+    if (refusal === "session") {
+      reportConnection("session");
+      return false;
+    }
+    if (refusal === "denied") {
+      await getDenial().reportDenied();
       return false;
     }
     reportConnection("online");
+    if (refusal === "refused") return false;
+    if (response.ok) await getDenial().confirmAuthorised(seen);
     return true;
   }
 
@@ -431,6 +457,18 @@ export class SyncStore {
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_KEY || e.key === null) this.refresh();
     };
+    // Syncing paused while the account was denied picks up again once the flag clears.
+    const denial = getDenial();
+    let wasDenied = denial.isDenied();
+    const onDenial = () => {
+      const denied = denial.isDenied();
+      if (wasDenied && !denied) {
+        this.retryDelay = MIN_RETRY;
+        void this.sync();
+      }
+      wasDenied = denied;
+    };
+    const unsubscribe = denial.subscribe(onDenial);
     document.addEventListener("visibilitychange", wake);
     addEventListener("online", wake);
     addEventListener("storage", onStorage);
@@ -439,6 +477,7 @@ export class SyncStore {
       document.removeEventListener("visibilitychange", wake);
       removeEventListener("online", wake);
       removeEventListener("storage", onStorage);
+      unsubscribe();
       this.clearRetry();
     };
   }
