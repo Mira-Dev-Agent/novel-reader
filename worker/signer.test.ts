@@ -52,10 +52,12 @@ beforeAll(async () => {
 
 const b64 = (text: string) => base64UrlEncode(new TextEncoder().encode(text));
 
-async function token(): Promise<string> {
+async function token(extra: Record<string, unknown> = {}): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const head = b64(JSON.stringify({ alg: "RS256", kid: "k1" }));
-  const body = b64(JSON.stringify({ iss: TEAM, aud: [AUD], email: OWNER, exp: now + 600, nbf: now - 10 }));
+  const body = b64(
+    JSON.stringify({ iss: TEAM, aud: [AUD], email: OWNER, exp: now + 600, nbf: now - 10, ...extra }),
+  );
   const sig = await crypto.subtle.sign(
     "RSASSA-PKCS1-v1_5",
     privateKey,
@@ -144,10 +146,15 @@ afterEach(() => {
 
 async function call(
   pathname: string,
-  init: { method?: string; headers?: Record<string, string>; auth?: boolean } = {},
+  init: {
+    method?: string;
+    headers?: Record<string, string>;
+    auth?: boolean;
+    claims?: Record<string, unknown>;
+  } = {},
 ) {
   const headers = new Headers(init.headers);
-  if (init.auth !== false) headers.set("cf-access-jwt-assertion", await token());
+  if (init.auth !== false) headers.set("cf-access-jwt-assertion", await token(init.claims));
   return worker.fetch(
     new Request(`https://reader.example.test${pathname}`, { method: init.method ?? "GET", headers }),
     env,
@@ -244,6 +251,49 @@ describe("signer mode", () => {
       expect(await res.json()).toEqual({ error: "upstream_unavailable" });
     }
     expect(bucketCalls).toHaveLength(0);
+  });
+
+  it("refuses malformed claims the signer would refuse, with a cold or a warm cache", async () => {
+    for (const claims of [{ nbf: null }, { aud: [AUD, 7] }]) {
+      resetSignerCache();
+      signerCalls = [];
+      expect((await call("/api/content/library.json", { claims })).status).toBe(401);
+      expect((await call("/api/content/library.json")).status).toBe(200);
+      expect((await call("/api/content/library.json", { claims })).status).toBe(401);
+      expect(signerCalls).toHaveLength(1);
+    }
+  });
+
+  it("answers 503 without contacting S3 for a null, expired or overlong signer answer", async () => {
+    for (const answer of [
+      null,
+      { url: `${BUCKET_ORIGIN}/library.json`, expiresAt: Math.floor(Date.now() / 1000) - 1 },
+      { url: `${BUCKET_ORIGIN}/library.json`, expiresAt: Math.floor(Date.now() / 1000) + 3600 },
+      { url: "not a url", expiresAt: Math.floor(Date.now() / 1000) + 60 },
+    ]) {
+      resetSignerCache();
+      signer = () => Response.json(answer);
+      expect((await call("/api/content/library.json")).status).toBe(503);
+    }
+    expect(bucketCalls).toHaveLength(0);
+  });
+
+  it("logs only known signer error codes", async () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    signer = () => Response.json({ error: "eyJsecret-fragment" }, { status: 401 });
+    expect((await call("/api/content/library.json")).status).toBe(503);
+    signer = () => Response.json({ error: "channel" }, { status: 401 });
+    resetSignerCache();
+    expect((await call("/api/content/library.json")).status).toBe(503);
+    const logged = errors.mock.calls.map((c) => c.join(" "));
+    expect(logged).toEqual(["Signer: HTTP 401 unknown", "Signer: HTTP 401 channel"]);
+  });
+
+  it("doesn't reuse cached URLs once the channel key changes under the same key ID", async () => {
+    expect((await call("/api/content/library.json")).status).toBe(200);
+    env = makeEnv({ SIGNER_KEY: base64UrlEncode(new Uint8Array(32).fill(6)) });
+    expect((await call("/api/content/library.json")).status).toBe(503);
+    expect(bucketCalls).toHaveLength(1);
   });
 
   it("answers a channel failure from a wrong key with a generic 503", async () => {
@@ -366,7 +416,7 @@ describe("contract with the bundled signer", () => {
     // fetches are answered here too.
     const ssmFetch = (request: Request) =>
       request.url === "https://ssm.ap-southeast-1.amazonaws.com/"
-        ? Response.json({ Parameter: { Value: JSON.stringify(settings) } })
+        ? Response.json({ Parameter: { Type: "SecureString", Value: JSON.stringify(settings) } })
         : null;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const request = new Request(input, init);

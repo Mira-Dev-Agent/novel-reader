@@ -101,7 +101,7 @@ old key.
 
 `npm run signer:build` bundles it into `signer/dist/index.mjs`. The deploy workflow's `signer` job, enabled by the
 repository variable `SIGNER_DEPLOY_ENABLED`, updates only the function's code through a GitHub OIDC role
-(`AWS_SIGNER_DEPLOYER_ROLE_ARN` and `AWS_REGION` in the `production` environment). The function, its role,
+(the secret `AWS_SIGNER_DEPLOYER_ROLE_ARN` and the variable `AWS_REGION` in the `production` environment). The function, its role,
 concurrency limit, URL and alarms are set up outside CI.
 
 Reading state is kept in the SQLite-backed Durable Object `ReadingState` (binding `SYNC`), which creates

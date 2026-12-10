@@ -335,6 +335,45 @@ describe("assertion", () => {
     expect((await call(await event({ assertion: await token(goodClaims(), "k2") }))).status).toBe(200);
   });
 
+  it("lets concurrent requests for a newly rotated key join the running refresh", async () => {
+    expect((await call(await event())).status).toBe(200);
+    clock += 60_000;
+    let release: () => void = () => undefined;
+    certs.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          release = () => {
+            resolve(Response.json({ keys: [{ ...publicJwk, kid: "k2", alg: "RS256" }] }));
+          };
+        }),
+    );
+    const rotated = await token(goodClaims(), "k2");
+    const pending = Promise.all([
+      call(await event({ assertion: rotated })),
+      call(await event({ assertion: rotated })),
+    ]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    release();
+    expect((await pending).map((r) => r.status)).toEqual([200, 200]);
+    expect(certs).toHaveBeenCalledTimes(2);
+  });
+
+  it("answers 503, not 401, when a refresh for an unknown key fails, backs off or finds no usable keys", async () => {
+    expect((await call(await event())).status).toBe(200);
+    clock += 60_000;
+    const unknown = await token(goodClaims(), "k9");
+    certs.mockRejectedValueOnce(new Error("down"));
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    // Inside the 10-second backoff no fetch starts, and the answer is still "unavailable".
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(2);
+    clock += 10_000;
+    certs.mockResolvedValueOnce(Response.json({ keys: [] }));
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    // Keys already cached keep working throughout.
+    expect((await call(await event())).status).toBe(200);
+  });
+
   it("shares one key fetch between concurrent requests", async () => {
     const events = await Promise.all([event(), event(), event()]);
     const results = await Promise.all(events.map(call));
@@ -381,7 +420,9 @@ describe("SSM settings reader", () => {
       (input, init) => {
         const request = new Request(input, init);
         requests.push(request);
-        return Promise.resolve(Response.json({ Parameter: { Value: JSON.stringify(good()) } }));
+        return Promise.resolve(
+          Response.json({ Parameter: { Type: "SecureString", Value: JSON.stringify(good()) } }),
+        );
       },
     );
     expect(await read()).toEqual(good());
@@ -402,7 +443,7 @@ describe("SSM settings reader", () => {
         return Promise.resolve(
           calls === 1
             ? new Response("throttled", { status: 400 })
-            : Response.json({ Parameter: { Value: JSON.stringify(good()) } }),
+            : Response.json({ Parameter: { Type: "SecureString", Value: JSON.stringify(good()) } }),
         );
       },
     );
@@ -422,6 +463,15 @@ describe("SSM settings reader", () => {
     expect(calls).toBe(2);
   });
 
+  it("refuses a plaintext String parameter", async () => {
+    const read = ssmSettingsReader(
+      "p",
+      () => AWS,
+      () => Promise.resolve(Response.json({ Parameter: { Type: "String", Value: JSON.stringify(good()) } })),
+    );
+    await expect(read()).rejects.toThrow("not a SecureString");
+  });
+
   it("rejects invalid settings without echoing their values", async () => {
     const invalid: unknown[] = [
       { ...good(), channelKeys: {} },
@@ -435,7 +485,10 @@ describe("SSM settings reader", () => {
       const read = ssmSettingsReader(
         "p",
         () => AWS,
-        () => Promise.resolve(Response.json({ Parameter: { Value: JSON.stringify(value) } })),
+        () =>
+          Promise.resolve(
+            Response.json({ Parameter: { Type: "SecureString", Value: JSON.stringify(value) } }),
+          ),
       );
       const error = await read().catch((e: unknown) => e);
       expect(error).toBeInstanceOf(Error);

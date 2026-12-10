@@ -10,8 +10,11 @@
  *
  * Signing keys are cached per verifier for an hour. Refreshes are coalesced (concurrent callers share one
  * fetch), time-bounded, and rate-limited: an unknown key ID triggers at most one refresh a minute, and after
- * a failed fetch no new fetch starts for 10 seconds. A token whose key can't be found after that is simply
- * invalid; only a failed fetch with no usable keys reports `unavailable`.
+ * a failed fetch no new fetch starts for 10 seconds. A token is reported invalid for an unknown key only after
+ * a successful refresh with usable keys; a failed, backed-off or empty refresh reports `unavailable`.
+ *
+ * `checkClaims` holds the claim rules; worker/access.ts uses it too, so the Worker and the signer accept
+ * exactly the same assertions.
  *
  * Uses only `fetch`, Web Crypto, `TextDecoder` and `atob`, so it runs in Node and in workers alike.
  */
@@ -52,12 +55,38 @@ function decodeJson(part: string): unknown {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/**
+ * The claim rules, for a payload whose signature has already been verified. `team` is the normalized team
+ * origin; `now` is in seconds.
+ */
+export function checkClaims(
+  claims: unknown,
+  team: string,
+  config: { audience: string; ownerEmails: readonly string[] },
+  now: number,
+): AccessJwtResult {
+  if (!isRecord(claims)) return UNAUTHENTICATED;
+  if (typeof claims.iss !== "string" || normalizeOrigin(claims.iss) !== team) return UNAUTHENTICATED;
+  const audiences: unknown[] = Array.isArray(claims.aud) ? (claims.aud as unknown[]) : [claims.aud];
+  if (!audiences.every((a) => typeof a === "string") || !audiences.includes(config.audience))
+    return UNAUTHENTICATED;
+  if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return UNAUTHENTICATED;
+  if (claims.exp + LEEWAY_SECONDS < now) return UNAUTHENTICATED;
+  if ("nbf" in claims) {
+    if (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf)) return UNAUTHENTICATED;
+    if (claims.nbf - LEEWAY_SECONDS > now) return UNAUTHENTICATED;
+  }
+  if (typeof claims.email !== "string") return UNAUTHENTICATED;
+  const email = claims.email.trim().toLowerCase();
+  const owners = config.ownerEmails.map((e) => e.trim().toLowerCase()).filter(Boolean);
+  return email && owners.includes(email) ? { ok: true, email } : { ok: false, reason: "not_owner" };
+}
+
 export const normalizeOrigin = (origin: string): string => origin.trim().replace(/\/+$/, "");
 
 export class AccessJwtVerifier {
   private keySet: KeySet | null = null;
   private inFlight: Promise<KeySet> | null = null;
-  private lastAttempt = 0;
   private lastFailure = 0;
 
   constructor(
@@ -89,13 +118,14 @@ export class AccessJwtVerifier {
         // A key Web Crypto can't import is skipped; tokens signed with it fail as unknown keys.
       }
     }
+    // A document without usable keys can't settle whether a key ID exists, so it counts as a failed fetch.
+    if (keys.size === 0) throw new Error("Access certs: no usable keys");
     return { team, fetchedAt: this.now(), keys };
   }
 
   /** Starts a refresh, or joins the one already running. */
   private refresh(team: string): Promise<KeySet> {
     if (this.inFlight) return this.inFlight;
-    this.lastAttempt = this.now();
     this.inFlight = this.fetchKeys(team)
       .then((set) => {
         this.keySet = set;
@@ -112,27 +142,22 @@ export class AccessJwtVerifier {
   }
 
   /**
-   * The key for `kid`: from the cache when it is fresh and holds the key, otherwise after a refresh the rate
-   * limits allow. Throws only when a refresh was needed, failed, and no cached keys for the team remain usable.
+   * The key for `kid`, or null when a successful refresh with usable keys shows the team doesn't have it.
+   * Throws (the caller answers `unavailable`) when no authoritative answer is possible: a refresh failed, is
+   * backing off after a failure, or returned no usable keys.
+   * - A fresh set holding the key answers from the cache.
+   * - A refresh already running is joined, so concurrent requests for a newly rotated key all wait for it.
+   * - Otherwise an unknown key ID refreshes at most once a minute after the last successful refresh.
    */
   private async signingKey(team: string, kid: string): Promise<CryptoKey | null> {
-    const now = this.now();
     const cached = this.keySet?.team === team ? this.keySet : null;
-    const fresh = cached !== null && now - cached.fetchedAt < KEY_TTL_MS;
+    const fresh = cached !== null && this.now() - cached.fetchedAt < KEY_TTL_MS;
     if (fresh && cached.keys.has(kid)) return cached.keys.get(kid) ?? null;
-    // A fresh set without this key: Access may have rotated, but an unknown key ID refreshes at most once a minute.
-    if (fresh && now - this.lastAttempt < UNKNOWN_KID_REFRESH_MS) return null;
-    if (now - this.lastFailure < FAILURE_BACKOFF_MS) {
-      if (fresh) return null;
+    if (this.inFlight) return (await this.inFlight).keys.get(kid) ?? null;
+    if (fresh && this.now() - cached.fetchedAt < UNKNOWN_KID_REFRESH_MS) return null;
+    if (this.now() - this.lastFailure < FAILURE_BACKOFF_MS)
       throw new Error("Access certs: backing off after a failed fetch");
-    }
-    try {
-      return (await this.refresh(team)).keys.get(kid) ?? null;
-    } catch (error) {
-      // A stale set is still better than none for keys it already holds.
-      if (fresh) return null;
-      throw error;
-    }
+    return (await this.refresh(team)).keys.get(kid) ?? null;
   }
 
   /** Validates an assertion; succeeds with the owner's normalized email. */
@@ -166,23 +191,7 @@ export class AccessJwtVerifier {
         new TextEncoder().encode(`${headerPart}.${payloadPart}`),
       );
       if (!valid) return UNAUTHENTICATED;
-      const claims = decodeJson(payloadPart);
-      if (!isRecord(claims)) return UNAUTHENTICATED;
-      const now = this.now() / 1000;
-      if (typeof claims.iss !== "string" || normalizeOrigin(claims.iss) !== team) return UNAUTHENTICATED;
-      const audiences: unknown[] = Array.isArray(claims.aud) ? (claims.aud as unknown[]) : [claims.aud];
-      if (!audiences.every((a) => typeof a === "string") || !audiences.includes(config.audience))
-        return UNAUTHENTICATED;
-      if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) return UNAUTHENTICATED;
-      if (claims.exp + LEEWAY_SECONDS < now) return UNAUTHENTICATED;
-      if ("nbf" in claims) {
-        if (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf)) return UNAUTHENTICATED;
-        if (claims.nbf - LEEWAY_SECONDS > now) return UNAUTHENTICATED;
-      }
-      if (typeof claims.email !== "string") return UNAUTHENTICATED;
-      const email = claims.email.trim().toLowerCase();
-      const owners = config.ownerEmails.map((e) => e.trim().toLowerCase()).filter(Boolean);
-      return email && owners.includes(email) ? { ok: true, email } : { ok: false, reason: "not_owner" };
+      return checkClaims(decodeJson(payloadPart), team, config, this.now() / 1000);
     } catch {
       return UNAUTHENTICATED;
     }

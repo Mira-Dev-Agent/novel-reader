@@ -5,14 +5,15 @@
  * still verifies the signed token Access adds (`Cf-Access-Jwt-Assertion`) on every API request, so the API
  * stays closed if the Access application is ever misconfigured or the Worker is reached another way:
  * - RS256 signature against the team's published keys (cached in memory, refetched for an unknown key id);
- * - issuer is the team domain and the audience includes the application's AUD tag;
- * - not expired and not used before its start time (60 s clock leeway);
- * - the email belongs to the owner list.
+ * - the claim rules in shared/accessJwt.ts `checkClaims`: issuer is the team domain, the audience (a string or
+ *   an array of strings) includes the application's AUD tag, `exp` is required and `nbf` honoured with 60 s
+ *   of leeway, malformed values fail, and the email belongs to the owner list.
  *
  * The outcome tells three failures apart, so the app can react to each: no valid token (sign in again), a
  * valid token for an account that isn't an owner (no access), and signing keys that couldn't be fetched (a
  * temporary server problem, worth retrying).
  */
+import { checkClaims } from "@/shared/accessJwt.ts";
 
 export interface AccessConfig {
   /** Team domain with scheme, e.g. `https://<team>.cloudflareaccess.com`. */
@@ -27,7 +28,6 @@ interface Jwk extends JsonWebKey {
   kid?: string;
 }
 
-const LEEWAY_SECONDS = 60;
 const KEY_TTL_MS = 60 * 60 * 1000;
 
 let keyCache: { team: string; fetchedAt: number; keys: Map<string, CryptoKey> } | null = null;
@@ -120,25 +120,15 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
       new TextEncoder().encode(`${headerPart}.${payloadPart}`),
     );
     if (!valid) return UNAUTHENTICATED;
-    const claims = decodeJson(payloadPart) as {
-      iss?: unknown;
-      aud?: unknown;
-      exp?: unknown;
-      nbf?: unknown;
-      email?: unknown;
-    };
-    const now = Date.now() / 1000;
-    const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (claims.iss !== team || !audiences.includes(config.audience)) return UNAUTHENTICATED;
-    if (typeof claims.exp !== "number" || claims.exp + LEEWAY_SECONDS < now) return UNAUTHENTICATED;
-    if (typeof claims.nbf === "number" && claims.nbf - LEEWAY_SECONDS > now) return UNAUTHENTICATED;
-    if (typeof claims.email !== "string") return UNAUTHENTICATED;
-    const email = claims.email.toLowerCase();
-    const owners = config.ownerEmails
-      .split(",")
-      .map((e) => e.trim().toLowerCase())
-      .filter(Boolean);
-    return owners.includes(email) ? { ok: true, email } : { ok: false, reason: "not_owner" };
+    // The same claim rules as the signer (shared/accessJwt.ts), so a URL the Worker caches for one request is
+    // never served to an assertion the signer would refuse.
+    const ownerEmails = config.ownerEmails.split(",");
+    return checkClaims(
+      decodeJson(payloadPart),
+      team,
+      { audience: config.audience, ownerEmails },
+      Date.now() / 1000,
+    );
   } catch {
     return UNAUTHENTICATED;
   }

@@ -3,8 +3,9 @@
  *
  * `signedUrl` asks the signer for a presigned URL for one key and upstream S3 operation, authenticating the
  * request with the channel MAC (shared/signerChannel.ts) and passing on the owner's Access assertion. URLs are
- * cached in memory per isolate, keyed by the signer configuration, key and operation (no headers are signed,
- * so none take part), and dropped 30 seconds before they expire. The cache holds at most `CACHE_LIMIT`
+ * cached in memory per isolate, keyed by the whole signer configuration (URL, key ID and channel key, so a
+ * changed secret never reuses URLs signed under the old one), key and operation (no headers are signed, so
+ * none take part), and dropped 30 seconds before they expire. The cache holds at most `CACHE_LIMIT`
  * entries; the oldest is evicted first. Callers run the Access and owner checks before asking, so a cached URL
  * is only ever used for a request that passed them.
  *
@@ -12,7 +13,13 @@
  * answer) is reported as `unavailable`: the user gets a temporary error, never "not found" or "no access",
  * and the signer's own code is logged here instead of being passed on.
  */
-import { importChannelKey, signRequest, type SignResponse, type SignerOp } from "@/shared/signerChannel.ts";
+import {
+  MAX_FUTURE_SECONDS,
+  URL_LIFETIME_SECONDS,
+  importChannelKey,
+  signRequest,
+  type SignerOp,
+} from "@/shared/signerChannel.ts";
 
 export interface SignerConfig {
   /** The signer's Function URL. */
@@ -46,7 +53,38 @@ async function channelKey(secret: string): Promise<CryptoKey | null> {
 }
 
 function cacheKey(config: SignerConfig, key: string, op: SignerOp): string {
-  return JSON.stringify([config.url, config.keyId, op, key]);
+  return JSON.stringify([config.url, config.keyId, config.key, op, key]);
+}
+
+/** The signer's error codes; anything else is logged as `unknown`, so no other answer text reaches the logs. */
+const SIGNER_ERRORS = new Set([
+  "channel",
+  "unauthenticated",
+  "forbidden",
+  "unavailable",
+  "method_not_allowed",
+]);
+
+/** Latest acceptable expiry: the URL lifetime plus the signer's clock-skew allowance. */
+const MAX_LIFETIME_MS = (URL_LIFETIME_SECONDS + MAX_FUTURE_SECONDS) * 1000;
+/** A URL must stay valid at least this long to be worth sending to S3. */
+const MIN_REMAINING_MS = 5 * 1000;
+
+/** The signer's success answer, checked: an HTTPS URL and an expiry consistent with the URL lifetime. */
+function parseSigned(data: unknown, now: number): { url: string; expiresAtMs: number } | null {
+  if (typeof data !== "object" || data === null) return null;
+  const { url, expiresAt } = data as Record<string, unknown>;
+  if (typeof url !== "string" || typeof expiresAt !== "number" || !Number.isFinite(expiresAt)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:") return null;
+  const expiresAtMs = expiresAt * 1000;
+  if (expiresAtMs < now + MIN_REMAINING_MS || expiresAtMs > now + MAX_LIFETIME_MS) return null;
+  return { url, expiresAtMs };
 }
 
 /** Drops a cached URL, so the next `signedUrl` asks the signer again (after S3 refused it). */
@@ -94,30 +132,27 @@ export async function signedUrl(
     // only ever sees a temporary error.
     let code = "unknown";
     try {
-      const data = await response.json<{ error?: unknown }>();
-      if (typeof data.error === "string") code = data.error.slice(0, 32);
+      const data = await response.json<unknown>();
+      const error =
+        typeof data === "object" && data !== null ? (data as { error?: unknown }).error : undefined;
+      if (typeof error === "string" && SIGNER_ERRORS.has(error)) code = error;
     } catch {
       // Body wasn't JSON; the status is enough.
     }
     console.error(`Signer: HTTP ${String(response.status)} ${code}`);
     return { ok: false };
   }
-  let signed: Partial<SignResponse>;
+  let signed: { url: string; expiresAtMs: number } | null;
   try {
-    signed = await response.json<Partial<SignResponse>>();
+    signed = parseSigned(await response.json<unknown>(), now);
   } catch {
-    console.error("Signer: unreadable answer");
-    return { ok: false };
+    signed = null;
   }
-  if (
-    typeof signed.url !== "string" ||
-    !signed.url.startsWith("https://") ||
-    typeof signed.expiresAt !== "number"
-  ) {
+  if (!signed) {
     console.error("Signer: malformed answer");
     return { ok: false };
   }
-  const dropAt = signed.expiresAt * 1000 - EXPIRY_MARGIN_MS;
+  const dropAt = signed.expiresAtMs - EXPIRY_MARGIN_MS;
   if (dropAt > now) {
     if (cache.size >= CACHE_LIMIT) {
       const oldest = cache.keys().next();

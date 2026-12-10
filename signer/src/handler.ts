@@ -76,11 +76,13 @@ function readBody(event: FunctionUrlEvent): unknown {
   const raw = event.body;
   if (typeof raw !== "string") return null;
   let bytes: Uint8Array;
+  // A string is never shorter in UTF-8 bytes than in UTF-16 code units, so a longer string is over the limit
+  // before it is encoded.
+  if (raw.length > Math.ceil(MAX_REQUEST_BYTES / 3) * 4) return null;
   if (event.isBase64Encoded) {
-    // Base64 is 4 characters per 3 bytes; checking the encoded length first avoids decoding a huge body.
-    if (raw.length > Math.ceil(MAX_REQUEST_BYTES / 3) * 4) return null;
     bytes = Buffer.from(raw, "base64");
   } else {
+    if (raw.length > MAX_REQUEST_BYTES) return null;
     bytes = new TextEncoder().encode(raw);
   }
   if (bytes.byteLength > MAX_REQUEST_BYTES) return null;

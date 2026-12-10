@@ -81,8 +81,10 @@ export function ssmSettingsReader(
       await response.body?.cancel();
       throw new Error(`SSM GetParameter: HTTP ${String(response.status)}`);
     }
-    const body = (await response.json()) as { Parameter?: { Value?: unknown } };
-    const value = body.Parameter?.Value;
+    const body = (await response.json()) as { Parameter?: { Type?: unknown; Value?: unknown } };
+    // A plaintext String parameter holding channel keys is a provisioning mistake; refuse it.
+    if (body.Parameter?.Type !== "SecureString") throw new Error("SSM GetParameter: not a SecureString");
+    const value = body.Parameter.Value;
     if (typeof value !== "string") throw new Error("SSM GetParameter: no value");
     // The parsed JSON and any validation issue stay inside this function: messages name fields, never values.
     const parsed = SignerSettings.safeParse(JSON.parse(value));
