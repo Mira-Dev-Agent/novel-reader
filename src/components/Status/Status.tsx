@@ -7,7 +7,8 @@ import styles from "@/src/components/Status/Status.module.css";
 /**
  * Loading and error states for a page or part of one. Content that isn't downloaded can't be shown offline or
  * with an expired sign-in; those errors say so, and an expired sign-in offers "Sign in again", which reloads
- * the page through the sign-in page.
+ * the page through the sign-in page. An account the server refuses gets a plain message with no button: a
+ * reload would sign in as the same account and be refused again.
  */
 export function Status({
   error,
@@ -34,7 +35,9 @@ export function Status({
         ? t.notDownloaded
         : error.kind === "session"
           ? t.sessionExpired
-          : t.loadError;
+          : error.kind === "denied"
+            ? t.denied
+            : t.loadError;
   // A newer format and an expired sign-in both need a full page load; other errors retry the load itself.
   const reload = error.kind === "newer" || error.kind === "session";
   return (
@@ -50,7 +53,7 @@ export function Status({
         >
           {error.kind === "session" ? t.signInAgain : t.retry}
         </button>
-      ) : (
+      ) : error.kind === "denied" ? null : (
         retry && (
           <button type="button" className="pill-button" onClick={retry}>
             {t.retry}

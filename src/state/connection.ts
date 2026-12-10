@@ -3,14 +3,17 @@
  * - `online`: the last request reached the server (or nothing has failed yet);
  * - `offline`: a request failed at the network level (no connection, DNS, timeout);
  * - `session`: the sign-in session has expired. Cloudflare Access then redirects API requests to its sign-in
- *   page, which `fetch` with `redirect: "manual"` reports as an `opaqueredirect`; the Worker itself answers
- *   403 when a request reaches it without a valid sign-in token. Only a full page load can sign in again.
+ *   page, which `fetch` with `redirect: "manual"` reports as an `opaqueredirect` (or answers 401). Only a full
+ *   page load can sign in again.
+ * - `denied`: the server refused the signed-in account (the Worker's 403: a valid sign-in that isn't on the
+ *   owner list, or a token the Worker rejects). Signing in again through the same account wouldn't help, so the
+ *   app says so instead of offering a reload, which would only loop.
  *
- * Content loads and sync report here; downloaded content keeps working in both failure states.
+ * Content loads and sync report here; downloaded content keeps working in every failure state.
  */
 import { useSyncExternalStore } from "react";
 
-export type Connection = "online" | "offline" | "session";
+export type Connection = "online" | "offline" | "session" | "denied";
 
 /** The parts of a `Response` the classification reads. */
 export interface ResponseLike {
@@ -19,16 +22,20 @@ export interface ResponseLike {
 }
 
 /**
- * True when a response means the sign-in session is gone: a redirect (only the sign-in redirect happens on
- * API paths) or the Worker's 401/403.
+ * Whether a response means the request never got past sign-in:
+ * - `session`: a redirect (only the sign-in redirect happens on API paths) or a 401;
+ * - `denied`: the Worker's 403;
+ * - null: the server answered the request itself.
  */
-export function isSessionExpired(response: ResponseLike): boolean {
-  return (
+export function signInFailure(response: ResponseLike): "session" | "denied" | null {
+  if (response.status === 403) return "denied";
+  if (
     response.type === "opaqueredirect" ||
     response.status === 401 ||
-    response.status === 403 ||
     (response.status >= 300 && response.status < 400 && response.status !== 304)
-  );
+  )
+    return "session";
+  return null;
 }
 
 /**

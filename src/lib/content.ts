@@ -27,7 +27,7 @@ import {
 } from "@/shared/content.ts";
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
 import { offlineDb, type OfflineDb } from "@/src/offline/db.ts";
-import { isNetworkFailure, isSessionExpired, reportConnection } from "@/src/state/connection.ts";
+import { isNetworkFailure, reportConnection, signInFailure } from "@/src/state/connection.ts";
 
 export const CONTENT_PATH = "/api/content/";
 
@@ -38,9 +38,10 @@ export const CONTENT_PATH = "/api/content/";
  * - `invalid`: the file exists but failed the checks;
  * - `offline`: the network is unreachable and there is no downloaded copy;
  * - `session`: the sign-in session has expired and there is no downloaded copy;
+ * - `denied`: the server refuses this account (signed in, but not allowed) and there is no downloaded copy;
  * - `failed`: the server failed; trying again may work.
  */
-export type ContentErrorKind = "missing" | "newer" | "invalid" | "offline" | "session" | "failed";
+export type ContentErrorKind = "missing" | "newer" | "invalid" | "offline" | "session" | "denied" | "failed";
 
 export class ContentError extends Error {
   constructor(
@@ -81,20 +82,28 @@ export async function fetchContent<T>(
     if (isNetworkFailure(error)) reportConnection("offline");
     throw new ContentError("offline", "network error", { cause: error });
   }
-  if (isSessionExpired(response)) {
-    reportConnection("session");
-    throw new ContentError("session", `${key}: sign-in expired`);
+  const refused = signInFailure(response);
+  if (refused) {
+    reportConnection(refused);
+    throw new ContentError(refused, `${key}: ${refused === "session" ? "sign-in expired" : "access denied"}`);
   }
   reportConnection("online");
   if (response.status === 404) throw new ContentError("missing", `${key} not found`);
   if (!response.ok) throw new ContentError("failed", `${key}: HTTP ${String(response.status)}`);
+  // Reading the body can fail on its own when the connection drops mid-transfer; that is a network failure,
+  // not a bad file, so it falls back like any other offline error.
   let text: string;
-  let data: unknown;
   try {
     text = await response.text();
-    data = JSON.parse(text);
   } catch (error) {
     if (signal?.aborted) throw error;
+    if (isNetworkFailure(error)) reportConnection("offline");
+    throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch (error) {
     throw new ContentError("invalid", `${key} is not JSON`, { cause: error });
   }
   const result = parse(data);
@@ -106,7 +115,7 @@ export async function fetchContent<T>(
 }
 
 /** Failures the downloaded copy stands in for. */
-const FALLBACK_KINDS: ReadonlySet<ContentErrorKind> = new Set(["offline", "session", "failed"]);
+const FALLBACK_KINDS: ReadonlySet<ContentErrorKind> = new Set(["offline", "session", "denied", "failed"]);
 
 /** Where a file's stored copy lives, and how to refresh it after a successful network load. */
 interface Stored {
@@ -172,6 +181,14 @@ export const loadChapter = (slug: string, id: string, lang: Lang): Promise<Chapt
     read: async (store) => (await store.getChapterData(slug, id, lang))?.data,
   });
 export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + coverKey(slug, key);
+
+/**
+ * Forgets the in-memory copy of a chapter, so the next load fetches it again. Called when a newer version of
+ * the chapter is downloaded, so a page opened afterwards doesn't show the older text kept from earlier.
+ */
+export function forgetChapter(slug: string, id: string, lang: Lang): void {
+  memory.delete(chapterKey(slug, id, lang));
+}
 
 /** Clears the session cache; used by tests. */
 export function clearContentCache(): void {

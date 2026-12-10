@@ -22,9 +22,9 @@
  * Once the outbox is empty the store fetches the server state, which also brings in other devices' changes.
  *
  * Requests use `redirect: "manual"`. With an expired sign-in session, Cloudflare Access redirects API requests
- * to its sign-in page; that redirect (or the Worker's 401/403) is reported as an expired session, so the app
- * offers "Sign in again", and the change stays queued like any other failure. A network failure is reported
- * as offline.
+ * to its sign-in page; that redirect (or a 401) is reported as an expired session, so the app offers "Sign in
+ * again". The Worker's 403 (an account that isn't allowed) is reported as denied. Either way the change stays
+ * queued like any other failure. A network failure is reported as offline.
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
@@ -39,7 +39,7 @@ import {
   syncPaths,
   type Settings,
 } from "@/shared/sync.ts";
-import { isNetworkFailure, isSessionExpired, reportConnection } from "@/src/state/connection.ts";
+import { isNetworkFailure, reportConnection, signInFailure } from "@/src/state/connection.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
 const Stamp = z.number().optional();
@@ -373,10 +373,11 @@ export class SyncStore {
     }
   }
 
-  /** Reports whether the server was reached; false (and "session" reported) when the sign-in has expired. */
+  /** Reports whether the server was reached; false (and the reason reported) when sign-in stopped the request. */
   private reportResponse(response: Response): boolean {
-    if (isSessionExpired(response)) {
-      reportConnection("session");
+    const refused = signInFailure(response);
+    if (refused) {
+      reportConnection(refused);
       return false;
     }
     reportConnection("online");

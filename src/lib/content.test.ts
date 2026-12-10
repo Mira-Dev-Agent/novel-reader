@@ -4,6 +4,7 @@ import {
   ContentError,
   clearContentCache,
   fetchContent,
+  forgetChapter,
   loadChapter,
   loadLibrary,
   setContentDb,
@@ -66,9 +67,21 @@ describe("session and network classification", () => {
     expect(getConnection()).toBe("session");
   });
 
-  it("treats the Worker's 403 as an expired session", async () => {
+  it("treats the Worker's 403 as no access, not an expired session", async () => {
     fetchMock.mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
-    await expect(fetchContent("library.json", parseLibrary)).rejects.toMatchObject({ kind: "session" });
+    await expect(fetchContent("library.json", parseLibrary)).rejects.toMatchObject({ kind: "denied" });
+    expect(getConnection()).toBe("denied");
+  });
+
+  it("treats a body that stops arriving as offline, and only a body that isn't JSON as invalid", async () => {
+    const broken = new Response("{}", { status: 200 });
+    vi.spyOn(broken, "text").mockRejectedValue(new TypeError("network error"));
+    fetchMock.mockResolvedValue(broken);
+    await expect(fetchContent("library.json", parseLibrary)).rejects.toMatchObject({ kind: "offline" });
+    expect(getConnection()).toBe("offline");
+
+    fetchMock.mockResolvedValue(new Response("<html>", { status: 200 }));
+    await expect(fetchContent("library.json", parseLibrary)).rejects.toMatchObject({ kind: "invalid" });
   });
 
   it("treats a rejected fetch as offline", async () => {
@@ -87,6 +100,19 @@ describe("session and network classification", () => {
   });
 });
 
+describe("memory cache", () => {
+  it("loads a chapter again from the network once it is forgotten", async () => {
+    setContentDb(fakeDb().db);
+    fetchMock.mockImplementation(() => new Response(JSON.stringify(chapter), { status: 200 }));
+    await loadChapter("novel", "001", "en");
+    await loadChapter("novel", "001", "en");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    forgetChapter("novel", "001", "en");
+    await loadChapter("novel", "001", "en");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe("offline fallback", () => {
   it("uses the stored copy when offline, and tries the network again next time", async () => {
     const { db } = fakeDb({ chapter });
@@ -100,11 +126,21 @@ describe("offline fallback", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it("uses the stored copy when the session has expired or the server fails", async () => {
+  it("uses the stored copy when the session has expired, access is denied or the server fails", async () => {
     setContentDb(fakeDb({ chapter }).db);
     fetchMock.mockResolvedValue(opaqueRedirect());
     await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+    fetchMock.mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
     fetchMock.mockResolvedValue(new Response("", { status: 502 }));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+  });
+
+  it("uses the stored copy when the connection drops while the body arrives", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    const broken = new Response("{}", { status: 200 });
+    vi.spyOn(broken, "text").mockRejectedValue(new TypeError("network error"));
+    fetchMock.mockResolvedValue(broken);
     await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
   });
 

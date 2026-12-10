@@ -80,6 +80,8 @@ const en = {
   reload: "Reload",
   offlineNotice: "You're offline. Downloaded chapters can still be read.",
   sessionNotice: "Your sign-in has expired. Downloaded chapters can still be read.",
+  deniedNotice: "This account doesn't have access to the reader. Downloaded chapters can still be read.",
+  denied: "This account doesn't have access to the reader, and this isn't downloaded.",
   signInAgain: "Sign in again",
   notDownloaded: "This isn't downloaded, and the app is offline. Connect to the internet to read it.",
   sessionExpired: "Your sign-in has expired, and this isn't downloaded. Sign in again to read it.",
@@ -106,6 +108,9 @@ const en = {
     quota: "Storage is full. Delete some downloads, then try again.",
     offline: "The download stopped because the app is offline. Try again to fetch the rest.",
     session: "The download stopped because your sign-in has expired.",
+    denied: "The download stopped because this account doesn't have access.",
+    storage:
+      "The download stopped because this browser's storage can't be opened (for example, in a private window).",
     failed: "Some chapters couldn't be downloaded. Try again to fetch them.",
   },
   dismiss: "Dismiss",
@@ -206,6 +211,8 @@ const ja: Strings = {
   reload: "再読み込み",
   offlineNotice: "オフラインです。ダウンロード済みの話は読めます。",
   sessionNotice: "ログインの有効期限が切れました。ダウンロード済みの話は読めます。",
+  deniedNotice: "このアカウントにはアクセス権がありません。ダウンロード済みの話は読めます。",
+  denied: "このアカウントにはアクセス権がなく、この話はダウンロードされていません。",
   signInAgain: "再ログイン",
   notDownloaded:
     "この話はダウンロードされておらず、オフラインです。読むにはインターネットに接続してください。",
@@ -234,6 +241,9 @@ const ja: Strings = {
     quota: "保存容量が足りません。ダウンロードをいくつか削除してから、もう一度お試しください。",
     offline: "オフラインのためダウンロードが止まりました。もう一度試すと残りを取得します。",
     session: "ログインの有効期限が切れたため、ダウンロードが止まりました。",
+    denied: "このアカウントにはアクセス権がないため、ダウンロードが止まりました。",
+    storage:
+      "このブラウザの保存領域を開けないため、ダウンロードが止まりました（プライベートウィンドウなど）。",
     failed: "ダウンロードできなかった話があります。もう一度試すと取得します。",
   },
   dismiss: "閉じる",

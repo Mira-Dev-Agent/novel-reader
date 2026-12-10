@@ -472,7 +472,7 @@ describe("SyncStore sign-in and network failures", () => {
     expect(store.getView().covers).toEqual({ novel: "vol2" });
   });
 
-  it("reports the Worker's 403 as an expired session and a pull's TypeError as offline", async () => {
+  it("reports the Worker's 403 as no access and a pull's TypeError as offline", async () => {
     reportConnection("online");
     const forbidden = vi.fn(() => Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 })));
     await new SyncStore({
@@ -481,7 +481,7 @@ describe("SyncStore sign-in and network failures", () => {
       newId,
       withLock,
     }).sync();
-    expect(getConnection()).toBe("session");
+    expect(getConnection()).toBe("denied");
 
     const fake = server({ fail: true });
     await new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock }).sync();
