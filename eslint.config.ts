@@ -26,6 +26,7 @@ export default defineConfig(
   },
   {
     files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/sw/**"],
     languageOptions: { globals: globals.browser },
     extends: [reactHooks.configs.flat["recommended-latest"]],
   },
@@ -46,5 +47,14 @@ export default defineConfig(
   {
     files: ["worker/**/*.ts"],
     languageOptions: { globals: globals.serviceworker },
+  },
+  {
+    // The app's service worker runs in a service-worker scope, not a window.
+    files: ["src/sw/**/*.ts"],
+    languageOptions: { globals: globals.serviceworker },
+  },
+  {
+    files: ["scripts/**/*.ts"],
+    languageOptions: { globals: globals.node },
   },
 );

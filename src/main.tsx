@@ -7,6 +7,7 @@ import "@/src/styles/tokens.css";
 import "@/src/styles/base.css";
 import "@/src/styles/utilities.css";
 import { App } from "@/src/app/App.tsx";
+import { startServiceWorker } from "@/src/offline/updates.ts";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");
@@ -16,3 +17,5 @@ createRoot(root).render(
     <App />
   </StrictMode>,
 );
+
+startServiceWorker();
