@@ -8,6 +8,10 @@
  * - issuer is the team domain and the audience includes the application's AUD tag;
  * - not expired and not used before its start time (60 s clock leeway);
  * - the email belongs to the owner list.
+ *
+ * The outcome tells three failures apart, so the app can react to each: no valid token (sign in again), a
+ * valid token for an account that isn't an owner (no access), and signing keys that couldn't be fetched (a
+ * temporary server problem, worth retrying).
  */
 
 export interface AccessConfig {
@@ -75,26 +79,47 @@ async function signingKey(team: string, kid: string): Promise<CryptoKey | null> 
   return keyCache.keys.get(kid) ?? null;
 }
 
-/** Returns the signed-in owner's email, or null when the request isn't from a verified owner. */
-export async function verifyAccess(request: Request, config: AccessConfig): Promise<string | null> {
+/**
+ * `unauthenticated`: no token, or one that is malformed, forged, expired or for another application;
+ * `not_owner`: a valid token whose email isn't on the owner list; `unavailable`: the signing keys couldn't be
+ * fetched, so the token couldn't be checked.
+ */
+export type AccessResult =
+  { ok: true; email: string } | { ok: false; reason: "unauthenticated" | "not_owner" | "unavailable" };
+
+const UNAUTHENTICATED: AccessResult = { ok: false, reason: "unauthenticated" };
+
+/** Checks the request's Access token; succeeds with the signed-in owner's email. */
+export async function verifyAccess(request: Request, config: AccessConfig): Promise<AccessResult> {
   const token = request.headers.get("cf-access-jwt-assertion");
   const team = config.teamDomain.replace(/\/+$/, "");
-  if (!token || !team.startsWith("https://") || !config.audience) return null;
+  if (!token || !team.startsWith("https://") || !config.audience) return UNAUTHENTICATED;
   const parts = token.split(".");
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3) return UNAUTHENTICATED;
   const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
+  let header: { alg?: unknown; kid?: unknown };
   try {
-    const header = decodeJson(headerPart) as { alg?: unknown; kid?: unknown };
-    if (header.alg !== "RS256" || typeof header.kid !== "string") return null;
-    const key = await signingKey(team, header.kid);
-    if (!key) return null;
+    header = decodeJson(headerPart) as { alg?: unknown; kid?: unknown };
+  } catch {
+    return UNAUTHENTICATED;
+  }
+  if (header.alg !== "RS256" || typeof header.kid !== "string") return UNAUTHENTICATED;
+  let key: CryptoKey | null;
+  try {
+    key = await signingKey(team, header.kid);
+  } catch (error) {
+    console.warn("Couldn't fetch the Access signing keys", error);
+    return { ok: false, reason: "unavailable" };
+  }
+  if (!key) return UNAUTHENTICATED;
+  try {
     const valid = await crypto.subtle.verify(
       "RSASSA-PKCS1-v1_5",
       key,
       base64UrlDecode(signaturePart),
       new TextEncoder().encode(`${headerPart}.${payloadPart}`),
     );
-    if (!valid) return null;
+    if (!valid) return UNAUTHENTICATED;
     const claims = decodeJson(payloadPart) as {
       iss?: unknown;
       aud?: unknown;
@@ -104,17 +129,17 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
     };
     const now = Date.now() / 1000;
     const audiences = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-    if (claims.iss !== team || !audiences.includes(config.audience)) return null;
-    if (typeof claims.exp !== "number" || claims.exp + LEEWAY_SECONDS < now) return null;
-    if (typeof claims.nbf === "number" && claims.nbf - LEEWAY_SECONDS > now) return null;
-    if (typeof claims.email !== "string") return null;
+    if (claims.iss !== team || !audiences.includes(config.audience)) return UNAUTHENTICATED;
+    if (typeof claims.exp !== "number" || claims.exp + LEEWAY_SECONDS < now) return UNAUTHENTICATED;
+    if (typeof claims.nbf === "number" && claims.nbf - LEEWAY_SECONDS > now) return UNAUTHENTICATED;
+    if (typeof claims.email !== "string") return UNAUTHENTICATED;
     const email = claims.email.toLowerCase();
     const owners = config.ownerEmails
       .split(",")
       .map((e) => e.trim().toLowerCase())
       .filter(Boolean);
-    return owners.includes(email) ? email : null;
+    return owners.includes(email) ? { ok: true, email } : { ok: false, reason: "not_owner" };
   } catch {
-    return null;
+    return UNAUTHENTICATED;
   }
 }

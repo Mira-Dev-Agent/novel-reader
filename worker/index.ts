@@ -5,7 +5,9 @@
  * `run_worker_first` in wrangler.jsonc sends every `/api` path, the access-denied page and the Android asset
  * links file here first, so they never fall through to the app shell.
  *
- * API routes, all behind the Access token check in access.ts:
+ * API routes, all behind the Access token check in access.ts. A request without a valid token gets 401 (the app
+ * asks to sign in again), a valid token for an account that isn't an owner 403 (no access), and a token that
+ * couldn't be checked because the signing keys didn't load 503 (the app retries later):
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
@@ -43,12 +45,16 @@ export const DENIED_PATH = "/access-denied";
 const CONTENT_PREFIX = "/api/content/";
 
 async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
-  const email = await verifyAccess(request, {
+  const access = await verifyAccess(request, {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
     audience: env.ACCESS_AUD,
     ownerEmails: env.OWNER_EMAILS,
   });
-  if (!email) return json(403, { error: "forbidden" });
+  if (!access.ok) {
+    if (access.reason === "unavailable") return json(503, { error: "access_unavailable" });
+    if (access.reason === "not_owner") return json(403, { error: "forbidden" });
+    return json(401, { error: "unauthenticated" });
+  }
 
   const path = url.pathname;
   if (path.startsWith(CONTENT_PREFIX)) {
