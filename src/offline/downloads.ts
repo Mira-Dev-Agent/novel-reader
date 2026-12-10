@@ -159,6 +159,8 @@ interface Job {
   running: boolean;
   /** The novel's download epoch when the request that started the job was made. */
   epoch: number;
+  /** The manifest the job downloads from, so a job stopped by an expired session can be resumed; null if it never ran. */
+  novel: NovelManifest | null;
 }
 
 /** A download request until its setup ends; cancelled by a stop (this tab's delete, or another tab's). */
@@ -524,6 +526,7 @@ export class DownloadManager {
       error: null,
       running: true,
       epoch,
+      novel,
     };
     state.job = job;
     this.emit(slug);
@@ -799,6 +802,23 @@ export class DownloadManager {
     job.total -= 1;
     job.requested = job.requested.filter((r) => r !== id);
     this.emit(slug);
+  }
+
+  /**
+   * Starts again every job of this tab that stopped because the sign-in session had expired, for the chapters
+   * it still asks for; called once the session has been renewed. A job that was cancelled or dismissed is gone
+   * and stays gone, a chapter skipped meanwhile left `requested`, and `download` leaves out chapters stored
+   * since (in this tab or another). The stopped job's error is cleared first: the session problem it shows
+   * is over, and a request that finds nothing left to fetch starts no job to replace it.
+   */
+  resumeSessionStops(): void {
+    for (const [slug, state] of this.novels) {
+      const job = state.job;
+      if (job?.running !== false || job.error !== "session" || job.novel === null) continue;
+      state.job = null;
+      this.emit(slug);
+      void this.download(job.novel, [...job.requested]);
+    }
   }
 
   /** Clears a stopped job's error message. */
@@ -1098,6 +1118,7 @@ function stoppedJob(ids: readonly string[], error: DownloadError): Job {
     running: false,
     // Never runs, so it never writes; no real epoch is negative.
     epoch: -1,
+    novel: null,
   };
 }
 

@@ -40,7 +40,7 @@ import {
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { offlineDb, type OfflineDb } from "@/src/offline/db.ts";
-import { refusalOf } from "@/src/lib/refusal.ts";
+import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
 import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
 import { getDenial } from "@/src/state/denial.ts";
 
@@ -148,7 +148,7 @@ async function fetchText(
   let response: Response;
   try {
     response = await fetch(CONTENT_PATH + key, {
-      headers: { accept: "application/json" },
+      headers: { ...API_HEADERS, accept: "application/json" },
       credentials: "same-origin",
       redirect: "manual",
       signal: deadline,

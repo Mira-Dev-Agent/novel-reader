@@ -241,6 +241,103 @@ describe("DownloadManager", () => {
     }
   });
 
+  it("starts a job stopped by an expired session again once the session is renewed", async () => {
+    const state = { expired: true };
+    const { manager, settled, fetched } = setup((id) =>
+      state.expired && id !== "1"
+        ? Promise.reject(new ContentError("session", "expired"))
+        : Promise.resolve({ ok: true }),
+    );
+    const novel = manifest(["1", "2", "3"].map((id) => chapter(id)));
+    await manager.download(novel, ["1", "2", "3"]);
+    const stopped = await settled();
+    expect(stopped.job?.error).toBe("session");
+    expect(stopped.stored.has("1")).toBe(true);
+    state.expired = false;
+    fetched.length = 0;
+    manager.resumeSessionStops();
+    expect(manager.get("novel").job).toBeNull();
+    await vi.waitFor(() => {
+      expect(manager.get("novel").stored.size).toBe(3);
+    });
+    const done = await settled();
+    expect(done.job).toBeNull();
+    // Chapter 1 was stored before the expiry, so only the rest are fetched again.
+    expect(fetched.some((f) => f.startsWith("1."))).toBe(false);
+  });
+
+  it("leaves cancelled and dismissed jobs, and jobs stopped for other reasons, alone after a renewal", async () => {
+    const reasons = { now: "session" as "session" | "offline" };
+    const { manager, settled, fetched } = setup(() => Promise.reject(new ContentError(reasons.now, "stop")));
+    const novel = manifest([chapter("1"), chapter("2")]);
+
+    await manager.download(novel, ["1", "2"]);
+    await settled();
+    manager.dismiss("novel");
+    fetched.length = 0;
+    manager.resumeSessionStops();
+    await Promise.resolve();
+    expect(fetched).toEqual([]);
+    expect(manager.get("novel").job).toBeNull();
+
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const gated = setup(async () => {
+      await held;
+      throw new ContentError("session", "expired");
+    });
+    await gated.manager.download(novel, ["1", "2"]);
+    gated.manager.cancel("novel");
+    release();
+    await gated.settled();
+    gated.fetched.length = 0;
+    gated.manager.resumeSessionStops();
+    await Promise.resolve();
+    expect(gated.fetched).toEqual([]);
+    expect(gated.manager.get("novel").job).toBeNull();
+
+    reasons.now = "offline";
+    await manager.download(novel, ["1", "2"]);
+    expect((await settled()).job?.error).toBe("offline");
+    fetched.length = 0;
+    manager.resumeSessionStops();
+    await Promise.resolve();
+    expect(fetched).toEqual([]);
+    expect(manager.get("novel").job?.error).toBe("offline");
+  });
+
+  it("resumes only the chapters a stopped job still asks for", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const state = { expired: true };
+    const { manager, settled, fetched } = setup(async (id) => {
+      if (!state.expired) return { ok: true };
+      if (id === "1") await held;
+      throw new ContentError("session", "expired");
+    });
+    const novel = manifest(["1", "2", "3", "4"].map((id) => chapter(id)));
+    await manager.download(novel, ["1", "2", "3", "4"]);
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job?.active.size).toBeGreaterThan(0);
+    });
+    // Taken out of the download before it stopped.
+    manager.skip("novel", "4");
+    release();
+    expect((await settled()).job?.requested).toEqual(["1", "2", "3"]);
+    state.expired = false;
+    fetched.length = 0;
+    manager.resumeSessionStops();
+    await vi.waitFor(() => {
+      expect(manager.get("novel").stored.size).toBe(3);
+    });
+    await settled();
+    expect(fetched.some((f) => f.startsWith("4."))).toBe(false);
+  });
+
   it("takes a single chapter out of a running download, and cancels the rest", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {

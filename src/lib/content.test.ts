@@ -81,6 +81,16 @@ describe("session and network classification", () => {
     expect(getConnection()).toBe("session");
   });
 
+  it("marks its requests as AJAX, so Access answers an expired session with a 401, which counts as expired", async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: "unauthenticated" }, { status: 401 }));
+    const error = await fetchContent("library.json", parseLibrary).catch((e: unknown) => e);
+    expect((error as ContentError).kind).toBe("session");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      headers: { "x-requested-with": "XMLHttpRequest", accept: "application/json" },
+    });
+    expect(getConnection()).toBe("session");
+  });
+
   it("treats the Worker's 403 as no access and sets the denial flag, not an expired session", async () => {
     fetchMock.mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
     await expect(fetchContent("library.json", parseLibrary)).rejects.toMatchObject({ kind: "denied" });

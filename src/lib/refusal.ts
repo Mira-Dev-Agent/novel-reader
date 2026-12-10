@@ -71,3 +71,10 @@ export async function refusalOf(
   }
   return "refused";
 }
+
+/**
+ * Sent with every same-origin API request the app makes with `fetch`. Cloudflare Access treats such a request
+ * as an AJAX call and answers an expired session with a 401 instead of a redirect to its sign-in page, so the
+ * expiry is recognised from a plain status (`sessionExpired` accepts the redirect form too).
+ */
+export const API_HEADERS: Readonly<Record<string, string>> = { "x-requested-with": "XMLHttpRequest" };

@@ -477,6 +477,35 @@ describe("SyncStore sign-in and network failures", () => {
     expect(store.getView().covers).toEqual({ novel: "vol2" });
   });
 
+  it("marks pushes and pulls as AJAX, and drains the kept outbox at once on wake after a renewal", async () => {
+    reportConnection("online");
+    vi.useFakeTimers();
+    const state = { expired: true };
+    const calls: { method: string; headers: unknown }[] = [];
+    const fetchImpl = vi.fn((_path: string, options?: RequestInit) => {
+      calls.push({ method: options?.method ?? "GET", headers: options?.headers });
+      if (state.expired) return Promise.resolve(Response.json({ error: "unauthenticated" }, { status: 401 }));
+      if ((options?.method ?? "GET") === "GET")
+        return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
+      return Promise.resolve(new Response(null, { status: 204 }));
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(getConnection()).toBe("session");
+    });
+    expect(calls).toHaveLength(1);
+    // The session is renewed; the next retry is still a while off, and wake doesn't wait for it.
+    state.expired = false;
+    await store.wake();
+    expect(calls.map((c) => c.method)).toEqual(["PUT", "PUT", "GET"]);
+    for (const call of calls) expect(call.headers).toMatchObject({ "x-requested-with": "XMLHttpRequest" });
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox?: unknown[] };
+    expect(saved.outbox).toHaveLength(0);
+    expect(getConnection()).toBe("online");
+  });
+
   it("records the Worker's 403 as a denial and reports a pull's TypeError as offline", async () => {
     reportConnection("online");
     const forbidden = vi.fn(() => Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 })));

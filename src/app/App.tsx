@@ -10,6 +10,10 @@
  *
  * While the pages show, the Android app's daily update check runs on load and whenever the page becomes
  * visible again (checkDaily itself limits it to once a day, inside the app only).
+ *
+ * It also follows the sign-in session (src/state/session.ts): an expired session is renewed quietly when it
+ * can be, and once it is, the outbox is drained and downloads stopped by the expiry start again (pages retry
+ * their own loads through `useResource`).
  */
 import { useEffect, type ReactNode } from "react";
 import type { Lang, Library } from "@/shared/schema.ts";
@@ -21,8 +25,10 @@ import { loadLibrary } from "@/src/lib/content.ts";
 import { parseRoute, usePath } from "@/src/lib/router.tsx";
 import { DownloadsPage } from "@/src/pages/DownloadsPage/DownloadsPage.tsx";
 import { LibraryPage } from "@/src/pages/LibraryPage/LibraryPage.tsx";
+import { downloads } from "@/src/offline/downloads.ts";
 import { getDenial, useDenied } from "@/src/state/denial.ts";
 import { LibraryContext } from "@/src/state/library.ts";
+import { getSession } from "@/src/state/session.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { Denied } from "@/src/app/Denied.tsx";
 import { Frame } from "@/src/app/Frame.tsx";
@@ -34,6 +40,18 @@ export function App() {
   const view = useView();
   useApplySettings(view.settings);
   useEffect(() => store.start(), []);
+  useEffect(() => {
+    const session = getSession();
+    const stop = session.start();
+    const unsubscribe = session.onRenewed(() => {
+      void store.wake();
+      downloads.resumeSessionStops();
+    });
+    return () => {
+      unsubscribe();
+      stop();
+    };
+  }, []);
   const denied = useDenied();
   useEffect(() => {
     // Also while the denial state is unsure (the record unread or unreadable): an authorised answer unblocks

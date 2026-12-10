@@ -10,6 +10,7 @@
  */
 import type { NovelManifest } from "@/shared/schema.ts";
 import { CONTENT_PATH, coverUrl } from "@/src/lib/content.ts";
+import { API_HEADERS } from "@/src/lib/refusal.ts";
 import { COVERS_CACHE, coverSlug } from "@/src/sw/routing.ts";
 import { EpochChangedError, type OfflineDb } from "@/src/offline/db.ts";
 import { coverLockName, webLocks, type LockManagerLike } from "@/src/offline/locks.ts";
@@ -76,7 +77,12 @@ export function createCoverStore(env: CoverEnv): CoverStore {
         });
         if (cached) continue;
         // The download itself runs outside the lock, so a slow image doesn't hold up a delete.
-        const response = await env.fetch(url, { credentials: "same-origin", redirect: "manual", signal });
+        const response = await env.fetch(url, {
+          headers: { ...API_HEADERS },
+          credentials: "same-origin",
+          redirect: "manual",
+          signal,
+        });
         // Only a real image from this origin is kept, never a sign-in redirect or an error page.
         if (!response.ok || response.type !== "basic") continue;
         const size = (await response.clone().blob()).size;
