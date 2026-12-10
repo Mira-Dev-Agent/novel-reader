@@ -1,4 +1,5 @@
-import type { CSSProperties } from "react";
+import { useContext, type CSSProperties } from "react";
+import { FootnoteContext } from "@/src/components/blocks/anchors.tsx";
 import type { Block, Lang } from "@/shared/schema.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { cx } from "@/src/lib/cx.ts";
@@ -26,6 +27,7 @@ const POST_MARKS: Readonly<
 /** One content block. Leaf pieces never render a BlockView, so the imports stay acyclic. */
 export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
   const t = strings(lang);
+  const footnotes = useContext(FootnoteContext);
   switch (block.t) {
     case "p":
       return (
@@ -115,14 +117,24 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
     case "notes":
       return (
         <div className={styles.notes}>
-          {block.items.map((item, index) => (
-            <div key={index}>
-              {item.n !== undefined && <b>{item.n}</b>}
-              <span>
-                <RichText runs={item.c} />
-              </span>
-            </div>
-          ))}
+          {block.items.map((item, index) => {
+            const n = item.n;
+            // The first entry for a number is the target of its markers, and links back to the first one.
+            const first = n !== undefined && footnotes.first.has(item);
+            return (
+              <div key={index} id={first ? `fn-${String(n)}` : undefined}>
+                {n !== undefined && <b>{n}</b>}
+                <span>
+                  <RichText runs={item.c} />
+                  {first && footnotes.marked.has(n) && (
+                    <a className={styles.fnBack} href={`#fnref-${String(n)}`} aria-label={t.backToText}>
+                      ↩
+                    </a>
+                  )}
+                </span>
+              </div>
+            );
+          })}
         </div>
       );
     case "panel": {

@@ -64,6 +64,15 @@
   --thread-num: #8d8a83;
   --stream-bg: #0f0e0d;
 }
+/* Pressed controls. Derived from the theme's accent colours, so every theme gets its own tints:
+   --press is the background of a pressed plain control (one step stronger than the --accent-soft hover; the
+   accent share is low enough that accent text and icons on it keep a 3:1 contrast in every theme),
+   --press-ink the colour of a pressed filled control or accent text link. */
+:root {
+  --press: color-mix(in srgb, var(--accent) 14%, var(--accent-soft));
+  --press-ink: color-mix(in srgb, var(--accent) 80%, #000);
+  --press-transition: background-color 0.1s ease, color 0.1s ease, border-color 0.1s ease, filter 0.1s ease;
+}
 :root[data-font="sans"] {
   --font-en: "Inter", system-ui, sans-serif;
   --font-ja: "Noto Sans JP", sans-serif;

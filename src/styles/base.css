@@ -11,6 +11,12 @@ body {
   font-family: var(--ui);
   -webkit-text-size-adjust: 100%;
 }
+/* Mobile browsers draw a grey box over a tapped control, ignoring its shape; controls show their own :active
+   state instead. The property is inherited, so setting it on the root covers every link, button, summary and
+   label. */
+:root {
+  -webkit-tap-highlight-color: transparent;
+}
 button {
   font: inherit;
   color: inherit;

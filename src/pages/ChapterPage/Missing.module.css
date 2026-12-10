@@ -12,3 +12,6 @@
   color: var(--accent);
   font-weight: 600;
 }
+.missing a:active {
+  color: var(--press-ink);
+}

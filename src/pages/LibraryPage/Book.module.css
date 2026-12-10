@@ -29,6 +29,10 @@
   cursor: pointer;
   text-decoration: underline;
   text-underline-offset: 3px;
+  transition: var(--press-transition);
+}
+.book .more:active {
+  color: var(--accent);
 }
 .book .more::after {
   content: " ▾";
@@ -73,7 +77,14 @@
   color: inherit;
   transition:
     transform 0.15s ease,
-    box-shadow 0.15s ease;
+    box-shadow 0.15s ease,
+    background-color 0.1s ease,
+    border-color 0.1s ease;
+}
+/* Pressing the card (its title link covers it) tints it; the synopsis toggle and continue link have their own. */
+.book:has(.open:active) {
+  background: color-mix(in srgb, var(--press) 45%, var(--surface));
+  border-color: var(--accent);
 }
 @media (hover: hover) {
   .book:hover {
@@ -128,4 +139,8 @@
   font-weight: 600;
   color: var(--accent);
   text-decoration: none;
+  transition: var(--press-transition);
+}
+.book .continue:active {
+  color: var(--press-ink);
 }

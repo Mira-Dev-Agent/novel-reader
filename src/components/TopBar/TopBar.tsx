@@ -17,16 +17,19 @@ type Title = LibraryEntry["title"];
  * The top bar on every page, above the scrolling content: the site menu button, the app name (a link to the library)
  * and page title, the language switch and the settings button. On chapter pages the novel's titles follow below, one per line.
  *
- * `menu` is page-specific content added to the site menu below its Home and Library links.
+ * `menu` is page-specific content added to the site menu below its Home and Library links; `actions` are
+ * page-specific controls placed before the settings button.
  */
 export function TopBar({
   title,
   menu,
   novel,
   onLang,
+  actions,
 }: {
   title: string;
   menu?: ReactNode;
+  actions?: ReactNode;
   novel?: Title;
   onLang?: (lang: Lang) => void;
 }) {
@@ -80,21 +83,28 @@ export function TopBar({
           )}
           <div className={styles.chapter}>{title}</div>
         </div>
-        <div className={styles.lang} role="group" aria-label={t.language}>
+        {/* One button for both languages: any tap switches to the other one, so the control is a toggle whose
+            accessible name carries the current language. The two labels inside are for sighted users only. */}
+        <button
+          type="button"
+          className={styles.lang}
+          aria-label={t.languageToggle}
+          onClick={() => {
+            setLang(lang === "en" ? "ja" : "en");
+          }}
+        >
           {(["en", "ja"] as const).map((code) => (
-            <button
-              type="button"
+            <span
               key={code}
               lang={code}
-              aria-pressed={lang === code}
-              onClick={() => {
-                if (lang !== code) setLang(code);
-              }}
+              aria-hidden="true"
+              className={lang === code ? styles.active : undefined}
             >
               {code === "en" ? "EN" : "日本語"}
-            </button>
+            </span>
           ))}
-        </div>
+        </button>
+        {actions}
         <IconButton
           ref={settingsButton}
           icon={ICONS.type}

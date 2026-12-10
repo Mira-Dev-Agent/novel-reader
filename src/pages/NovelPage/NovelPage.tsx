@@ -2,6 +2,10 @@
  * A novel's contents page: cover and titles, a start/continue button, synopsis, volume covers (each can be
  * chosen as the novel's cover), the original sources, and the chapter list.
  *
+ * Chapters can be downloaded for offline reading: one at a time or a part at a time from the chapter list, or
+ * all at once from the top bar's download menu. Notices above the list report a running download and offer
+ * updated or newly added chapters.
+ *
  * The chapter list shows a tick beside read chapters. In Edit mode each row gets a checkbox instead of a
  * link; shift-click selects a range, and a bar pinned to the bottom of the screen offers quick selections and
  * marks the selected chapters read or unread.
@@ -15,8 +19,10 @@ import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { cx } from "@/src/lib/cx.ts";
 import { APP_NAME, chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
+import { useNovelDownloads } from "@/src/offline/downloads.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { ChapterList } from "@/src/pages/NovelPage/ChapterList.tsx";
+import { DownloadNotices, NovelDownloadMenu } from "@/src/pages/NovelPage/NovelDownloads.tsx";
 import { SectionHeading } from "@/src/pages/NovelPage/SectionHeading.tsx";
 import { Sources } from "@/src/pages/NovelPage/Sources.tsx";
 import styles from "@/src/pages/NovelPage/NovelPage.module.css";
@@ -27,6 +33,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   const ja = lang === "ja";
   const t = strings(lang);
   const slug = novel.slug;
+  const downloads = useNovelDownloads(slug);
   const marks = view.read[slug] ?? {};
   const currentId = view.current[slug];
   const current = novel.chapters.find((c) => c.id === currentId);
@@ -43,7 +50,9 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   }, [ja, novel.title]);
 
   return (
-    <PageShell bar={<TopBar title={t.contents} />}>
+    <PageShell
+      bar={<TopBar title={t.contents} actions={<NovelDownloadMenu novel={novel} state={downloads} />} />}
+    >
       <section className="page narrow">
         <Link className={styles.back} href="/">
           ← {t.library}
@@ -126,7 +135,8 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
 
         {novel.sources && <Sources novel={novel} lang={lang} />}
 
-        <ChapterList novel={novel} lang={lang} marks={marks} currentId={currentId} />
+        <DownloadNotices novel={novel} state={downloads} />
+        <ChapterList novel={novel} lang={lang} marks={marks} currentId={currentId} downloads={downloads} />
       </section>
     </PageShell>
   );

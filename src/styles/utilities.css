@@ -29,4 +29,8 @@
   color: var(--accent);
   cursor: pointer;
   font-weight: 600;
+  transition: var(--press-transition);
+}
+.pill-button:active {
+  background: var(--press);
 }

@@ -5,6 +5,8 @@ import { parseRoute, routePath } from "@/src/lib/router.tsx";
 describe("parseRoute", () => {
   it.each([
     ["/", { page: "library" }],
+    ["/downloads", { page: "downloads" }],
+    ["/downloads/", { page: "downloads" }],
     ["/sample-novel", { page: "novel", slug: "sample-novel" }],
     ["/sample-novel/", { page: "novel", slug: "sample-novel" }],
     ["/sample-novel/chapters/017-13.5", { page: "chapter", slug: "sample-novel", id: "017-13.5" }],
@@ -18,7 +20,7 @@ describe("parseRoute", () => {
   });
 
   it("round-trips through routePath", () => {
-    for (const path of ["/", "/a-b", "/a-b/chapters/001-prologue"])
+    for (const path of ["/", "/downloads", "/a-b", "/a-b/chapters/001-prologue"])
       expect(routePath(parseRoute(path))).toBe(path);
   });
 });

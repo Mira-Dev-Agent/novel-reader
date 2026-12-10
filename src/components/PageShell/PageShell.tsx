@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { usePath } from "@/src/lib/router.tsx";
+import { Notices } from "@/src/components/Notices/Notices.tsx";
 import { SCROLL_ROOT_ID, saveScroll, savedScroll, setPendingRestore } from "@/src/lib/scroll.ts";
 import styles from "@/src/components/PageShell/PageShell.module.css";
 
@@ -12,7 +13,8 @@ const INPUT_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 
 /**
  * Layout of every page: the top bar fills the top of the window and the page content scrolls in its own area
- * below it, so the bar is never part of the scrolled region and the scrollbar starts under it.
+ * below it, so the bar is never part of the scrolled region and the scrollbar starts under it. App-wide notices
+ * (offline, sign-in expired, update ready) sit between the two.
  *
  * Browsers only remember the document's own scroll position for Back/Forward and reload, so this area keeps
  * its position itself:
@@ -139,6 +141,7 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
   return (
     <div className={styles.shell}>
       {bar}
+      <Notices />
       {/* tabIndex -1: focusable by script and by clicking inside, so it receives keyboard scrolling. */}
       <div id={SCROLL_ROOT_ID} ref={area} className={styles.scroll} tabIndex={-1}>
         {children}

@@ -41,6 +41,8 @@ const en = {
   afterword: "Author's afterword",
   tlNotes: "Translator's notes",
   tlNoteLabel: (n: number) => `Translator's note ${String(n)}`,
+  footnote: (n: number) => `Footnote ${String(n)}`,
+  goToFootnote: "Go to footnote",
   backToText: "Back to text",
   settings: "Reading settings",
   theme: "Theme",
@@ -60,6 +62,7 @@ const en = {
   libraryUnavailable: "Couldn't load the library.",
   siteLinks: "Site",
   language: "Language",
+  languageToggle: "Language: English, switch to Japanese",
   loading: "Loading…",
   loadError: "Couldn't load this page. Check the connection and try again.",
   retry: "Try again",
@@ -75,6 +78,66 @@ const en = {
   readTick: "Read",
   syncFailed: "Couldn't save the read marks. The selection is kept; try again.",
   version: (v: string) => `Version ${v}`,
+  updateReady: "A new version of the app is ready.",
+  reload: "Reload",
+  offlineNotice: "You're offline. Downloaded chapters can still be read.",
+  sessionNotice: "Your sign-in has expired. Downloaded chapters can still be read.",
+  deniedNotice: "This account doesn't have access to the reader. Downloaded chapters can still be read.",
+  denied: "This account doesn't have access to the reader, and this isn't downloaded.",
+  signInAgain: "Sign in again",
+  notDownloaded: "This isn't downloaded, and the app is offline. Connect to the internet to read it.",
+  sessionExpired: "Your sign-in has expired, and this isn't downloaded. Sign in again to read it.",
+  downloads: "Downloads",
+  download: "Download",
+  downloadChapter: (label: string) => `Download ${label}`,
+  downloadingChapter: (label: string) => `Downloading ${label}`,
+  downloadedChapter: (label: string) => `${label}: downloaded`,
+  updateChapter: (label: string) => `${label} was updated. Download the new version`,
+  deleteDownload: "Delete download",
+  updateDownload: "Download the new version",
+  cancelDownload: "Cancel download",
+  partDownloads: (title: string) => `Downloads: ${title}`,
+  partCount: (done: number, total: number) => `${String(done)}/${String(total)} downloaded`,
+  downloadRest: (n: number) => (n === 1 ? "Download 1 chapter" : `Download ${String(n)} chapters`),
+  deleteSome: (n: number) => (n === 1 ? "Delete 1 download" : `Delete ${String(n)} downloads`),
+  stopAndDelete: (n: number) =>
+    n === 1 ? "Stop and delete 1 download" : `Stop and delete ${String(n)} downloads`,
+  novelDownloads: "Download options",
+  downloadAll: (n: number) => `Download all (${String(n)})`,
+  downloadUnread: (n: number) => `Download unread (${String(n)})`,
+  deleteAllDownloads: "Delete all downloads",
+  storedSize: (size: string) => `Stored on this device: ${size}`,
+  downloading: (done: number, total: number) => `Downloading ${String(done)} of ${String(total)}…`,
+  downloadErrors: {
+    quota: "Storage is full. Delete some downloads, then try again.",
+    offline: "The download stopped because the app is offline. Try again to fetch the rest.",
+    session: "The download stopped because your sign-in has expired.",
+    denied: "The download stopped because this account doesn't have access.",
+    storage:
+      "The download stopped because this browser's storage can't be opened (for example, in a private window).",
+    failed: "Some chapters couldn't be downloaded. Try again to fetch them.",
+  },
+  dismiss: "Dismiss",
+  updatedBanner: (n: number) =>
+    n === 1 ? "1 downloaded chapter was updated." : `${String(n)} downloaded chapters were updated.`,
+  update: "Update",
+  newChaptersBanner: (n: number) =>
+    n === 1 ? "1 new chapter in parts you downloaded." : `${String(n)} new chapters in parts you downloaded.`,
+  orphansBanner: (n: number) =>
+    n === 1
+      ? "1 downloaded chapter file is no longer in the contents."
+      : `${String(n)} downloaded chapter files are no longer in the contents.`,
+  remove: "Remove",
+  downloadsSub: "Novels saved on this device for reading offline.",
+  storageUsed: (used: string, quota: string) => `This app uses ${used} of the ${quota} the browser allows.`,
+  noDownloads: "Nothing is downloaded yet. Open a novel and use the download buttons in its chapter list.",
+  novelDownloadSummary: (chapters: number, size: string) =>
+    `${String(chapters)} ${chapters === 1 ? "chapter" : "chapters"} · ${size}`,
+  deleteNovelDownloads: (title: string) => `Delete the downloads of ${title}`,
+  confirmDeleteNovel: (title: string) => `Delete all downloaded chapters of ${title}?`,
+  delete: "Delete",
+  siteDataNote:
+    "Downloads are kept in this browser's storage for this site. Clearing the browser's data for the site, or uninstalling the app, removes them.",
 };
 
 export type Strings = typeof en;
@@ -113,6 +176,8 @@ const ja: Strings = {
   afterword: "後書き",
   tlNotes: "訳注",
   tlNoteLabel: (n: number) => `訳注${String(n)}`,
+  footnote: (n: number) => `脚注${String(n)}`,
+  goToFootnote: "脚注へ",
   backToText: "本文に戻る",
   settings: "表示設定",
   theme: "テーマ",
@@ -132,6 +197,7 @@ const ja: Strings = {
   libraryUnavailable: "ライブラリを読み込めませんでした。",
   siteLinks: "サイト",
   language: "言語",
+  languageToggle: "言語：日本語、英語に切り替え",
   loading: "読み込み中…",
   loadError: "読み込めませんでした。接続を確認してもう一度お試しください。",
   retry: "再試行",
@@ -147,6 +213,61 @@ const ja: Strings = {
   readTick: "既読",
   syncFailed: "既読の保存に失敗しました。選択はそのままです。もう一度お試しください。",
   version: (v: string) => `バージョン ${v}`,
+  updateReady: "アプリの新しいバージョンがあります。",
+  reload: "再読み込み",
+  offlineNotice: "オフラインです。ダウンロード済みの話は読めます。",
+  sessionNotice: "ログインの有効期限が切れました。ダウンロード済みの話は読めます。",
+  deniedNotice: "このアカウントにはアクセス権がありません。ダウンロード済みの話は読めます。",
+  denied: "このアカウントにはアクセス権がなく、この話はダウンロードされていません。",
+  signInAgain: "再ログイン",
+  notDownloaded:
+    "この話はダウンロードされておらず、オフラインです。読むにはインターネットに接続してください。",
+  sessionExpired:
+    "ログインの有効期限が切れ、この話はダウンロードされていません。読むには再ログインしてください。",
+  downloads: "ダウンロード",
+  download: "ダウンロード",
+  downloadChapter: (label: string) => `${label}をダウンロード`,
+  downloadingChapter: (label: string) => `${label}をダウンロード中`,
+  downloadedChapter: (label: string) => `${label}：ダウンロード済み`,
+  updateChapter: (label: string) => `${label}は更新されました。新しい版をダウンロード`,
+  deleteDownload: "ダウンロードを削除",
+  updateDownload: "新しい版をダウンロード",
+  cancelDownload: "ダウンロードを中止",
+  partDownloads: (title: string) => `ダウンロード：${title}`,
+  partCount: (done: number, total: number) => `${String(total)}話中${String(done)}話ダウンロード済み`,
+  downloadRest: (n: number) => `${String(n)}話をダウンロード`,
+  deleteSome: (n: number) => `${String(n)}話のダウンロードを削除`,
+  stopAndDelete: (n: number) => `中止して${String(n)}話のダウンロードを削除`,
+  novelDownloads: "ダウンロードの操作",
+  downloadAll: (n: number) => `すべてダウンロード（${String(n)}）`,
+  downloadUnread: (n: number) => `未読をダウンロード（${String(n)}）`,
+  deleteAllDownloads: "ダウンロードをすべて削除",
+  storedSize: (size: string) => `この端末に保存中：${size}`,
+  downloading: (done: number, total: number) => `ダウンロード中 ${String(done)}/${String(total)}…`,
+  downloadErrors: {
+    quota: "保存容量が足りません。ダウンロードをいくつか削除してから、もう一度お試しください。",
+    offline: "オフラインのためダウンロードが止まりました。もう一度試すと残りを取得します。",
+    session: "ログインの有効期限が切れたため、ダウンロードが止まりました。",
+    denied: "このアカウントにはアクセス権がないため、ダウンロードが止まりました。",
+    storage:
+      "このブラウザの保存領域を開けないため、ダウンロードが止まりました（プライベートウィンドウなど）。",
+    failed: "ダウンロードできなかった話があります。もう一度試すと取得します。",
+  },
+  dismiss: "閉じる",
+  updatedBanner: (n: number) => `ダウンロード済みの${String(n)}話が更新されました。`,
+  update: "更新",
+  newChaptersBanner: (n: number) => `ダウンロードした部分に新しい話が${String(n)}話あります。`,
+  orphansBanner: (n: number) => `目次にない話のファイルが${String(n)}件保存されています。`,
+  remove: "削除",
+  downloadsSub: "オフラインで読むためにこの端末に保存した小説。",
+  storageUsed: (used: string, quota: string) => `このアプリの使用量：${used}（上限 ${quota}）`,
+  noDownloads: "まだ何もダウンロードしていません。小説を開き、目次のダウンロードボタンを使ってください。",
+  novelDownloadSummary: (chapters: number, size: string) => `${String(chapters)}話 · ${size}`,
+  deleteNovelDownloads: (title: string) => `${title}のダウンロードを削除`,
+  confirmDeleteNovel: (title: string) => `${title}のダウンロードをすべて削除しますか？`,
+  delete: "削除",
+  siteDataNote:
+    "ダウンロードはこのブラウザのサイト用ストレージに保存されます。サイトのデータを消去するか、アプリをアンインストールすると削除されます。",
 };
 
 export const strings = (lang: Lang): Strings => (lang === "ja" ? ja : en);
@@ -180,4 +301,17 @@ export function chapterLabel(entry: ChapterEntry, lang: Lang): string {
   const title = chapterTitle(entry, lang);
   if (!entry.no) return title;
   return lang === "ja" ? `${entry.no}話　${title}` : `Chapter ${entry.no}: ${title}`;
+}
+
+/** A storage size for display, e.g. "3.2 MB". */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${String(bytes)} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value < 10 ? value.toFixed(1) : String(Math.round(value))} ${units[unit] ?? ""}`;
 }

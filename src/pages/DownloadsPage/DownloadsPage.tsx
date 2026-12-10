@@ -1,0 +1,102 @@
+/**
+ * The Downloads page: each novel with downloaded chapters, with its chapter count, stored size and a delete
+ * button, then the storage the browser reports for the whole app and a note on how downloads can be lost.
+ * The list is re-read whenever a download changes.
+ */
+import { useEffect, useState } from "react";
+import type { Library } from "@/shared/schema.ts";
+import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
+import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
+import { cx } from "@/src/lib/cx.ts";
+import { APP_NAME, formatBytes, strings } from "@/src/lib/i18n.ts";
+import { Link } from "@/src/lib/router.tsx";
+import { downloads, useDownloadsVersion, type NovelUsage } from "@/src/offline/downloads.ts";
+import { useView } from "@/src/state/store.ts";
+import styles from "@/src/pages/DownloadsPage/DownloadsPage.module.css";
+
+export function DownloadsPage({ library }: { library: Library }) {
+  const lang = useView().settings.lang;
+  const t = strings(lang);
+  const version = useDownloadsVersion();
+  const [usage, setUsage] = useState<NovelUsage[] | null>(null);
+  const [estimate, setEstimate] = useState<{ usage: number; quota: number } | null>(null);
+
+  useEffect(() => {
+    document.title = `${t.downloads} · ${APP_NAME}`;
+  }, [t.downloads]);
+
+  useEffect(() => {
+    let live = true;
+    downloads.usage().then(
+      (list) => {
+        if (live) setUsage(list);
+      },
+      () => {
+        if (live) setUsage([]);
+      },
+    );
+    if ("storage" in navigator && typeof navigator.storage.estimate === "function")
+      navigator.storage.estimate().then(
+        (e) => {
+          if (live) setEstimate({ usage: e.usage ?? 0, quota: e.quota ?? 0 });
+        },
+        () => undefined,
+      );
+    return () => {
+      live = false;
+    };
+  }, [version]);
+
+  const titleOf = (slug: string) => {
+    const entry = library.novels.find((n) => n.slug === slug);
+    return entry ? (lang === "ja" ? entry.title.ja : entry.title.en) : slug;
+  };
+
+  return (
+    <PageShell bar={<TopBar title={t.downloads} />}>
+      <section className={cx("page", "narrow", styles.downloads)}>
+        <h1>{t.downloads}</h1>
+        <p className={styles.sub}>{t.downloadsSub}</p>
+        {usage === null ? (
+          <p className={styles.note}>{t.loading}</p>
+        ) : usage.length === 0 ? (
+          <p className={styles.note}>{t.noDownloads}</p>
+        ) : (
+          <ul className={styles.list}>
+            {usage.map((novel) => {
+              const title = titleOf(novel.slug);
+              return (
+                <li key={novel.slug}>
+                  <div className={styles.info}>
+                    <Link href={`/${novel.slug}`} className={cx(styles.title, lang === "ja" && styles.ja)}>
+                      {title}
+                    </Link>
+                    <span className={styles.meta}>
+                      {t.novelDownloadSummary(novel.chapters, formatBytes(novel.size))}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={styles.delete}
+                    aria-label={t.deleteNovelDownloads(title)}
+                    onClick={() => {
+                      if (confirm(t.confirmDeleteNovel(title))) void downloads.removeAll(novel.slug);
+                    }}
+                  >
+                    {t.delete}
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {estimate && estimate.quota > 0 && (
+          <p className={styles.total}>
+            {t.storageUsed(formatBytes(estimate.usage), formatBytes(estimate.quota))}
+          </p>
+        )}
+        <p className={styles.note}>{t.siteDataNote}</p>
+      </section>
+    </PageShell>
+  );
+}

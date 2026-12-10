@@ -1,22 +1,29 @@
 /**
- * A small history-based router for the three page kinds:
+ * A small history-based router for the page kinds:
  *   /                       library
+ *   /downloads              downloaded novels and storage use
  *   /<slug>                 a novel's contents page
  *   /<slug>/chapters/<id>   a chapter
- * Anything else resolves to the library. In-app links change the address without reloading the page,
- * and Back/Forward re-render from the new address.
+ * Anything else resolves to the library. `downloads` is reserved: a novel with that slug couldn't be reached.
+ * In-app links change the address without reloading the page, and Back/Forward re-render from the new address.
  */
 import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "react";
 import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "@/shared/schema.ts";
 import { endRestore, saveScroll, scrollRoot } from "@/src/lib/scroll.ts";
 
 export type Route =
-  { page: "library" } | { page: "novel"; slug: string } | { page: "chapter"; slug: string; id: string };
+  | { page: "library" }
+  | { page: "downloads" }
+  | { page: "novel"; slug: string }
+  | { page: "chapter"; slug: string; id: string };
+
+export const DOWNLOADS_PATH = "/downloads";
 
 export function parseRoute(pathname: string): Route {
   const parts = pathname.split("/").filter(Boolean).map(safeDecode);
   const [slug, kind, id, ...rest] = parts;
   if (!slug || !SLUG_PATTERN.test(slug) || slug.length > 64) return { page: "library" };
+  if (slug === "downloads" && kind === undefined) return { page: "downloads" };
   if (kind === undefined) return { page: "novel", slug };
   if (
     kind === "chapters" &&
@@ -41,6 +48,8 @@ export function routePath(route: Route): string {
   switch (route.page) {
     case "library":
       return "/";
+    case "downloads":
+      return DOWNLOADS_PATH;
     case "novel":
       return `/${route.slug}`;
     case "chapter":

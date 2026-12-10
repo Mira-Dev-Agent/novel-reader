@@ -89,6 +89,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 async function call(path: string, init: RequestInit & { claims?: Record<string, unknown> | null } = {}) {
@@ -133,6 +134,55 @@ describe("routing", () => {
   });
 });
 
+describe("Android asset links", () => {
+  const PACKAGE = "test.example.reader";
+  const FP_A = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0")).join(":");
+  const FP_B = Array.from({ length: 32 }, () => "AB").join(":");
+  const get = (path = "/.well-known/assetlinks.json", method = "GET") =>
+    worker.fetch(new Request(`https://reader.example.test${path}`, { method }), env);
+
+  it("answers 404 until the package and fingerprints are set", async () => {
+    expect((await get()).status).toBe(404);
+    env.ASSETLINKS_PACKAGE = PACKAGE;
+    expect((await get()).status).toBe(404);
+    env.ASSETLINKS_FINGERPRINTS = "not-a-fingerprint";
+    expect((await get()).status).toBe(404);
+  });
+
+  it("serves the statement as JSON without a token, with every valid fingerprint upper-cased", async () => {
+    env.ASSETLINKS_PACKAGE = PACKAGE;
+    env.ASSETLINKS_FINGERPRINTS = ` ${FP_A} , ${FP_B},bad`;
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(await res.json()).toEqual([
+      {
+        relation: ["delegate_permission/common.handle_all_urls"],
+        target: {
+          namespace: "android_app",
+          package_name: PACKAGE,
+          sha256_cert_fingerprints: [FP_A.toUpperCase(), FP_B],
+        },
+      },
+    ]);
+    const head = await get(undefined, "HEAD");
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+    expect((await get(undefined, "POST")).status).toBe(405);
+  });
+
+  it("never serves the app or anything else under the path", async () => {
+    env.ASSETLINKS_PACKAGE = PACKAGE;
+    env.ASSETLINKS_FINGERPRINTS = FP_B;
+    for (const path of ["/.well-known/assetlinks.json/x", "/.well-known/assetlinks.json/"]) {
+      const res = await get(path);
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toBe("app shell");
+    }
+  });
+});
+
 describe("Access check", () => {
   it.each([
     ["no token", null],
@@ -140,10 +190,26 @@ describe("Access check", () => {
     ["wrong issuer", { ...goodClaims(), iss: "https://evil.example.test" }],
     ["expired", { ...goodClaims(), exp: Math.floor(Date.now() / 1000) - 600 }],
     ["not yet valid", { ...goodClaims(), nbf: Math.floor(Date.now() / 1000) + 600 }],
-    ["not an owner", { ...goodClaims(), email: "someone@example.test" }],
-  ])("refuses a request with %s", async (_name, claims) => {
+  ])("asks for sign-in again on a request with %s", async (_name, claims) => {
     const res = await call("/api/sync", { claims });
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "unauthenticated" });
+  });
+
+  it("refuses a valid token for an account that isn't an owner", async () => {
+    const res = await call("/api/sync", { claims: { ...goodClaims(), email: "someone@example.test" } });
     expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "forbidden" });
+  });
+
+  it("answers 503 when the signing keys can't be fetched, so the app retries", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response("down", { status: 502 })));
+    const res = await call("/api/sync");
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: "access_unavailable" });
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("network")));
+    expect((await call("/api/sync")).status).toBe(503);
   });
 
   it("refuses a token with a tampered payload", async () => {
@@ -154,7 +220,7 @@ describe("Access check", () => {
       new Request("https://reader.example.test/api/sync", { headers: { "cf-access-jwt-assertion": forged } }),
       env,
     );
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
   });
 
   it("accepts an owner email case-insensitively", async () => {
