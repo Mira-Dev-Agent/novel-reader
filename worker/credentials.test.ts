@@ -417,11 +417,22 @@ describe("signer mode", () => {
     it("never send a request whose deadline passed while it was being signed", async () => {
       stalledSigner(0);
       const sign = crypto.subtle.sign.bind(crypto.subtle);
-      vi.spyOn(crypto.subtle, "sign").mockImplementation((...args: Parameters<typeof sign>) => {
-        vi.setSystemTime(Date.now() + SIGNER_TIMEOUT_MS);
-        return sign(...args);
-      });
+      const signSpy = vi
+        .spyOn(crypto.subtle, "sign")
+        .mockImplementation((...args: Parameters<typeof sign>) => {
+          vi.setSystemTime(Date.now() + SIGNER_TIMEOUT_MS);
+          return sign(...args);
+        });
+      const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      // Wraps the routed stub so any network attempt, valid body or not, is counted.
+      const routed = globalThis.fetch;
+      const network = vi.fn(routed);
+      vi.stubGlobal("fetch", network);
       expect((await readCredentials(config, assertion)).ok).toBe(false);
+      // Signing completed, and the request was dropped by the deadline check rather than a signing failure.
+      expect(signSpy).toHaveBeenCalledTimes(1);
+      expect(errors).toHaveBeenCalledWith("Signer: request failed", "TimeoutError");
+      expect(network).not.toHaveBeenCalled();
       expect(signerCalls).toHaveLength(0);
     });
 
