@@ -140,8 +140,12 @@ const EMPTY: NovelDownloads = {
 export class DownloadManager {
   private readonly novels = new Map<string, NovelState>();
   private readonly loads = new Map<string, Promise<NovelState>>();
-  /** Chapters in flight by `slug/id`, each settling once its worker has finished with it. */
-  private readonly inflight = new Map<string, Promise<void>>();
+  /**
+   * Chapters in flight by `slug/id`, each settling once its worker has finished with it. A chapter can be in
+   * flight more than once (cancelled, then downloaded again before the first write ended), so each key holds
+   * every such run.
+   */
+  private readonly inflight = new Map<string, Set<Promise<void>>>();
   private readonly listeners = new Set<() => void>();
   private readonly concurrency: number;
   private persisted = false;
@@ -256,6 +260,8 @@ export class DownloadManager {
       for (const id of wanted) {
         const chapter = byId.get(id);
         if (chapter) job.chapters.set(id, chapter);
+        // A chapter that failed earlier in this job counts again only if it fails again.
+        job.failed.delete(id);
       }
       job.queue.push(...wanted);
       job.requested.push(...wanted);
@@ -305,7 +311,9 @@ export class DownloadManager {
         const finished = new Promise<void>((resolve) => {
           release = resolve;
         });
-        this.inflight.set(key, finished);
+        let runs = this.inflight.get(key);
+        if (!runs) this.inflight.set(key, (runs = new Set()));
+        runs.add(finished);
         this.emit(slug);
         try {
           await this.fetchAndStore(slug, chapter, own.signal);
@@ -326,7 +334,8 @@ export class DownloadManager {
         } finally {
           signal.removeEventListener("abort", forward);
           job.active.delete(id);
-          if (this.inflight.get(key) === finished) this.inflight.delete(key);
+          runs.delete(finished);
+          if (!runs.size && this.inflight.get(key) === runs) this.inflight.delete(key);
           release();
           this.emit(slug);
         }
@@ -339,7 +348,16 @@ export class DownloadManager {
       if (job.error === null && job.failed.size > 0) job.error = "failed";
       // A finished job leaves nothing to show; a cancelled one was already removed by cancel().
       if (job.error === null) state.job = null;
+      if (state.files.size === 0) void this.tidyAfterJob(slug, state);
     }
+    this.emit(slug);
+  }
+
+  /** After a job ends or is cancelled with no chapter of the novel stored, deletes its covers and record. */
+  private async tidyAfterJob(slug: string, state: NovelState): Promise<void> {
+    await this.settle(slug);
+    if (state.files.size > 0 || state.job?.running) return;
+    await this.cleanUpIfEmpty(slug, state);
     this.emit(slug);
   }
 
@@ -402,9 +420,14 @@ export class DownloadManager {
   cancel(slug: string): void {
     const state = this.novels.get(slug);
     if (!state?.job) return;
-    state.job.controller.abort();
-    state.job = null;
+    this.stopJob(state);
     this.emit(slug);
+    void this.tidyAfterJob(slug, state);
+  }
+
+  private stopJob(state: NovelState): void {
+    state.job?.controller.abort();
+    state.job = null;
   }
 
   /** Takes one chapter out of a running download: drops it from the queue, or stops it if in flight. */
@@ -434,7 +457,7 @@ export class DownloadManager {
     const keys = ids
       ? ids.map((id) => inflightKey(slug, id))
       : [...this.inflight.keys()].filter((key) => key.startsWith(inflightKey(slug, "")));
-    await Promise.all(keys.map((key) => this.inflight.get(key) ?? Promise.resolve()));
+    await Promise.all(keys.flatMap((key) => [...(this.inflight.get(key) ?? [])]));
   }
 
   /**
@@ -493,9 +516,11 @@ export class DownloadManager {
     const job = state.job;
     if (job?.running) {
       if (job.queue.length > 0 || job.active.size > 0) return;
-      this.cancel(slug);
+      this.stopJob(state);
     }
     await this.stopSaving(state);
+    // A download may have started meanwhile; it keeps what it saves.
+    if (state.files.size > 0 || state.job?.running) return;
     await this.options.deleteCovers(slug).catch(() => undefined);
     try {
       await this.options.db.deleteNovel(slug);
@@ -512,10 +537,13 @@ export class DownloadManager {
    * and covers still being written are waited for, so nothing is stored after the delete.
    */
   async removeAll(slug: string): Promise<void> {
-    this.cancel(slug);
-    // Stopped before anything is awaited, so no cover is written after this call. A novel not loaded yet
-    // has nothing being saved.
+    // Stopped before anything is awaited, so no chapter or cover is written after this call. A novel not
+    // loaded yet has nothing running.
     const known = this.novels.get(slug);
+    if (known?.job) {
+      this.stopJob(known);
+      this.emit(slug);
+    }
     const stopping = known ? this.stopSaving(known) : Promise.resolve();
     const state = await this.load(slug);
     await this.settle(slug);

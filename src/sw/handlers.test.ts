@@ -103,6 +103,27 @@ describe("cover", () => {
     expect(await covers.entries.get(COVER)?.text()).toBe("new");
   });
 
+  it("doesn't write a cover back that was deleted while the fresh copy arrived", async () => {
+    let finish: () => void = () => undefined;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("new"));
+        finish = () => {
+          controller.close();
+        };
+      },
+    });
+    const fresh = new Response(body, { status: 200 });
+    Object.defineProperty(fresh, "type", { value: "basic" });
+    const covers = memoryCache({ [COVER]: image("old") });
+    const work: Promise<unknown>[] = [];
+    await setup(() => Promise.resolve(fresh), { covers }).cover(coverRequest(), (w) => work.push(w));
+    covers.entries.delete(COVER);
+    finish();
+    await Promise.all(work);
+    expect(covers.entries.has(COVER)).toBe(false);
+  });
+
   it("doesn't add covers that were never downloaded", async () => {
     const covers = memoryCache();
     await run(() => Promise.resolve(image("new")), covers);

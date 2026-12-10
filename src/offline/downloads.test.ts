@@ -315,6 +315,88 @@ describe("DownloadManager", () => {
     expect(listCovers).not.toHaveBeenCalled();
   });
 
+  it("counts a failed chapter asked for again during the same download only if it fails again", async () => {
+    let attempts = 0;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { manager, settled } = setup(async (id) => {
+      if (id === "1" && ++attempts <= 2) throw new ContentError("failed", "HTTP 502");
+      if (id === "2") await gate;
+      return {};
+    });
+    const novel = manifest([chapter("1"), chapter("2")]);
+    await manager.download(novel, ["1", "2"]);
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job?.failed).toBe(1);
+    });
+    await manager.download(novel, ["1"]);
+    expect(manager.get("novel").job?.failed).toBe(0);
+    release();
+    const state = await settled();
+    expect(state.job).toBeNull();
+    expect(state.stored.size).toBe(2);
+  });
+
+  it("waits for every write of a chapter before deleting it, even one from a cancelled download", async () => {
+    const { manager, db, settled } = setup();
+    const gates: (() => void)[] = [];
+    const put = db.putChapter.bind(db);
+    vi.spyOn(db, "putChapter").mockImplementation(async (slug, id, files) => {
+      await new Promise<void>((resolve) => gates.push(resolve));
+      return put(slug, id, files);
+    });
+    const novel = manifest([chapter("1")]);
+    await manager.download(novel, ["1"]);
+    await vi.waitFor(() => {
+      expect(gates).toHaveLength(1);
+    });
+    manager.cancel("novel");
+    await manager.download(novel, ["1"]);
+    await vi.waitFor(() => {
+      expect(gates).toHaveLength(2);
+    });
+    const removing = manager.remove(novel, ["1"]);
+    gates[1]?.();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    gates[0]?.();
+    await removing;
+    await settled();
+    expect(await db.getChapterData("novel", "1", "en")).toBeUndefined();
+    expect(manager.get("novel").stored.has("1")).toBe(false);
+  });
+
+  it("deletes the covers and record when a download ends or is cancelled with nothing stored", async () => {
+    for (const ending of ["failed", "cancelled"] as const) {
+      const deleteCovers = vi.fn(() => Promise.resolve());
+      let release: () => void = () => undefined;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const { manager, db, settled } = setup(
+        async () => {
+          await gate;
+          throw new ContentError("failed", "HTTP 502");
+        },
+        undefined,
+        { deleteCovers, saveNovel: () => db.putCover({ slug: "novel", key: "vol1", size: 50 }) },
+      );
+      await manager.download(manifest([chapter("1")]), ["1"], { novel: true });
+      await vi.waitFor(async () => {
+        expect(await db.listCovers("novel")).toHaveLength(1);
+      });
+      if (ending === "cancelled") manager.cancel("novel");
+      release();
+      await settled();
+      await vi.waitFor(async () => {
+        expect(deleteCovers).toHaveBeenCalledWith("novel");
+        expect(await db.getNovel("novel")).toBeUndefined();
+        expect(await db.listCovers("novel")).toEqual([]);
+      });
+    }
+  });
+
   it("records whole downloads and forgets a part once one of its chapters is deleted", async () => {
     const { manager, settled } = setup();
     const novel = manifest(

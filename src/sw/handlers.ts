@@ -66,12 +66,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
       );
       if (response !== "timeout") {
         if (response.ok && response.type === "basic") {
-          const copy = response.clone();
-          waitUntil(
-            cache.match(key).then(async (stored) => {
-              if (stored) await cache.put(key, copy);
-            }),
-          );
+          waitUntil(refresh(cache, key, response.clone()));
           return response;
         }
         if (response.status === 404) return response;
@@ -81,6 +76,20 @@ export function createHandlers(env: HandlerEnv): Handlers {
       // Offline: use the stored copy below.
     }
     return (await cache.match(key)) ?? Response.error();
+  }
+
+  /**
+   * Replaces a downloaded cover with a fresh copy. The body is read before checking that the cover is still
+   * stored, so the check and the write follow each other directly: a cover deleted while the image was still
+   * arriving isn't written back.
+   */
+  async function refresh(cache: CacheLike, key: string, copy: Response): Promise<void> {
+    const body = await copy.blob();
+    if (!(await cache.match(key))) return;
+    await cache.put(
+      key,
+      new Response(body, { status: copy.status, statusText: copy.statusText, headers: copy.headers }),
+    );
   }
 
   return { navigation, cover };
