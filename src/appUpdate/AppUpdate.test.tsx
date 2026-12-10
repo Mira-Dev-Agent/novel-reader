@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
@@ -18,6 +18,8 @@ import { Denial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { store } from "@/src/state/store.ts";
 
 const t = strings("en");
+// Text queries match the visible notices; the Settings row's screen-reader announcer repeats their text.
+configure({ defaultIgnore: "script, style, [data-announcer]" });
 const APK_A = new Uint8Array([1, 2, 3, 4]);
 const APK_B = new Uint8Array([5, 6, 7, 8, 9]);
 const APK_C = new Uint8Array([3, 3, 3]);
@@ -349,6 +351,9 @@ describe("Settings app row", () => {
     setAppHint({ version: "1.0.0", code: 10000 });
     render(<SheetHarness />);
     await flush();
+    // The sheet's announcer is mounted and empty before the check, then reads out the prompt.
+    const announcer = () => document.querySelector("[role=dialog] [role=status]");
+    expect(announcer()?.textContent).toBe("");
     const check = screen.getByRole("button", { name: t.checkForAppUpdate });
     check.focus();
     press(check);
@@ -359,6 +364,8 @@ describe("Settings app row", () => {
     // One prompt, inside the sheet, since the open sheet covers the bar under the top bar.
     expect(screen.getAllByText(t.appUpdateTitle("1.1.0"))).toHaveLength(1);
     expect(sheetDialog()?.contains(screen.getByText(t.appUpdateTitle("1.1.0")))).toBe(true);
+    expect(announcer()?.textContent).toBe(`${t.appUpdateTitle("1.1.0")} ${t.appUpdateConfirm}`);
+    expect(document.querySelectorAll("[role=dialog] [role=status]")).toHaveLength(1);
     press(screen.getByRole("button", { name: t.update }));
     await flush();
     expect(saved).toEqual(["library-1.1.0.apk"]);

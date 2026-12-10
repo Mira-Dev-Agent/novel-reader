@@ -64,25 +64,42 @@ export function hasAppUpdateNotice({ phase, offer, message }: ReturnType<typeof 
 }
 
 /**
+ * The text a screen reader announces for the Android app update state: the running step, the offer, or the
+ * result; empty when there is nothing to show.
+ */
+export function appUpdateAnnouncement(
+  t: Strings,
+  { phase, offer, message }: ReturnType<typeof useAppUpdate>,
+): string {
+  if (phase !== null) return t.appUpdatePhases[phase];
+  const parts: string[] = [];
+  if (offer?.style === "notice") parts.push(t.appUpdateAvailable(offer.manifest.version));
+  if (offer?.style === "prompt") parts.push(t.appUpdateTitle(offer.manifest.version), t.appUpdateConfirm);
+  if (message) parts.push(messageText(t, message));
+  return parts.join(" ");
+}
+
+/**
  * The Android app update notices. `inSheet` renders them as a block inside the Settings sheet's Android app
- * row rather than as rows of the bar under the top bar.
+ * row rather than as rows of the bar under the top bar. In the sheet the rows aren't live regions themselves:
+ * the row's own persistent announcer (AppRow) reads out their text, so nothing is announced twice.
  */
 export function AppUpdateNotices({ t, inSheet = false }: { t: Strings; inSheet?: boolean }) {
-  if (!inSheet) return <AppUpdateRows t={t} />;
+  if (!inSheet) return <AppUpdateRows t={t} live />;
   return (
-    // A live region, so a result arriving while focus stays on Check for app update is announced.
-    <div className={styles.inSheet} aria-live="polite">
-      <AppUpdateRows t={t} />
+    <div className={styles.inSheet}>
+      <AppUpdateRows t={t} live={false} />
     </div>
   );
 }
 
-function AppUpdateRows({ t }: { t: Strings }) {
+function AppUpdateRows({ t, live }: { t: Strings; live: boolean }) {
   const { phase, offer, message } = useAppUpdate();
+  const status = live ? "status" : undefined;
   const titleId = useId();
   if (phase !== null)
     return (
-      <div className={styles.notice} role="status">
+      <div className={styles.notice} role={status}>
         <span>{t.appUpdatePhases[phase]}</span>
       </div>
     );
@@ -92,7 +109,7 @@ function AppUpdateRows({ t }: { t: Strings }) {
   return (
     <>
       {offer?.style === "notice" && (
-        <div className={styles.notice} role="status">
+        <div className={styles.notice} role={status}>
           <span>{t.appUpdateAvailable(offer.manifest.version)}</span>
           <span className={styles.actions}>
             <button type="button" onClick={update}>
@@ -123,7 +140,7 @@ function AppUpdateRows({ t }: { t: Strings }) {
         </div>
       )}
       {message && (
-        <div className={styles.notice} role="status">
+        <div className={styles.notice} role={status}>
           <span>{messageText(t, message)}</span>
           <button type="button" className={styles.secondary} onClick={dismissMessage}>
             {t.dismiss}

@@ -2,7 +2,11 @@ import { useEffect } from "react";
 import { getAppHint } from "@/src/appUpdate/hint.ts";
 import { canDownload, checkNow, downloadLatest, loadLatest, useAppUpdate } from "@/src/appUpdate/state.ts";
 import type { Strings } from "@/src/lib/i18n.ts";
-import { AppUpdateNotices, hasAppUpdateNotice } from "@/src/components/Notices/Notices.tsx";
+import {
+  AppUpdateNotices,
+  appUpdateAnnouncement,
+  hasAppUpdateNotice,
+} from "@/src/components/Notices/Notices.tsx";
 import styles from "@/src/components/SettingsSheet/SettingsSheet.module.css";
 
 /**
@@ -73,6 +77,11 @@ export function AppRow({ open, t }: { open: boolean; t: Strings }) {
         )}
       </div>
       {open && hasAppUpdateNotice(appUpdate) && <AppUpdateNotices t={t} inSheet />}
+      {/* Always mounted and empty until there is something to say, so screen readers announce each change
+          (a live region added together with its first text may not be). Holds no controls. */}
+      <p className={styles.visuallyHidden} role="status" data-announcer="">
+        {open ? appUpdateAnnouncement(t, appUpdate) : ""}
+      </p>
     </div>
   );
 }
