@@ -23,8 +23,14 @@
  * persistent, so it isn't cleared under storage pressure; downloading doesn't wait for the answer.
  *
  * Deleting chapters first takes them out of a running job and waits for any of them still being written, so
- * nothing finishes storing after it was deleted. When the last chapter of a novel goes, its covers and
- * download record go with it.
+ * nothing finishes storing after it was deleted. When the last chapter of a novel goes, its cover records and
+ * download record go with it (`deleteNovelIfEmpty`, which re-counts the stored chapters in the same
+ * transaction, so a tab that hasn't seen another tab's new chapters can't delete what that tab still uses).
+ * That automatic clean-up never touches the cached cover images themselves.
+ *
+ * Tabs keep each other current over a BroadcastChannel: after storing or deleting anything for a novel, a tab
+ * posts the novel's slug, and every other tab re-reads that novel's stored chapters, sizes and whole-download
+ * flags from the database. A running job stays as it is; only what is stored is re-read.
  */
 import { useSyncExternalStore } from "react";
 import { chapterGroups, chapterKey, manifestKey, parseChapter } from "@/shared/content.ts";
@@ -86,8 +92,21 @@ export interface DownloadOptions {
   persist: () => Promise<void>;
   /** Drops a chapter file from any in-memory cache once a new copy is stored. */
   forget?: (slug: string, id: string, lang: Lang) => void;
+  /** Messages to and from the app's other tabs; null (or absent) for none. */
+  channel?: DownloadChannel | null;
   concurrency?: number;
 }
+
+/** Messages between tabs about a novel's downloads. */
+export type DownloadMessage = { type: "changed"; slug: string };
+
+/** A channel to the app's other tabs: `post` reaches every other tab, never this one. */
+export interface DownloadChannel {
+  post: (message: DownloadMessage) => void;
+  listen: (handler: (message: DownloadMessage) => void) => void;
+}
+
+const CHANNEL_NAME = "novel-reader-downloads";
 
 interface FileInfo {
   rev: string | null;
@@ -126,6 +145,19 @@ interface NovelState {
   job: Job | null;
   savings: Set<Saving>;
   view: NovelDownloads;
+  /** Moves on every change this tab makes to `files`, `coverSize` or the flags; see `reload`. */
+  revision: number;
+  /** The re-read from the database that is running, if any; `reloadAgain` asks it to read once more. */
+  reloading: Promise<void> | null;
+  reloadAgain: boolean;
+}
+
+/** What the database holds for one novel. */
+interface StoredState {
+  files: Map<string, Map<Lang, FileInfo>>;
+  coverSize: number;
+  wholeNovel: boolean;
+  wholeParts: string[];
 }
 
 const EMPTY: NovelDownloads = {
@@ -154,6 +186,76 @@ export class DownloadManager {
 
   constructor(private readonly options: DownloadOptions) {
     this.concurrency = options.concurrency ?? 3;
+    options.channel?.listen((message) => {
+      void this.reload(message.slug);
+    });
+  }
+
+  /** Tells the other tabs that what is stored for a novel changed. */
+  private announce(slug: string): void {
+    try {
+      this.options.channel?.post({ type: "changed", slug });
+    } catch {
+      // A closed channel only means other tabs refresh later (on their next load of the novel).
+    }
+  }
+
+  /** Reads a novel's stored chapters, cover sizes and whole-download flags. */
+  private async readStored(slug: string): Promise<StoredState> {
+    const [meta, record, covers] = await Promise.all([
+      this.options.db.listChapterMeta(slug),
+      this.options.db.getNovel(slug),
+      this.options.db.listCovers(slug),
+    ]);
+    const files = new Map<string, Map<Lang, FileInfo>>();
+    for (const m of meta) addFile(files, m);
+    return {
+      files,
+      coverSize: covers.reduce((sum, c) => sum + c.size, 0),
+      wholeNovel: record?.wholeNovel ?? false,
+      wholeParts: [...(record?.wholeParts ?? [])],
+    };
+  }
+
+  /**
+   * Re-reads a loaded novel's stored state from the database in place, keeping its job and savings; a
+   * novel this tab hasn't loaded is read fresh on its first use anyway.
+   *
+   * A change this tab makes while the read is running may or may not be in what the read returns, so when
+   * `revision` moved during the read, the result is dropped and the read runs again. Calls made while a
+   * read runs are folded into one more read after it, and settle together with it.
+   */
+  private reload(slug: string): Promise<void> {
+    const state = this.novels.get(slug);
+    if (!state || state.unavailable) return Promise.resolve();
+    if (state.reloading) {
+      state.reloadAgain = true;
+      return state.reloading;
+    }
+    const reading = (async () => {
+      try {
+        do {
+          state.reloadAgain = false;
+          const before = state.revision;
+          const stored = await this.readStored(slug);
+          if (state.revision !== before) {
+            state.reloadAgain = true;
+            continue;
+          }
+          state.files = stored.files;
+          state.coverSize = stored.coverSize;
+          state.wholeNovel = stored.wholeNovel;
+          state.wholeParts = stored.wholeParts;
+        } while (state.reloadAgain);
+      } catch (error) {
+        console.warn("Couldn't re-read the downloads", error);
+      } finally {
+        state.reloading = null;
+      }
+      this.emit(slug);
+    })();
+    state.reloading = reading;
+    return reading;
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -194,17 +296,12 @@ export class DownloadManager {
           job: null,
           savings: new Set(),
           view: EMPTY,
+          revision: 0,
+          reloading: null,
+          reloadAgain: false,
         };
         try {
-          const [meta, record, covers] = await Promise.all([
-            this.options.db.listChapterMeta(slug),
-            this.options.db.getNovel(slug),
-            this.options.db.listCovers(slug),
-          ]);
-          for (const m of meta) addFile(state.files, m);
-          state.coverSize = covers.reduce((sum, c) => sum + c.size, 0);
-          state.wholeNovel = record?.wholeNovel ?? false;
-          state.wholeParts = [...(record?.wholeParts ?? [])];
+          Object.assign(state, await this.readStored(slug));
         } catch (error) {
           // Without a database nothing is stored; download() reports it instead of fetching.
           console.warn("Couldn't read the downloads", error);
@@ -405,12 +502,16 @@ export class DownloadManager {
     const langs = new Map(state.files.get(chapter.id));
     for (const file of files) langs.set(file.lang, { rev: file.rev, size: file.size });
     state.files.set(chapter.id, langs);
+    state.revision += 1;
+    this.announce(slug);
   }
 
   private async refreshCovers(slug: string, state: NovelState): Promise<void> {
     try {
       state.coverSize = (await this.options.db.listCovers(slug)).reduce((sum, c) => sum + c.size, 0);
+      state.revision += 1;
       this.emit(slug);
+      this.announce(slug);
     } catch {
       // Sizes stay as they were.
     }
@@ -481,6 +582,7 @@ export class DownloadManager {
     await this.saveRecord(slug, state);
     await this.cleanUpIfEmpty(slug, state);
     this.emit(slug);
+    this.announce(slug);
   }
 
   /** Deletes single files, such as files the manifest no longer lists. */
@@ -489,6 +591,7 @@ export class DownloadManager {
     await this.deleteFiles(slug, state, files);
     await this.cleanUpIfEmpty(slug, state);
     this.emit(slug);
+    this.announce(slug);
   }
 
   private async deleteFiles(
@@ -497,6 +600,7 @@ export class DownloadManager {
     files: readonly { id: string; lang: Lang }[],
   ): Promise<void> {
     if (files.length) await this.options.db.deleteChapters(slug, files);
+    state.revision += 1;
     for (const { id, lang } of files) {
       const langs = state.files.get(id);
       if (!langs) continue;
@@ -508,8 +612,15 @@ export class DownloadManager {
   }
 
   /**
-   * Once a novel has no chapters stored, deletes its covers and download record too. A download still
-   * fetching chapters keeps them; one left with nothing to fetch is stopped, and cover saving is stopped too.
+   * Once this tab sees no chapters of a novel stored, deletes its cover records and download record too. A
+   * download still fetching chapters keeps them; one left with nothing to fetch is stopped, and cover saving
+   * is stopped too.
+   *
+   * This tab's list may be out of date (another tab may have stored chapters since it was read), so the
+   * delete goes through `deleteNovelIfEmpty`, which counts the stored chapters again in its own transaction
+   * and deletes nothing if there are any. The state is then read back from the database, so a tab that was
+   * out of date shows the other tab's chapters. Cached cover images are left in place: deleting them here
+   * could race with another tab or the service worker saving one, and "Clear unused covers" removes them.
    */
   private async cleanUpIfEmpty(slug: string, state: NovelState): Promise<void> {
     if (state.files.size > 0) return;
@@ -521,15 +632,13 @@ export class DownloadManager {
     await this.stopSaving(state);
     // A download may have started meanwhile; it keeps what it saves.
     if (state.files.size > 0 || state.job?.running) return;
-    await this.options.deleteCovers(slug).catch(() => undefined);
     try {
-      await this.options.db.deleteNovel(slug);
+      await this.options.db.deleteNovelIfEmpty(slug);
     } catch (error) {
       console.warn("Couldn't delete the download record", error);
     }
-    state.coverSize = 0;
-    state.wholeNovel = false;
-    state.wholeParts = [];
+    state.revision += 1;
+    await this.reload(slug);
   }
 
   /**
@@ -554,7 +663,9 @@ export class DownloadManager {
     state.coverSize = 0;
     state.wholeNovel = false;
     state.wholeParts = [];
+    state.revision += 1;
     this.emit(slug);
+    this.announce(slug);
   }
 
   /** Stored chapters and bytes per novel that has anything downloaded. */
@@ -581,6 +692,7 @@ export class DownloadManager {
   }
 
   private async saveRecord(slug: string, state: NovelState): Promise<void> {
+    state.revision += 1;
     try {
       await this.options.db.putNovel({
         slug,
@@ -682,7 +794,33 @@ export const downloads = new DownloadManager({
   deleteCovers: (slug) => deleteCovers(slug, offlineDb),
   persist: requestPersistence,
   forget: forgetChapter,
+  channel: broadcastChannel(),
 });
+
+/** The BroadcastChannel to other tabs, or null where there is none. */
+function broadcastChannel(): DownloadChannel | null {
+  if (typeof BroadcastChannel === "undefined") return null;
+  const channel = new BroadcastChannel(CHANNEL_NAME);
+  return {
+    post: (message) => {
+      channel.postMessage(message);
+    },
+    listen: (handler) => {
+      channel.addEventListener("message", (event: MessageEvent<unknown>) => {
+        const message = parseMessage(event.data);
+        if (message) handler(message);
+      });
+    },
+  };
+}
+
+/** Checks a message from another tab, which may run an older or newer build. */
+function parseMessage(data: unknown): DownloadMessage | null {
+  if (typeof data !== "object" || data === null) return null;
+  const { type, slug } = data as { type?: unknown; slug?: unknown };
+  if (type === "changed" && typeof slug === "string") return { type, slug };
+  return null;
+}
 
 /** A novel's downloads, re-rendering when they change. */
 export function useNovelDownloads(slug: string): NovelDownloads {

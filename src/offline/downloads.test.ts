@@ -4,7 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_VERSION, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
 import { ContentError } from "@/src/lib/content.ts";
 import { OfflineDb, StorageUnavailableError, openDatabase } from "@/src/offline/db.ts";
-import { DownloadManager, type DownloadOptions, type NovelDownloads } from "@/src/offline/downloads.ts";
+import {
+  DownloadManager,
+  type DownloadChannel,
+  type DownloadMessage,
+  type DownloadOptions,
+  type NovelDownloads,
+} from "@/src/offline/downloads.ts";
 import { summarize } from "@/src/offline/status.ts";
 
 const chapter = (id: string, rev?: string): ChapterEntry => ({
@@ -26,6 +32,33 @@ const manifest = (chapters: ChapterEntry[], parts?: NovelManifest["parts"]): Nov
 });
 
 type Fetcher = (id: string, lang: Lang) => Promise<unknown>;
+
+/** A stand-in for BroadcastChannel between managers in one test: each one hears the others, never itself. */
+function channelBus() {
+  const handlers = new Set<{ handler: ((message: DownloadMessage) => void) | null }>();
+  return (): DownloadChannel => {
+    const own: { handler: ((message: DownloadMessage) => void) | null } = { handler: null };
+    handlers.add(own);
+    return {
+      post: (message) => {
+        for (const other of handlers)
+          if (other !== own)
+            queueMicrotask(() => {
+              other.handler?.(message);
+            });
+      },
+      listen: (handler) => {
+        own.handler = handler;
+      },
+    };
+  };
+}
+
+/** Two connections to one database, like two tabs of the app. */
+function sharedDb() {
+  const factory = new IDBFactory();
+  return () => new OfflineDb(() => openDatabase(factory, "shared"));
+}
 
 function setup(
   fetcher: Fetcher = () => Promise.resolve({ ok: true }),
@@ -265,7 +298,7 @@ describe("DownloadManager", () => {
     expect(await db.getChapterData("novel", "2", "en")).toBeDefined();
   });
 
-  it("deletes the covers and download record along with the last chapter", async () => {
+  it("deletes the cover records and download record along with the last chapter, leaving cached images", async () => {
     const deleteCovers = vi.fn(() => Promise.resolve());
     const { manager, db, settled } = setup(undefined, undefined, {
       deleteCovers,
@@ -280,7 +313,8 @@ describe("DownloadManager", () => {
     await manager.remove(novel, ["1"]);
     expect(deleteCovers).not.toHaveBeenCalled();
     await manager.remove(novel, ["2"]);
-    expect(deleteCovers).toHaveBeenCalledWith("novel");
+    // Cached images are only removed by an explicit delete or "Clear unused covers".
+    expect(deleteCovers).not.toHaveBeenCalled();
     expect(await db.getNovel("novel")).toBeUndefined();
     expect(await db.listCovers("novel")).toEqual([]);
     expect(manager.get("novel")).toMatchObject({ size: 0, wholeNovel: false });
@@ -367,7 +401,7 @@ describe("DownloadManager", () => {
     expect(manager.get("novel").stored.has("1")).toBe(false);
   });
 
-  it("deletes the covers and record when a download ends or is cancelled with nothing stored", async () => {
+  it("deletes the cover records and record when a download ends or is cancelled with nothing stored", async () => {
     for (const ending of ["failed", "cancelled"] as const) {
       const deleteCovers = vi.fn(() => Promise.resolve());
       let release: () => void = () => undefined;
@@ -390,10 +424,10 @@ describe("DownloadManager", () => {
       release();
       await settled();
       await vi.waitFor(async () => {
-        expect(deleteCovers).toHaveBeenCalledWith("novel");
         expect(await db.getNovel("novel")).toBeUndefined();
         expect(await db.listCovers("novel")).toEqual([]);
       });
+      expect(deleteCovers).not.toHaveBeenCalled();
     }
   });
 
@@ -437,5 +471,64 @@ describe("DownloadManager", () => {
       expect(manager.get("novel")).toMatchObject({ loaded: true, size: 7, wholeNovel: true });
     });
     expect(manager.get("novel").stored.get("1")).toEqual({ en: "x" });
+  });
+
+  it("keeps another tab's chapter when deleting what this tab thought was the last one", async () => {
+    const connect = sharedDb();
+    const a = setup(undefined, connect());
+    const b = setup(undefined, connect());
+    const novel = manifest([chapter("1"), chapter("2")]);
+    await a.manager.download(novel, ["1"], { novel: true });
+    await a.settled();
+    // Tab B stores chapter 2; tab A, with no channel between them, still believes only chapter 1 is stored.
+    await b.manager.download(novel, ["2"]);
+    await b.settled();
+    expect([...a.manager.get("novel").stored.keys()]).toEqual(["1"]);
+
+    await a.manager.remove(novel, ["1"]);
+    expect(await b.db.getChapterData("novel", "2", "en")).toBeDefined();
+    // The download record isn't deleted while chapter 2 is stored, and tab A now shows chapter 2.
+    expect(await a.db.getNovel("novel")).toBeDefined();
+    expect([...a.manager.get("novel").stored.keys()]).toEqual(["2"]);
+  });
+
+  it("refreshes other tabs when chapters are stored or deleted, keeping their running jobs", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const a = setup(
+      async (id) => {
+        if (id === "3") await gate;
+        return {};
+      },
+      connect(),
+      { channel: bus() },
+    );
+    const b = setup(undefined, connect(), { channel: bus() });
+    const novel = manifest([chapter("1"), chapter("2"), chapter("3")]);
+    await a.manager.download(novel, ["3"]);
+    await vi.waitFor(() => {
+      expect(a.manager.get("novel").job?.active.has("3")).toBe(true);
+    });
+    await b.manager.download(novel, ["1", "2"]);
+    await b.settled();
+    await vi.waitFor(() => {
+      expect([...a.manager.get("novel").stored.keys()].sort()).toEqual(["1", "2"]);
+    });
+    expect(a.manager.get("novel").job?.running).toBe(true);
+
+    await b.manager.remove(novel, ["1"]);
+    await vi.waitFor(() => {
+      expect([...a.manager.get("novel").stored.keys()]).toEqual(["2"]);
+    });
+    release();
+    const state = await a.settled();
+    expect([...state.stored.keys()].sort()).toEqual(["2", "3"]);
+    await vi.waitFor(() => {
+      expect([...b.manager.get("novel").stored.keys()].sort()).toEqual(["2", "3"]);
+    });
   });
 });

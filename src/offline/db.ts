@@ -281,6 +281,31 @@ export class OfflineDb {
     });
   }
 
+  /**
+   * Deletes a novel's cover records and whole-download record, but only if it has no chapter stored; returns
+   * whether it did. Chapters are never deleted here.
+   *
+   * The count and the deletes run in one readwrite transaction whose scope includes both chapter stores.
+   * IndexedDB runs readwrite transactions with overlapping scopes one after another, across tabs too, so a
+   * chapter another tab stores either commits before the count (and is counted, keeping the records) or
+   * starts after the deletes have committed. A tab whose own list of the novel's chapters is out of date
+   * therefore can't remove what another tab still uses.
+   */
+  async deleteNovelIfEmpty(slug: string): Promise<boolean> {
+    let deleted = false;
+    await this.write(["chapterMeta", "chapterData", "covers", "novels"], (tx) => {
+      const count = tx.objectStore("chapterMeta").count(novelRange(slug));
+      // Requests made in a success callback keep the transaction open, so the deletes join it.
+      count.onsuccess = () => {
+        if (count.result > 0) return;
+        deleted = true;
+        tx.objectStore("covers").delete(novelRange(slug));
+        tx.objectStore("novels").delete(slug);
+      };
+    });
+    return deleted;
+  }
+
   /** Deletes everything downloaded for a novel: chapters, cover records and its whole-download record. */
   deleteNovel(slug: string): Promise<void> {
     return this.write(["chapterMeta", "chapterData", "covers", "novels"], (tx) => {

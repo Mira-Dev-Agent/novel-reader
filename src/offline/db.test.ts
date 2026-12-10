@@ -56,6 +56,23 @@ describe("OfflineDb", () => {
     expect(await db.listChapterMeta("novel-2")).toHaveLength(2);
   });
 
+  it("deletes a novel's records only while it has no chapter stored, and never its chapters", async () => {
+    const { db } = fresh();
+    await db.putChapter("novel", "001", [{ lang: "en", data: {}, rev: null, size: 1 }]);
+    await db.putCover({ slug: "novel", key: "vol1", size: 100 });
+    await db.putNovel({ slug: "novel", wholeNovel: true, wholeParts: [] });
+
+    expect(await db.deleteNovelIfEmpty("novel")).toBe(false);
+    expect(await db.listChapterMeta("novel")).toHaveLength(1);
+    expect(await db.listCovers("novel")).toHaveLength(1);
+    expect(await db.getNovel("novel")).toBeDefined();
+
+    await db.deleteChapters("novel");
+    expect(await db.deleteNovelIfEmpty("novel")).toBe(true);
+    expect(await db.listCovers("novel")).toEqual([]);
+    expect(await db.getNovel("novel")).toBeUndefined();
+  });
+
   it("keeps snapshots", async () => {
     const { db } = fresh();
     await db.putSnapshot("library.json", { novels: [] }, 12);
