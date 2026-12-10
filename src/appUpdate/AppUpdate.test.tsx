@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
 import { CHECK_INTERVAL_MS, LAST_CHECK_KEY, checkDaily, resetAppUpdate } from "@/src/appUpdate/state.ts";
@@ -17,6 +18,8 @@ import { Denial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { store } from "@/src/state/store.ts";
 
 const t = strings("en");
+// Text queries match the visible notices; the Settings row's screen-reader announcer repeats their text.
+configure({ defaultIgnore: "script, style, [data-announcer]" });
 const APK_A = new Uint8Array([1, 2, 3, 4]);
 const APK_B = new Uint8Array([5, 6, 7, 8, 9]);
 const APK_C = new Uint8Array([3, 3, 3]);
@@ -316,6 +319,75 @@ describe("Settings app row", () => {
     expect(screen.getByText(t.appUpdateConfirm)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: t.later }));
     expect(screen.queryByText(t.appUpdateTitle("1.1.0"))).toBeNull();
+  });
+
+  /** Notices and a sheet whose open state closes on its own outside-press and Escape handling. */
+  function SheetHarness() {
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <Notices />
+        <p>Page</p>
+        <SettingsSheet
+          open={open}
+          toggle={{ current: null }}
+          onClose={() => {
+            setOpen(false);
+          }}
+        />
+      </>
+    );
+  }
+
+  /** A full press: pointerdown (which the sheet checks for outside presses), then click. */
+  const press = (element: Element) => {
+    fireEvent.pointerDown(element);
+    fireEvent.click(element);
+  };
+
+  const sheetDialog = () => document.querySelector("[role=dialog]");
+
+  it("shows the update prompt inside the open sheet, where Update works without closing it", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    render(<SheetHarness />);
+    await flush();
+    // The sheet's announcer is mounted and empty before the check, then reads out the prompt.
+    // The same element throughout: a live region mounted together with its text may not be announced.
+    const announcer = () => document.querySelector("[role=dialog] [role=status]");
+    const initial = announcer();
+    expect(initial?.textContent).toBe("");
+    const check = screen.getByRole("button", { name: t.checkForAppUpdate });
+    check.focus();
+    press(check);
+    // The button stays focusable while the check runs.
+    expect(document.activeElement).toBe(check);
+    await flush();
+    expect(document.activeElement).toBe(check);
+    // One prompt, inside the sheet, since the open sheet covers the bar under the top bar.
+    expect(screen.getAllByText(t.appUpdateTitle("1.1.0"))).toHaveLength(1);
+    expect(sheetDialog()?.contains(screen.getByText(t.appUpdateTitle("1.1.0")))).toBe(true);
+    expect(announcer()).toBe(initial);
+    expect(initial?.textContent).toBe(`${t.appUpdateTitle("1.1.0")} ${t.appUpdateConfirm}`);
+    expect(document.querySelectorAll("[role=dialog] [role=status]")).toHaveLength(1);
+    press(screen.getByRole("button", { name: t.update }));
+    await flush();
+    expect(saved).toEqual(["library-1.1.0.apk"]);
+    expect(sheetDialog()?.getAttribute("aria-hidden")).toBe("false");
+  });
+
+  it("moves the update prompt under the top bar once the sheet closes", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    render(<SheetHarness />);
+    await flush();
+    press(screen.getByRole("button", { name: t.checkForAppUpdate }));
+    await flush();
+    press(screen.getByText("Page"));
+    expect(sheetDialog()?.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getAllByText(t.appUpdateTitle("1.1.0"))).toHaveLength(1);
+    expect(sheetDialog()?.contains(screen.getByText(t.appUpdateTitle("1.1.0")))).toBe(false);
+    press(screen.getByRole("button", { name: t.update }));
+    await flush();
+    expect(saved).toEqual(["library-1.1.0.apk"]);
   });
 
   it("says the app is up to date when nothing newer is published", async () => {

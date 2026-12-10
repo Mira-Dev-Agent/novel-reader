@@ -1,8 +1,9 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { FONTS, LEADINGS, THEMES } from "@/shared/sync.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { APP_VERSION } from "@/src/lib/version.ts";
+import { claimSettingsSheetOpen } from "@/src/state/settingsSheet.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { Segmented } from "@/src/components/Segmented/Segmented.tsx";
 import { AppRow } from "@/src/components/SettingsSheet/AppRow.tsx";
@@ -24,6 +25,14 @@ export function SettingsSheet({
   const { settings } = useView();
   const t = strings(settings.lang);
   const ref = useRef<HTMLDivElement>(null);
+
+  // Publishes the open state so the Android app update notices show inside the sheet while it covers them.
+  // A layout effect, so the notices move in the same paint as the sheet opens or closes, never showing in
+  // both places or neither.
+  useLayoutEffect(() => {
+    if (!open) return;
+    return claimSettingsSheetOpen();
+  }, [open]);
 
   // Closes on Escape or a press outside the sheet (the settings button toggles it itself).
   useEffect(() => {
