@@ -1,28 +1,51 @@
 /**
- * Floating tip that shows a translator's note next to the words it explains.
+ * Floating tip that shows a translator's note next to the words it explains, or an author's footnote next to
+ * its marker.
  *
+ * Translator's notes:
  * - Mouse: shown while the pointer is over the annotated words or the tip itself, hidden shortly after it
  *   leaves both (the delay lets the pointer cross the gap into the tip to follow a link).
  * - Keyboard: shown while the annotated words have focus.
  * - Touch: shown after a 450 ms long press on the words; a finger that moves more than 10 px first is
  *   scrolling and cancels it. A touch anywhere else hides the tip.
+ *
+ * Footnotes: the marker is a button, so a click, tap, Enter or Space opens the footnote (pressing it again
+ * closes it). The tip shows the footnote's text and a link to it in the footnote list. A press outside the
+ * tip, or focus moving elsewhere, closes it.
+ *
  * Scrolling or Escape hides it in every case.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { TlNote } from "@/shared/schema.ts";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import type { Lang, Rich, TlNote } from "@/shared/schema.ts";
 import { RichText } from "@/src/components/blocks/RichText.tsx";
 import tl from "@/src/components/blocks/tl.module.css";
 import { cx } from "@/src/lib/cx.ts";
+import { strings } from "@/src/lib/i18n.ts";
 import { isContentScroll } from "@/src/lib/scroll.ts";
 
 const HIDE_DELAY = 220;
 const PRESS_DELAY = 450;
 const PRESS_SLOP = 10;
 const MARGIN = 16;
+const NO_FOOTNOTES: ReadonlyMap<number, Rich> = new Map();
 
-export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; notes: readonly TlNote[] }) {
-  const [shown, setShown] = useState<{ el: HTMLElement; n: number } | null>(null);
+type Kind = "tl" | "fn";
+
+export function TlTip({
+  root,
+  notes,
+  footnotes = NO_FOOTNOTES,
+  lang = "en",
+}: {
+  root: RefObject<HTMLElement | null>;
+  notes: readonly TlNote[];
+  /** Author footnote texts by number, for markers rendered as buttons with `data-fn`. */
+  footnotes?: ReadonlyMap<number, Rich>;
+  lang?: Lang;
+}) {
+  const [shown, setShown] = useState<{ el: HTMLElement; kind: Kind; n: number } | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
+  const tipId = useId();
 
   useEffect(() => {
     const article = root.current;
@@ -32,19 +55,35 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     let pressTimer: ReturnType<typeof setTimeout> | undefined;
     let pressStart: { x: number; y: number } | null = null;
     let shownBy: HTMLElement | null = null;
+    let shownKind: Kind | null = null;
 
     const anchorOf = (target: EventTarget | null): HTMLElement | null =>
       target instanceof Element ? target.closest<HTMLElement>("[data-tl]") : null;
-    const show = (el: HTMLElement) => {
-      const n = Number(el.dataset.tl);
+    const markerOf = (target: EventTarget | null): HTMLElement | null =>
+      target instanceof Element ? target.closest<HTMLElement>("[data-fn]") : null;
+    // A footnote marker reports whether its tip is open; the attribute is set here because the tip's state
+    // lives in this component, not in the text that renders the marker.
+    const setExpanded = (el: HTMLElement | null, expanded: boolean) => {
+      if (shownKind !== "fn" || !el) return;
+      el.setAttribute("aria-expanded", String(expanded));
+      if (expanded) el.setAttribute("aria-controls", tip.id);
+      else el.removeAttribute("aria-controls");
+    };
+    const show = (el: HTMLElement, kind: Kind = "tl") => {
+      const n = Number(kind === "tl" ? el.dataset.tl : el.dataset.fn);
       if (!Number.isInteger(n)) return;
       clearTimeout(hideTimer);
+      setExpanded(shownBy, false);
       shownBy = el;
-      setShown({ el, n });
+      shownKind = kind;
+      setExpanded(el, true);
+      setShown({ el, kind, n });
     };
     const hide = () => {
       clearTimeout(hideTimer);
+      setExpanded(shownBy, false);
       shownBy = null;
+      shownKind = null;
       setShown(null);
     };
     const hideSoon = () => {
@@ -70,8 +109,19 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     const onTipEnter = () => {
       clearTimeout(hideTimer);
     };
+    // A footnote stays open until closed; only a translator's note follows the pointer.
     const onTipLeave = (e: PointerEvent) => {
-      if (e.pointerType === "mouse") hideSoon();
+      if (e.pointerType === "mouse" && shownKind === "tl") hideSoon();
+    };
+    const onClick = (e: MouseEvent) => {
+      const marker = markerOf(e.target);
+      if (!marker) return;
+      if (shownBy === marker) hide();
+      else show(marker, "fn");
+    };
+    // Following the tip's link to the footnote list closes the tip.
+    const onTipClick = (e: MouseEvent) => {
+      if (e.target instanceof Element && e.target.closest("a")) hide();
     };
     const onFocusIn = (e: FocusEvent) => {
       const el = anchorOf(e.target);
@@ -80,12 +130,25 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     const onFocusOut = (e: FocusEvent) => {
       const next = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (anchorOf(e.target) && !tip.contains(next)) hide();
+      // A footnote closes when focus moves to another element; a blur with no new target (Safari blurs a
+      // pressed button) is left to the press handling.
+      else if (shownKind === "fn" && markerOf(e.target) === shownBy && next && !tip.contains(next)) hide();
     };
     const onDown = (e: PointerEvent) => {
-      if (e.pointerType === "mouse") return;
       if (e.target instanceof Node && tip.contains(e.target)) return;
-      const el = article.contains(e.target as Node | null) ? anchorOf(e.target) : null;
-      if (shownBy && shownBy !== el) hide();
+      const inArticle = e.target instanceof Node && article.contains(e.target);
+      const el = inArticle ? anchorOf(e.target) : null;
+      const marker = inArticle ? markerOf(e.target) : null;
+      // A press on the open footnote's own marker is left to its click, which closes it. A mouse press
+      // elsewhere closes a footnote; a translator's note shown by the mouse follows the pointer instead.
+      if (
+        shownBy &&
+        shownBy !== el &&
+        shownBy !== marker &&
+        (e.pointerType !== "mouse" || shownKind === "fn")
+      )
+        hide();
+      if (e.pointerType === "mouse") return;
       // A tap on the note number follows its link instead of starting a long press.
       if (!el || (e.target instanceof Element && e.target.closest("sup"))) return;
       pressStart = { x: e.clientX, y: e.clientY };
@@ -111,7 +174,12 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
       if (shownBy && isContentScroll(e)) hide();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") hide();
+      if (e.key !== "Escape" || !shownBy) return;
+      const marker = shownKind === "fn" ? shownBy : null;
+      const focusInTip = document.activeElement instanceof Node && tip.contains(document.activeElement);
+      hide();
+      // Returns focus to the marker that opened the footnote when it was inside the tip.
+      if (marker && focusInTip) marker.focus();
     };
 
     article.addEventListener("pointerover", onOver);
@@ -119,6 +187,8 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     article.addEventListener("focusin", onFocusIn);
     article.addEventListener("focusout", onFocusOut);
     article.addEventListener("contextmenu", onContextMenu);
+    article.addEventListener("click", onClick);
+    tip.addEventListener("click", onTipClick);
     tip.addEventListener("pointerenter", onTipEnter);
     tip.addEventListener("pointerleave", onTipLeave);
     document.addEventListener("pointerdown", onDown);
@@ -136,6 +206,8 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
       article.removeEventListener("focusin", onFocusIn);
       article.removeEventListener("focusout", onFocusOut);
       article.removeEventListener("contextmenu", onContextMenu);
+      article.removeEventListener("click", onClick);
+      tip.removeEventListener("click", onTipClick);
       tip.removeEventListener("pointerenter", onTipEnter);
       tip.removeEventListener("pointerleave", onTipLeave);
       document.removeEventListener("pointerdown", onDown);
@@ -145,7 +217,7 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
       document.removeEventListener("keydown", onKey);
       removeEventListener("scroll", onScroll, { capture: true });
     };
-  }, [root, notes]);
+  }, [root, notes, footnotes]);
 
   // Places the tip above the words when there's room, otherwise below, kept inside the viewport.
   useLayoutEffect(() => {
@@ -162,13 +234,33 @@ export function TlTip({ root, notes }: { root: RefObject<HTMLElement | null>; no
     tip.style.top = `${String(top)}px`;
   }, [shown]);
 
-  const note = shown ? notes.find((n) => n.n === shown.n) : undefined;
+  const t = strings(lang);
+  const note = shown?.kind === "tl" ? notes.find((n) => n.n === shown.n) : undefined;
+  const footnote = shown?.kind === "fn" ? footnotes.get(shown.n) : undefined;
+  const open = note !== undefined || footnote !== undefined;
   return (
-    <div ref={tipRef} className={cx(tl.tlTip, note && tl.on)} role="tooltip" aria-hidden={!note}>
+    <div
+      ref={tipRef}
+      id={tipId}
+      className={cx(tl.tlTip, open && tl.on)}
+      // A footnote opened by its button is a small non-modal popup; a translator's note is a tooltip.
+      role={footnote ? "dialog" : "tooltip"}
+      aria-label={footnote && shown ? t.footnote(shown.n) : undefined}
+      aria-hidden={!open}
+    >
       {note && (
         <>
           <b className={tl.k}>{note.n}</b>
           <RichText runs={note.note} />
+        </>
+      )}
+      {footnote && shown && (
+        <>
+          <b className={tl.k}>{shown.n}</b>
+          <RichText runs={footnote} />
+          <a className={tl.tipLink} href={`#fn-${String(shown.n)}`}>
+            {t.goToFootnote}
+          </a>
         </>
       )}
     </div>

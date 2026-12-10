@@ -4,7 +4,8 @@
  */
 import { useContext, type ReactNode } from "react";
 import type { Run } from "@/shared/schema.ts";
-import { FirstAnchors } from "@/src/components/blocks/anchors.tsx";
+import { FirstAnchors, FootnoteContext } from "@/src/components/blocks/anchors.tsx";
+import { strings } from "@/src/lib/i18n.ts";
 import styles from "@/src/components/blocks/blocks.module.css";
 import tl from "@/src/components/blocks/tl.module.css";
 
@@ -23,11 +24,31 @@ function styled(
 
 function RunView({ run }: { run: Run }) {
   const anchors = useContext(FirstAnchors);
+  const footnotes = useContext(FootnoteContext);
   switch (run.k) {
     case "t":
       return styled(run.text, run);
     case "fn":
-      return <sup className={styles.fn}>{run.n}</sup>;
+      // A marker whose footnote text is in the chapter opens it in the note tip (TlTip handles the click);
+      // one without text stays a plain number.
+      return (
+        <sup className={styles.fn}>
+          {footnotes.text.has(run.n) ? (
+            <button
+              type="button"
+              className={styles.fnMarker}
+              data-fn={run.n}
+              id={anchors.has(run) ? `fnref-${String(run.n)}` : undefined}
+              aria-label={strings(footnotes.lang).footnote(run.n)}
+              aria-expanded={false}
+            >
+              {run.n}
+            </button>
+          ) : (
+            run.n
+          )}
+        </sup>
+      );
     case "a":
       return (
         <a href={run.href} target="_blank" rel="noopener noreferrer">

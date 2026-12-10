@@ -69,6 +69,13 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+/* The footnote tip's link to the footnote list, on its own line. */
+.tlTip .tipLink {
+  display: block;
+  width: fit-content;
+  margin-top: 6px;
+  font-size: 12.5px;
+}
 .tlTip b.k {
   color: var(--accent);
   font-weight: 600;

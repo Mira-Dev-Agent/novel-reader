@@ -230,6 +230,56 @@ sup.fn {
   font-family: var(--ui);
   margin-left: 1px;
 }
+/* A marker that opens its footnote: the bare number, as a button. */
+.fnMarker {
+  position: relative;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 3px;
+  background: none;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  cursor: pointer;
+  transition: var(--press-transition);
+}
+/* A 24px touch target centred on the number, drawn outside the text so the line keeps its spacing. */
+.fnMarker::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: max(24px, 100%);
+  height: 24px;
+  transform: translate(-50%, -50%);
+}
+.fnMarker:active,
+.fnMarker[aria-expanded="true"] {
+  background: var(--press);
+}
+.fnMarker:active {
+  color: var(--press-ink);
+}
+.fnMarker:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.notes > div {
+  scroll-margin-top: 16px;
+}
+.notes > div:target {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  border-radius: 4px;
+}
+.fnBack {
+  margin-left: 6px;
+  color: var(--accent);
+  text-decoration: none;
+  transition: var(--press-transition);
+}
+.fnBack:active {
+  color: var(--press-ink);
+}
 .notes {
   margin: 2em 0 1em;
   padding-top: 10px;
