@@ -42,12 +42,15 @@
   font: inherit;
   text-align: left;
   cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
+  transition: var(--press-transition);
 }
 @media (hover: hover) {
   .item:hover {
     background: var(--accent-soft);
   }
+}
+.item:active {
+  background: var(--press);
 }
 .item:focus-visible {
   outline: 2px solid var(--accent);

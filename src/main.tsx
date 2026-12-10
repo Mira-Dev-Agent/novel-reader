@@ -9,6 +9,10 @@ import "@/src/styles/utilities.css";
 import { App } from "@/src/app/App.tsx";
 import { startServiceWorker } from "@/src/offline/updates.ts";
 
+// Safari on iOS applies :active to a tapped element only when the page listens for touches; an empty passive
+// listener is enough, and it doesn't delay scrolling.
+document.addEventListener("touchstart", () => undefined, { passive: true });
+
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");
 

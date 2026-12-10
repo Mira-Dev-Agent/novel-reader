@@ -10,14 +10,16 @@
   background: transparent;
   color: var(--accent);
   cursor: pointer;
-  /* The icon changes on tap, so the browser's square tap highlight isn't needed. */
-  -webkit-tap-highlight-color: transparent;
+  transition: var(--press-transition);
 }
 /* Hover highlight only on devices with a real pointer; on touch screens :hover would stay stuck after a tap. */
 @media (hover: hover) {
   .button:hover {
     background: var(--accent-soft);
   }
+}
+.button:active {
+  background: var(--press);
 }
 .button:focus-visible {
   outline: 2px solid var(--accent);

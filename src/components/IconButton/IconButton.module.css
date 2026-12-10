@@ -7,12 +7,16 @@
   cursor: pointer;
   display: grid;
   place-items: center;
+  transition: var(--press-transition);
 }
 /* Hover highlight only on devices with a real pointer; on touch screens :hover would stay stuck after a tap. */
 @media (hover: hover) {
   .iconBtn:hover {
     background: var(--accent-soft);
   }
+}
+.iconBtn:active {
+  background: var(--press);
 }
 .iconBtn:focus-visible {
   outline: 2px solid var(--accent);

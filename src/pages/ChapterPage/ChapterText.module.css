@@ -66,6 +66,10 @@ article.ja p {
   cursor: pointer;
   color: var(--muted);
   font-weight: 500;
+  transition: var(--press-transition);
+}
+.afterword summary:active {
+  color: var(--accent);
 }
 .afterword p {
   margin: 0.5em 0;

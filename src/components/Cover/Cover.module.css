@@ -22,6 +22,11 @@
   border: 0;
   background: none;
   cursor: zoom-in;
+  transition: var(--press-transition);
+}
+/* Darkens the cover while it is pressed. */
+.cover .view:active {
+  filter: brightness(0.85);
 }
 .cover .view:focus-visible {
   outline: 2px solid var(--accent);

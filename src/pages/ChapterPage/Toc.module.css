@@ -58,6 +58,7 @@
   text-decoration: none;
   color: inherit;
   font-size: 14px;
+  transition: var(--press-transition);
 }
 /* Hover highlight only on devices with a real pointer. */
 @media (hover: hover) {
@@ -72,6 +73,10 @@
 }
 .toc li a.pending {
   color: var(--muted);
+}
+/* After .current, so the current chapter's link shows the press too. */
+.toc li a:active {
+  background: var(--press);
 }
 .toc li .n {
   width: 44px;
@@ -93,6 +98,10 @@
   text-decoration: none;
   font-weight: 500;
 }
-.tocContents:hover {
+.tocContents:hover,
+.tocContents:active {
   text-decoration: underline;
+}
+.tocContents:active {
+  color: var(--press-ink);
 }

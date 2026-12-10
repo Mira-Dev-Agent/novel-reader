@@ -10,7 +10,7 @@
 - **Fonts:** the reading fonts are now served by the reader itself instead of an outside font service, so text looks the same offline. The app saves them all when it is first installed or loaded, about 14 MB, so that first visit takes longer on a slow or metered connection; later updates fetch only what changed.
 - **Android app links:** the Worker serves `/.well-known/assetlinks.json` for the Android app, from Worker settings.
 - **Language switch:** the EN / 日本語 switch in the top bar is one toggle: tapping it anywhere, including the side already shown, switches to the other language. Screen readers announce it as one button with the current language.
-- **Fix:** tapping the language switch on a phone no longer flashes a square highlight box over the rounded buttons.
+- **Pressed controls:** every button and link shows the reader's own pressed colour while it is tapped or clicked (chapter navigation, menus, chapter rows, download buttons, library cards and the rest), instead of the browser's grey tap box, which also no longer flashes over rounded buttons such as the language switch.
 
 ## 1.3.0 — 2026-12-10
 

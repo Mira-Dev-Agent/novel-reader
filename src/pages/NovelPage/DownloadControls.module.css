@@ -21,7 +21,10 @@
   border-radius: 50%;
   background: transparent;
   cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
+  transition: var(--press-transition);
+}
+.dot:active {
+  background: var(--press);
 }
 .dot span {
   width: 10px;

@@ -79,6 +79,10 @@
     background: rgb(255 255 255 / 0.18);
   }
 }
+.viewer .close:active,
+.viewer .zoom button:active {
+  background: rgb(255 255 255 / 0.3);
+}
 /* Loading and error messages, centred where the image would be. */
 .status {
   position: absolute;

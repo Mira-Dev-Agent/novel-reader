@@ -28,12 +28,16 @@ header.bar {
   font-weight: 600;
   color: var(--muted);
   text-decoration: none;
+  transition: var(--press-transition);
 }
 /* Hover only where a pointer hovers, so a tap on a touch screen doesn't leave it highlighted. */
 @media (hover: hover) {
   .bar .brand:hover {
     color: var(--text);
   }
+}
+.bar .brand:active {
+  color: var(--accent);
 }
 .bar .brand:focus-visible {
   outline: 2px solid var(--accent);
@@ -90,9 +94,10 @@ header.bar {
   border-radius: 999px;
   padding: 3px;
   cursor: pointer;
-  /* Mobile browsers flash a square tap-highlight box over a tapped button, ignoring its rounded corners. The
-     raised half moving to the other label already acknowledges the tap, so the box is turned off. */
-  -webkit-tap-highlight-color: transparent;
+  transition: var(--press-transition);
+}
+.lang:active {
+  background: var(--press);
 }
 .lang span {
   padding: 6px 12px;
