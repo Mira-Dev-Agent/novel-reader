@@ -72,6 +72,33 @@ const first = (name?: string) => markers(name)[0] as HTMLElement;
 const press = (el: HTMLElement) => fireEvent.click(el, { detail: 1 });
 const activate = (el: HTMLElement) => fireEvent.click(el, { detail: 0 });
 
+describe("translator's notes", () => {
+  const words = () => screen.getByText("senpai").closest<HTMLElement>("[data-tl]") as HTMLElement;
+
+  it("shows the note again when its focused words are pressed after a scroll hid it", () => {
+    const { container } = render(<Chapter />);
+    // A tap focuses the words, which shows the note.
+    act(() => {
+      words().focus();
+    });
+    expect(isOpen(container)).toBe(true);
+    // Dragging scrolls the page, which hides the note while the words keep focus.
+    fireEvent.scroll(document);
+    expect(isOpen(container)).toBe(false);
+    expect(document.activeElement).toBe(words());
+    // The next tap gives no new focus event; its click shows the note again.
+    fireEvent.click(words(), { detail: 1 });
+    expect(isOpen(container)).toBe(true);
+    expect(tipOf(container)?.textContent).toContain("An upperclassman.");
+  });
+
+  it("leaves a press on the note number to its link", () => {
+    const { container } = render(<Chapter />);
+    fireEvent.click(screen.getByRole("link", { name: "1" }), { detail: 1 });
+    expect(isOpen(container)).toBe(false);
+  });
+});
+
 describe("author footnotes", () => {
   it("renders numbered markers as named buttons, giving only the first one its id", () => {
     const { container } = render(<Chapter />);

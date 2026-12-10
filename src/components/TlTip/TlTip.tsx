@@ -6,8 +6,11 @@
  * - Mouse: shown while the pointer is over the annotated words or the tip itself, hidden shortly after it
  *   leaves both (the delay lets the pointer cross the gap into the tip to follow a link).
  * - Keyboard: shown while the annotated words have focus.
- * - Touch: shown after a 450 ms long press on the words; a finger that moves more than 10 px first is
- *   scrolling and cancels it. A touch anywhere else hides the tip.
+ * - Touch: a tap focuses the words, which shows the tip as keyboard focus does; it is also shown after a
+ *   450 ms long press on the words (a finger that moves more than 10 px first is scrolling and cancels it).
+ *   A touch anywhere else hides the tip.
+ * - A click or tap on words whose tip isn't showing shows it. The words keep focus when scrolling or Escape
+ *   hides the tip, so pressing them again gives no new focus event; the click shows it instead.
  *
  * Footnotes: the marker is a button, so a click, tap, Enter or Space opens the footnote (pressing it again
  * closes it). The tip shows the footnote's text and a link to it in the footnote list. Opened from the keyboard,
@@ -124,6 +127,14 @@ export function TlTip({
     const onClick = (e: MouseEvent) => {
       const fragment = fragmentOf(e.target);
       if (fragment) openDetailsAround(fragment);
+      // Words that still have focus after their tip was hidden (by scrolling or Escape) get no new focusin
+      // when pressed again, so the click shows the tip. The note number inside is a link to the compiled
+      // note and is left to it, as in the long-press handling.
+      const anchor = anchorOf(e.target);
+      if (anchor && shownBy !== anchor && !(e.target instanceof Element && e.target.closest("sup"))) {
+        show(anchor);
+        return;
+      }
       const marker = markerOf(e.target);
       if (!marker) return;
       if (shownBy === marker) hide();

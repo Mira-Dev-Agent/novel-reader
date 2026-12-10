@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1 — 2026-12-11
+
+- **Translator's notes after scrolling:** tapping a translator's note again after a drag or scroll closed it now opens it straight away. Before, it stayed closed until another note was tapped first.
+
 ## 1.6.0 — 2026-12-11
 
 - **Faster, lighter signer:** in `signer` mode the Worker now gets one set of read-only AWS credentials from the signing service about every ten minutes and uses it for every file, instead of asking for a separate link per file. Content loads without waiting on the signing service for each file, and the service is called far less often. The credentials expire after 15 minutes and can read only the reader's own files. This replaces the per-file links, and `CONTENT_SOURCE` takes `signer` or `key` as before.
