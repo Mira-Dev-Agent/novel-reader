@@ -9,6 +9,7 @@ A web reader for novel translations. The app is a React + TypeScript single-page
 | `src/`           | React app (library, contents page, chapter reader); see below      |
 | `worker/`        | Cloudflare Worker: serves the app, API routes for content and sync |
 | `shared/`        | Content schema shared by the app and the Worker                    |
+| `signer/`        | Lambda that issues presigned S3 URLs to the Worker (see below)     |
 | `wrangler.jsonc` | Worker configuration                                               |
 
 ### App layout (`src/`)
@@ -71,10 +72,37 @@ The Worker reads these secrets (set with `wrangler secret put`, never committed)
 | `ACCESS_TEAM_DOMAIN`                       | Cloudflare Access team domain, e.g. `https://<team>.cloudflareaccess.com` |
 | `ACCESS_AUD`                               | Audience tag of the Access application                                    |
 | `OWNER_EMAILS`                             | Comma-separated emails allowed to use the API                             |
-| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket                                      |
-| `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region                                             |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket (`key` mode)                         |
+| `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region (`key` mode)                                |
+| `SIGNER_URL`                               | The signer's Function URL (`signer` mode)                                 |
+| `SIGNER_KEY_ID`, `SIGNER_KEY`              | Channel key ID and 32-byte base64url channel key (`signer` mode)          |
 | `ASSETLINKS_PACKAGE`                       | Android app package name for `/.well-known/assetlinks.json` (optional)    |
 | `ASSETLINKS_FINGERPRINTS`                  | Comma-separated SHA-256 signing certificate fingerprints for that file    |
+
+The plain variable `CONTENT_SOURCE` (set in the dashboard; `keep_vars` keeps it across deploys) chooses how the
+bucket is read: `key` (the default when unset) signs requests in the Worker with the read-only key; `signer` asks
+the signer Lambda for presigned URLs, so the Worker holds no AWS credential. Switching it needs no deploy, which
+also makes it the rollback.
+
+### Signer
+
+`signer/` is a Lambda (`nodejs24.x`, behind a Function URL) that returns one 60-second presigned S3 URL per
+request. Only the Worker can use it: each request carries an HMAC-SHA-256 over the key ID, S3 operation, object
+key, timestamp and a hash of the owner's Access assertion, made with a channel key both sides hold
+(`shared/signerChannel.ts`). The signer then validates the assertion itself (`shared/accessJwt.ts`), checks the
+owner, and signs only content keys and the two Android keys, for the S3 operation the Worker will perform. Any
+channel failure answers a generic `channel` error, which the Worker turns into a temporary 503.
+
+Its settings (Access team origin and audience, owner emails, bucket, channel keys by ID) are JSON in an SSM
+Parameter Store `SecureString`; the function's own configuration holds only that parameter's name
+(`SETTINGS_PARAMETER`). Settings are cached for at most five minutes, so rotating the channel key is: add the new
+key ID beside the old one, wait five minutes, switch the Worker's `SIGNER_KEY_ID`/`SIGNER_KEY`, then remove the
+old key.
+
+`npm run signer:build` bundles it into `signer/dist/index.mjs`. The deploy workflow's `signer` job, enabled by the
+repository variable `SIGNER_DEPLOY_ENABLED`, updates only the function's code through a GitHub OIDC role
+(the secret `AWS_SIGNER_DEPLOYER_ROLE_ARN` and the variable `AWS_REGION` in the `production` environment). The function, its role,
+concurrency limit, URL and alarms are set up outside CI.
 
 Reading state is kept in the SQLite-backed Durable Object `ReadingState` (binding `SYNC`), which creates
 its tables on first use. For local app development

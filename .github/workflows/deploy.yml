@@ -68,3 +68,62 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+  # Updates the signer Lambda's code (signer/, bundled by `npm run signer:build`). Off until the repository
+  # variable SIGNER_DEPLOY_ENABLED is "true". The "production" environment holds AWS_SIGNER_DEPLOYER_ROLE_ARN as a
+  # secret (it contains the account ID, and the runner masks secrets but prints variables) and AWS_REGION as a
+  # variable; the credentials action masks the account ID as well. Only this job may request a GitHub OIDC token: the deployer role trusts this
+  # repository's "production" environment on refs/heads/main and may only call lambda:UpdateFunctionCode and
+  # lambda:GetFunctionConfiguration on the signer function. Its configuration (settings parameter, role,
+  # concurrency, URL) is managed outside CI. AWS CLI answers are discarded, so no function details reach the
+  # public log.
+  signer:
+    if: vars.SIGNER_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check the signer deploy is enabled and from main
+        env:
+          ENABLED: ${{ vars.SIGNER_DEPLOY_ENABLED }}
+          REF: ${{ github.ref }}
+          ROLE: ${{ secrets.AWS_SIGNER_DEPLOYER_ROLE_ARN }}
+          REGION: ${{ vars.AWS_REGION }}
+        run: |
+          if [ "$ENABLED" != "true" ] || [ "$REF" != "refs/heads/main" ]; then
+            echo "::error::Signer deploy guard: SIGNER_DEPLOY_ENABLED must be true and the ref refs/heads/main"
+            exit 1
+          fi
+          if [ -z "$ROLE" ] || [ -z "$REGION" ]; then
+            echo "::error::AWS_SIGNER_DEPLOYER_ROLE_ARN and AWS_REGION must be set in the production environment"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run signer:build
+      - name: Package the bundle
+        run: cd signer/dist && zip -X -q ../signer.zip index.mjs
+      - name: Assume the signer deployer role
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.AWS_SIGNER_DEPLOYER_ROLE_ARN }}
+          mask-aws-account-id: true
+          aws-region: ${{ vars.AWS_REGION }}
+          role-duration-seconds: 900
+          role-session-name: gha-${{ github.run_id }}-${{ github.run_attempt }}-signer
+      - name: Update the signer code
+        run: |
+          aws lambda update-function-code --function-name novel-reader-signer \
+            --zip-file fileb://signer/signer.zip --output text --query LastUpdateStatus > /dev/null
+          aws lambda wait function-updated --function-name novel-reader-signer
+          echo "Signer code updated"

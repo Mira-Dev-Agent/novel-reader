@@ -12,7 +12,8 @@
  *   denial without loading content;
  * - `GET /api/auth/renew`: the sign-in renewal page a hidden iframe loads once the Access token has expired
  *   (renew.ts, shared/renew.ts). Being under `/api`, it runs Worker-first and no service worker answers it;
- * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
+ * - `GET /api/content/<key>`: content files from the private bucket (content.ts), read with the Worker's key
+ *   or through the signer Lambda, depending on `CONTENT_SOURCE`;
  * - `GET /api/app/android/latest` and `GET /api/app/android/apk`: the Android app's update manifest and APK
  *   from the same bucket (shared/appRoutes.ts, read through app.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
@@ -22,7 +23,7 @@ import { verifyAccess } from "@/worker/access.ts";
 import { ASSETLINKS_PATH, serveAssetLinks } from "@/worker/assetlinks.ts";
 import { handleAppRoute } from "@/shared/appRoutes.ts";
 import { s3AppReader } from "@/worker/app.ts";
-import { serveContent, type S3Config } from "@/worker/content.ts";
+import { serveContent, type ContentSource } from "@/worker/content.ts";
 import { deniedPage } from "@/worker/denied.ts";
 import { json } from "@/worker/http.ts";
 import { serveRenew } from "@/worker/renew.ts";
@@ -39,10 +40,23 @@ export interface Env {
   ACCESS_AUD: string;
   /** Comma-separated owner emails. */
   OWNER_EMAILS: string;
+  /**
+   * How the bucket is read: `key` (the default when unset) signs requests with the S3 key below; `signer`
+   * asks the signer Lambda for presigned URLs (worker/signer.ts). Any other value answers 500 for content.
+   * A dashboard variable kept across deploys (`keep_vars`), so the mode can be switched and rolled back
+   * without a deploy.
+   */
+  CONTENT_SOURCE?: string;
   S3_ACCESS_KEY_ID: string;
   S3_SECRET_ACCESS_KEY: string;
   S3_BUCKET: string;
   S3_REGION: string;
+  /** The signer's Function URL (secret). */
+  SIGNER_URL?: string;
+  /** The channel key's ID (secret). */
+  SIGNER_KEY_ID?: string;
+  /** The channel key, base64url for 32 bytes (secret). */
+  SIGNER_KEY?: string;
   /** Android package name for the asset links file; unset answers 404 (see assetlinks.ts). */
   ASSETLINKS_PACKAGE?: string;
   /** Comma-separated SHA-256 signing certificate fingerprints for the asset links file. */
@@ -55,12 +69,28 @@ export const DENIED_PATH = "/access-denied";
 const CONTENT_PREFIX = "/api/content/";
 const ME_PATH = "/api/me";
 
-const s3Config = (env: Env): S3Config => ({
-  accessKeyId: env.S3_ACCESS_KEY_ID,
-  secretAccessKey: env.S3_SECRET_ACCESS_KEY,
-  bucket: env.S3_BUCKET,
-  region: env.S3_REGION,
-});
+/** The content source for a request that has passed the Access check; see `Env.CONTENT_SOURCE`. */
+function contentSource(env: Env, request: Request): ContentSource {
+  const mode = env.CONTENT_SOURCE?.trim() || "key";
+  if (mode === "key")
+    return {
+      mode: "key",
+      s3: {
+        accessKeyId: env.S3_ACCESS_KEY_ID,
+        secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+        bucket: env.S3_BUCKET,
+        region: env.S3_REGION,
+      },
+    };
+  const assertion = request.headers.get("cf-access-jwt-assertion");
+  if (mode !== "signer" || !assertion || !env.SIGNER_URL || !env.SIGNER_KEY_ID || !env.SIGNER_KEY)
+    return { mode: "misconfigured" };
+  return {
+    mode: "signer",
+    signer: { url: env.SIGNER_URL, keyId: env.SIGNER_KEY_ID, key: env.SIGNER_KEY },
+    assertion,
+  };
+}
 
 async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
   const access = await verifyAccess(request, {
@@ -92,9 +122,14 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     } catch {
       return json(404, { error: "not_found" });
     }
-    return serveContent(key, request, s3Config(env));
+    return serveContent(key, request, contentSource(env, request));
   }
-  const app = await handleAppRoute(request.method, path, request.headers, s3AppReader(s3Config(env)));
+  const app = await handleAppRoute(
+    request.method,
+    path,
+    request.headers,
+    s3AppReader(contentSource(env, request)),
+  );
   if (app) return app;
 
   // One state object holds the single owner's reading state.

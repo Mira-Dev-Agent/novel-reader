@@ -25,6 +25,9 @@
   },
   // Reading state lives in one SQLite-backed Durable Object. Access, owner and bucket settings are Worker
   // secrets, never in this file.
+  // Plain variables set in the dashboard (CONTENT_SOURCE) survive deploys, so the content source can be switched
+  // and rolled back without one.
+  "keep_vars": true,
   "durable_objects": { "bindings": [{ "name": "SYNC", "class_name": "ReadingState" }] },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["ReadingState"] }],
 }

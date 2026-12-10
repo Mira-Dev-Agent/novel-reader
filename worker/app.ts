@@ -1,13 +1,15 @@
 /**
- * The object reader the Worker gives the app download routes (shared/appRoutes.ts): signed requests to the
- * private bucket, with the same read-only key and settings as the content proxy.
+ * The object reader the Worker gives the app download routes (shared/appRoutes.ts): reads from the private
+ * bucket through the same content source as the content proxy (the read-only key or the signer). No request
+ * headers are forwarded, so S3 never answers a partial (206) or conditional (304) response; anything but 200
+ * counts as an upstream error.
  */
 import type { ObjectReader } from "@/shared/appRoutes.ts";
-import { fetchS3Object, type S3Config } from "@/worker/content.ts";
+import { fetchS3Object, type ContentSource } from "@/worker/content.ts";
 
-export function s3AppReader(config: S3Config): ObjectReader {
+export function s3AppReader(source: ContentSource): ObjectReader {
   return async (key, method) => {
-    const fetched = await fetchS3Object(key, method, {}, config);
+    const fetched = await fetchS3Object(key, method, {}, source);
     if ("reply" in fetched) {
       const misconfigured = fetched.reply.status === 500;
       return {

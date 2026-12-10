@@ -24,3 +24,6 @@ Thumbs.db
 
 # Typings generated from the CSS Modules by `npm run css:types`
 *.module.css.d.ts
+
+# Signer bundle packaged by the deploy job
+signer/signer.zip

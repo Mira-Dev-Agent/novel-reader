@@ -5,5 +5,7 @@
     "lib": ["ES2023"],
     "types": ["@cloudflare/workers-types", "node"]
   },
-  "include": ["worker", "shared"]
+  "include": ["worker", "shared"],
+  // The contract test builds the signer bundle with this script.
+  "files": ["scripts/build-signer.ts"]
 }

@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.signer.tsbuildinfo",
+    "lib": ["ES2023", "DOM"],
+    "types": ["node"]
+  },
+  // The signer Lambda (Node) and the shared modules it bundles. DOM supplies the Web Crypto and fetch types
+  // that Node implements.
+  "include": ["signer", "shared"]
+}
