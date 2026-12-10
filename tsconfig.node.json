@@ -5,5 +5,5 @@
     "lib": ["ES2023", "DOM"],
     "types": ["node"]
   },
-  "include": ["vite.config.ts", "eslint.config.ts", "shared"]
+  "include": ["vite.config.ts", "eslint.config.ts", "shared", "scripts"]
 }

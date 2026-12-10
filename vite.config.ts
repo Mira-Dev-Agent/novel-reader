@@ -72,7 +72,13 @@ export default defineConfig({
   resolve: {
     alias: [{ find: /^@\//, replacement: here(".") + "/" }],
   },
-  build: { outDir: "dist", sourcemap: true },
+  build: {
+    outDir: "dist",
+    sourcemap: true,
+    // Fonts stay separate files, never inlined as data: URLs: the Content Security Policy allows fonts only from
+    // the app's own origin, and the service worker precaches them as files.
+    assetsInlineLimit: (file) => (file.endsWith(".woff2") ? false : undefined),
+  },
   // Class names are used from TypeScript as `styles.camelCase`; this must match the `--camelCase` option of the
   // `css:types` script that generates the typings.
   css: { modules: { localsConvention: "camelCaseOnly" } },

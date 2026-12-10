@@ -1,7 +1,8 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 // Global stylesheets load before any component so the component modules come later in the cascade:
-// the tokens first (the base styles read them), then the shared page and utility classes.
+// the self-hosted font faces, the tokens (the base styles read them), then the shared page and utility classes.
+import "@/src/styles/fonts.css";
 import "@/src/styles/tokens.css";
 import "@/src/styles/base.css";
 import "@/src/styles/utilities.css";
