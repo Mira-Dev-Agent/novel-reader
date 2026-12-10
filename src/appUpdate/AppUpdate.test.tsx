@@ -90,11 +90,11 @@ describe("app update notice", () => {
   it("checks at most once a day", async () => {
     setAppHint({ version: "1.0.0", code: 10000 });
     const now = 1_800_000_000_000;
-    await checkDaily(now);
-    await checkDaily(now + CHECK_INTERVAL_MS - 1);
+    await checkDaily(() => now);
+    await checkDaily(() => now + CHECK_INTERVAL_MS - 1);
     expect(appRequests()).toEqual(["/api/app/android/latest"]);
     expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now });
-    await checkDaily(now + CHECK_INTERVAL_MS);
+    await checkDaily(() => now + CHECK_INTERVAL_MS);
     expect(appRequests()).toHaveLength(2);
   });
 
@@ -104,13 +104,13 @@ describe("app update notice", () => {
     server.next.latest = () => {
       throw new TypeError("Failed to fetch");
     };
-    await checkDaily(now);
+    await checkDaily(() => now);
     // The page becoming visible again, soon and much later the same day.
-    await checkDaily(now + 1000);
-    await checkDaily(now + CHECK_INTERVAL_MS - 1);
+    await checkDaily(() => now + 1000);
+    await checkDaily(() => now + CHECK_INTERVAL_MS - 1);
     expect(appRequests()).toEqual(["/api/app/android/latest"]);
     expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now });
-    await checkDaily(now + CHECK_INTERVAL_MS);
+    await checkDaily(() => now + CHECK_INTERVAL_MS);
     expect(appRequests()).toHaveLength(2);
   });
 
@@ -135,8 +135,8 @@ describe("app update notice", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
-    await checkDaily(now);
-    await checkDaily(now + 1000);
+    await checkDaily(() => now);
+    await checkDaily(() => now + 1000);
     expect(appRequests()).toEqual(["/api/app/android/latest"]);
   });
 
@@ -171,6 +171,37 @@ describe("app update notice", () => {
     await flush();
     expect(screen.queryByText(t.appUpdateAvailable("1.1.0"))).toBeNull();
     expect(screen.queryByText(t.appUpdateTitle("1.1.0"))).toBeNull();
+  });
+
+  it("refreshes an open notice from the next daily check, and clears it after a rollback", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    renderApp();
+    const now = Date.now() + 2 * CHECK_INTERVAL_MS;
+    await act(() => checkDaily(() => now));
+    expect(screen.getByText(t.appUpdateAvailable("1.1.0"))).toBeTruthy();
+    // A newer release replaced it while the notice stayed open.
+    server.latest = B_120;
+    await act(() => checkDaily(() => now + CHECK_INTERVAL_MS));
+    expect(screen.queryByText(t.appUpdateAvailable("1.1.0"))).toBeNull();
+    expect(screen.getByText(t.appUpdateAvailable("1.2.0"))).toBeTruthy();
+    // Then the release was rolled back to the installed version.
+    server.latest = C_100;
+    await act(() => checkDaily(() => now + 2 * CHECK_INTERVAL_MS));
+    expect(screen.queryByText(t.appUpdateAvailable("1.2.0"))).toBeNull();
+    expect(screen.queryByText(t.appUpdateAvailable("1.0.0"))).toBeNull();
+  });
+
+  it("leaves an on-demand prompt as it is when a daily check finds another version", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    renderApp();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: t.checkForAppUpdate }));
+    await flush();
+    expect(screen.getByText(t.appUpdateTitle("1.1.0"))).toBeTruthy();
+    server.latest = B_120;
+    await act(() => checkDaily(() => Date.now() + 2 * CHECK_INTERVAL_MS));
+    expect(screen.getByText(t.appUpdateTitle("1.1.0"))).toBeTruthy();
+    expect(screen.queryByText(t.appUpdateAvailable("1.2.0"))).toBeNull();
   });
 
   it("doesn't check outside the app, or when the installed version is current", async () => {

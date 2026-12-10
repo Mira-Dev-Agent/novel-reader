@@ -167,14 +167,23 @@ let dailyRunning = false;
  * lock, then finds the claim and stops, so one due check sends one request however many tabs ask. The lock is
  * held only for that read and write, not for the request. Within this page `dailyRunning` stops load and
  * visibility events from starting a second check while one is out.
+ *
+ * `clock` is read once, inside the lock, and that one time is both compared with the record and written as the
+ * claim. Read before waiting for the lock, it could be older than a check another tab recorded meanwhile, which
+ * would then look like a record from the future and wrongly count as due.
+ *
+ * A result that no user action overtook decides the automatic notice: a newer version shows it, or replaces
+ * the version an open notice names (a release replaced since); a version no longer newer than the installed
+ * one (a rollback) closes it. An on-demand prompt (`style: "prompt"`) and a running step are left alone.
  */
-export async function checkDaily(now: number = Date.now()): Promise<void> {
+export async function checkDaily(clock: () => number = Date.now): Promise<void> {
   const hint = getAppHint();
   if (!hint || view.phase !== null || dailyRunning) return;
   dailyRunning = true;
   const startedAt = actionCount;
   try {
     const claimed = await webLocks().request(CHECK_LOCK, () => {
+      const now = clock();
       if (!isDue(readRecord(now), now)) return Promise.resolve(false);
       writeRecord({ at: now });
       return Promise.resolve(true);
@@ -192,8 +201,14 @@ export async function checkDaily(now: number = Date.now()): Promise<void> {
     set({ latest: { status: "ok", manifest } });
     // Read afresh: an offer or a running step may have appeared while this check was out.
     const current = getAppUpdate();
-    if (isNewerThan(manifest, hint.code) && current.offer === null && current.phase === null)
-      set({ offer: { manifest, style: "notice", installedCode: hint.code } });
+    if (current.phase !== null || current.offer?.style === "prompt") return;
+    if (isNewerThan(manifest, hint.code)) {
+      if (
+        current.offer?.manifest.versionCode !== manifest.versionCode ||
+        current.offer.manifest.sha256 !== manifest.sha256
+      )
+        set({ offer: { manifest, style: "notice", installedCode: hint.code } });
+    } else if (current.offer !== null) set({ offer: null });
   } finally {
     dailyRunning = false;
   }

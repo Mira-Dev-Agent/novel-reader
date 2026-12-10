@@ -11,6 +11,10 @@ import { memoryLocks } from "@/src/offline/locks.ts";
 
 const A_110 = await manifestFor("1.1.0", new Uint8Array([1, 2, 3, 4]));
 let server: FakeAppServer;
+/** The lock manager the test's tabs share, standing in for `navigator.locks`. */
+let locks: ReturnType<typeof memoryLocks>;
+/** The lock a daily check claims its attempt under (state.ts CHECK_LOCK). */
+const CHECK_LOCK_NAME = "novel-reader-app-update-check";
 
 async function openTab() {
   vi.resetModules();
@@ -27,7 +31,7 @@ const latestRequests = () => server.requests.filter((path) => path === "/api/app
 
 beforeEach(() => {
   localStorage.clear();
-  const locks = memoryLocks();
+  locks = memoryLocks();
   Object.defineProperty(navigator, "locks", {
     configurable: true,
     value: {
@@ -50,7 +54,7 @@ describe("daily app update check across tabs", () => {
     const first = await openTab();
     const second = await openTab();
     const now = 1_800_000_000_000;
-    await Promise.all([first.checkDaily(now), second.checkDaily(now)]);
+    await Promise.all([first.checkDaily(() => now), second.checkDaily(() => now)]);
     expect(latestRequests()).toHaveLength(1);
     expect(JSON.parse(localStorage.getItem(first.LAST_CHECK_KEY) ?? "null")).toEqual({ at: now });
   });
@@ -66,11 +70,11 @@ describe("daily app update check across tabs", () => {
           resolve(Response.json(A_110));
         };
       });
-    const running = first.checkDaily(now);
+    const running = first.checkDaily(() => now);
     await vi.waitFor(() => {
       expect(latestRequests()).toHaveLength(1);
     });
-    await second.checkDaily(now + 1000);
+    await second.checkDaily(() => now + 1000);
     answer();
     await running;
     expect(latestRequests()).toHaveLength(1);
@@ -81,12 +85,28 @@ describe("daily app update check across tabs", () => {
     const second = await openTab();
     const now = 1_800_000_000_000;
     server.next.latest = () => Response.json({ error: "upstream_unavailable" }, { status: 502 });
-    await first.checkDaily(now);
-    await second.checkDaily(now + 1000);
+    await first.checkDaily(() => now);
+    await second.checkDaily(() => now + 1000);
     expect(latestRequests()).toHaveLength(1);
-    await second.checkDaily(now + first.CHECK_INTERVAL_MS - 1);
+    await second.checkDaily(() => now + first.CHECK_INTERVAL_MS - 1);
     expect(latestRequests()).toHaveLength(1);
-    await second.checkDaily(now + first.CHECK_INTERVAL_MS);
+    await second.checkDaily(() => now + first.CHECK_INTERVAL_MS);
     expect(latestRequests()).toHaveLength(2);
+  });
+
+  it("reads the clock after waiting for the lock, so another tab's check made meanwhile counts", async () => {
+    const tab = await openTab();
+    let clock = 1_800_000_000_000;
+    // Another tab holds the lock while it records a successful check a little later.
+    let release: () => void = () => undefined;
+    const held = locks.request(CHECK_LOCK_NAME, () => new Promise<void>((resolve) => (release = resolve)));
+    const waiting = tab.checkDaily(() => clock);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    clock += 2000;
+    localStorage.setItem(tab.LAST_CHECK_KEY, JSON.stringify({ at: clock - 1000 }));
+    release();
+    await held;
+    await waiting;
+    expect(latestRequests()).toHaveLength(0);
   });
 });
