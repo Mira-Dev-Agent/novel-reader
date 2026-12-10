@@ -13,6 +13,17 @@ import { parseLibrary } from "@/shared/content.ts";
 import type { OfflineDb } from "@/src/offline/db.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
+import { setAppHint } from "@/src/appUpdate/hint.ts";
+
+// Unless a test says otherwise, the page runs inside the Android app, where downloads and stored copies are
+// available (offline/enabled.ts).
+const IN_APP = { version: "1.1.0", code: 10100 };
+beforeEach(() => {
+  setAppHint(IN_APP);
+});
+afterEach(() => {
+  setAppHint(null);
+});
 
 const library: Library = { schemaVersion: SCHEMA_VERSION, novels: [] };
 
@@ -275,6 +286,55 @@ describe("offline fallback", () => {
     expect(a).toEqual(chapter);
     expect(b).toEqual(chapter);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("outside the Android app", () => {
+  beforeEach(() => {
+    setAppHint(null);
+  });
+
+  it("keeps no snapshots and never reads a stored copy, whatever the failure", async () => {
+    const { db, saved } = fakeDb({ chapter, library });
+    const reads = [vi.spyOn(db, "getSnapshot"), vi.spyOn(db, "getChapterData")];
+    setContentDb(db);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(library), { status: 200 }));
+    await expect(loadLibrary()).resolves.toEqual(library);
+    clearContentCache();
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadLibrary()).rejects.toMatchObject({ kind: "offline" });
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "offline" });
+    fetchMock.mockResolvedValue(opaqueRedirect());
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "session" });
+    fetchMock.mockResolvedValue(new Response("", { status: 502 }));
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "failed" });
+    expect(saved).toEqual([]);
+    for (const read of reads) expect(read).not.toHaveBeenCalled();
+  });
+
+  it("still reports the owner denial as a denial", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    fetchMock.mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "denied" });
+  });
+
+  it("reports a denial recorded while a request was out as a denial, not as the network failure", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    let fail: (error: unknown) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise((_, reject) => {
+        fail = reject;
+      }),
+    );
+    const loading = loadChapter("novel", "001", "en").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    // Another tab records a denial; the request then fails at the network level, which reaches the fallback
+    // branch, where the denial must win over the download gate's plain rethrow.
+    await getDenial().reportDenied();
+    fail(new TypeError("offline"));
+    expect(await loading).toMatchObject({ kind: "denied" });
   });
 });
 

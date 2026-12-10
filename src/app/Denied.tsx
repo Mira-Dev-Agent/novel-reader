@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Lang } from "@/shared/schema.ts";
 import { strings } from "@/src/lib/i18n.ts";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { getDenial } from "@/src/state/denial.ts";
 import { Frame } from "@/src/app/Frame.tsx";
 import { LibraryContext } from "@/src/state/library.ts";
@@ -33,7 +34,8 @@ export function Denied({ lang }: { lang: Lang }) {
     <LibraryContext value="error">
       <Frame>
         <div className={styles.denied} role="alert">
-          <p>{t.denied}</p>
+          {/* Downloads exist only in the Android app, so only it mentions them. */}
+          <p>{downloadsEnabled() ? t.denied : t.deniedWeb}</p>
           <div className={styles.actions}>
             <button type="button" className="pill-button" disabled={checking} onClick={check}>
               {checking ? t.checkingAccess : t.retry}

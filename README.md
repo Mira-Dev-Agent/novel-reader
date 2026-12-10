@@ -9,7 +9,7 @@ A web reader for novel translations. The app is a React + TypeScript single-page
 | `src/`           | React app (library, contents page, chapter reader); see below      |
 | `worker/`        | Cloudflare Worker: serves the app, API routes for content and sync |
 | `shared/`        | Content schema shared by the app and the Worker                    |
-| `signer/`        | Lambda that issues presigned S3 URLs to the Worker (see below)     |
+| `signer/`        | Lambda that issues short-lived S3 read credentials to the Worker   |
 | `wrangler.jsonc` | Worker configuration                                               |
 
 ### App layout (`src/`)
@@ -59,9 +59,30 @@ Generated files are committed: `node scripts/fetch-fonts.ts` refreshes the self-
 ### Offline reading
 
 The app is installable (web manifest) and has a service worker (`src/sw/`, built to `/sw.js`) that precaches the
-app shell, assets and fonts, so it opens without a connection. Chapters are downloaded on request into IndexedDB
-(`src/offline/`); content loads fall back to those copies when offline or signed out. Covers of downloaded novels
-are kept in a cache the service worker serves.
+app shell, assets and fonts, so it opens without a connection. Inside the Android app, chapters are downloaded on
+request into IndexedDB (`src/offline/`); content loads fall back to those copies when offline or signed out. Covers
+of downloaded novels are kept in a cache the service worker serves.
+
+Downloads are offered only inside the Android app (`src/offline/enabled.ts`). The page recognises the app by its
+launch hint (`src/appUpdate/hint.ts`): `?app=<version>` on the launch URL, or the app's `android-app://<package>`
+referrer. Elsewhere it shows no download controls, no Downloads page and no download wording, keeps no snapshots
+and never reads stored copies. It doesn't delete them either, since Chrome on the same phone shares storage with
+the app.
+
+This is an interface gate, not access control. The app runs in Chrome, so the server can't tell its requests from
+the browser's, and anyone can add `?app=` to an address by hand. Two other known ways a browser tab can carry the
+hint:
+
+- A window opened from an app tab can inherit that tab's sessionStorage, where the hint is kept.
+- The Custom Tab the app falls back to when the Trusted Web Activity can't be verified still launches with
+  `?app=`.
+
+The gate can also miss the app. A link opened in the app starts on that link's own address, without `?app=`, so
+only the referrer marks it. If sign-in is needed first, the redirect through Access replaces the referrer, and
+downloads stay hidden until the app is reopened from its icon.
+
+The service worker answers cover requests on its own, so a browser tab that loaded pages online can still show
+covers from the shared cache after it goes offline.
 
 ## Configuration
 
@@ -80,22 +101,29 @@ The Worker reads these secrets (set with `wrangler secret put`, never committed)
 | `ASSETLINKS_FINGERPRINTS`                  | Comma-separated SHA-256 signing certificate fingerprints for that file    |
 
 The plain variable `CONTENT_SOURCE` (set in the dashboard; `keep_vars` keeps it across deploys) chooses how the
-bucket is read: `key` (the default when unset) signs requests in the Worker with the read-only key; `signer` asks
-the signer Lambda for presigned URLs, so the Worker holds no AWS credential. Switching it needs no deploy, which
-also makes it the rollback.
+bucket is read: `key` (the default when unset) signs requests in the Worker with the read-only key; `signer` signs
+them with short-lived credentials from the signer Lambda instead. Switching it needs no deploy, which also makes
+it the rollback. The key stays in the Worker's secrets for that rollback until its bindings are removed and the
+key itself is revoked.
 
 ### Signer
 
-`signer/` is a Lambda (`nodejs24.x`, behind a Function URL) that returns one 60-second presigned S3 URL per
-request. Only the Worker can use it: each request carries an HMAC-SHA-256 over the key ID, S3 operation, object
-key, timestamp and a hash of the owner's Access assertion, made with a channel key both sides hold
-(`shared/signerChannel.ts`). The signer then validates the assertion itself (`shared/accessJwt.ts`), checks the
-owner, and signs only content keys and the two Android keys, for the S3 operation the Worker will perform. Any
-channel failure answers a generic `channel` error, which the Worker turns into a temporary 503.
+`signer/` is a Lambda (`nodejs24.x`, behind a Function URL) that hands the Worker read-only S3 credentials for
+15 minutes. Only the Worker can use it: each request carries an HMAC-SHA-256 over the key ID, timestamp and a hash
+of the owner's Access assertion, made with a channel key both sides hold (`shared/signerChannel.ts`). The signer
+then validates the assertion itself (`shared/accessJwt.ts`), checks the owner, and calls STS `AssumeRole` on the
+role named by its `ORIGIN_ROLE_ARN` environment variable, with a session policy allowing only `s3:GetObject` on
+the content shapes and the two Android objects (`signer/src/credentials.ts`). Any channel failure answers a
+generic `channel` error, which the Worker turns into a temporary 503.
+
+The Worker keeps one credential set per isolate and renews it when less than five minutes are left
+(`worker/credentials.ts`), so the signer is called about once per isolate every ten minutes. After S3 refuses a
+request, credentials at least a minute old are renewed once and the request retried; younger ones mean the object
+is missing.
 
 Its settings (Access team origin and audience, owner emails, bucket, channel keys by ID) are JSON in an SSM
 Parameter Store `SecureString`; the function's own configuration holds only that parameter's name
-(`SETTINGS_PARAMETER`). Settings are cached for at most five minutes, so rotating the channel key is: add the new
+(`SETTINGS_PARAMETER`) and the role to assume (`ORIGIN_ROLE_ARN`). Settings are cached for at most five minutes, so rotating the channel key is: add the new
 key ID beside the old one, wait five minutes, switch the Worker's `SIGNER_KEY_ID`/`SIGNER_KEY`, then remove the
 old key.
 

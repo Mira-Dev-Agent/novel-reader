@@ -13,7 +13,7 @@
  * - `GET /api/auth/renew`: the sign-in renewal page a hidden iframe loads once the Access token has expired
  *   (renew.ts, shared/renew.ts). Being under `/api`, it runs Worker-first and no service worker answers it;
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts), read with the Worker's key
- *   or through the signer Lambda, depending on `CONTENT_SOURCE`;
+ *   or with credentials from the signer Lambda, depending on `CONTENT_SOURCE`;
  * - `GET /api/app/android/latest` and `GET /api/app/android/apk`: the Android app's update manifest and APK
  *   from the same bucket (shared/appRoutes.ts, read through app.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
@@ -42,7 +42,8 @@ export interface Env {
   OWNER_EMAILS: string;
   /**
    * How the bucket is read: `key` (the default when unset) signs requests with the S3 key below; `signer`
-   * asks the signer Lambda for presigned URLs (worker/signer.ts). Any other value answers 500 for content.
+   * signs them with short-lived credentials from the signer Lambda (worker/credentials.ts). Any other value
+   * answers 500 for content.
    * A dashboard variable kept across deploys (`keep_vars`), so the mode can be switched and rolled back
    * without a deploy.
    */

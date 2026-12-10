@@ -14,7 +14,8 @@ import { SELECT_ACTIONS, quickSelect, type SelectAction } from "@/src/pages/Nove
 /**
  * The contents page's chapter list, under its part headings. Each row links to its chapter and ends with the
  * chapter's download control; each part heading has the part's download control and count. Edit mode swaps
- * the links for checkboxes (and hides the download controls) to mark chapters read or unread.
+ * the links for checkboxes (and hides the download controls) to mark chapters read or unread. Without
+ * `downloads` (outside the Android app) there are no download controls or counts at all.
  */
 export function ChapterList({
   novel,
@@ -27,7 +28,7 @@ export function ChapterList({
   lang: Lang;
   marks: Readonly<Record<string, string>>;
   currentId: string | undefined;
-  downloads: NovelDownloads;
+  downloads: NovelDownloads | null;
 }) {
   const t = strings(lang);
   const [editing, setEditing] = useState(false);
@@ -100,7 +101,7 @@ export function ChapterList({
                 >
                   {partTitle(group.part, lang)}
                 </h3>
-                {!editing && (
+                {!editing && downloads && (
                   <>
                     <PartCount group={group} state={downloads} lang={lang} />
                     <PartDownload novel={novel} group={group} state={downloads} lang={lang} />
@@ -146,7 +147,9 @@ export function ChapterList({
                         >
                           {inner}
                         </Link>
-                        <ChapterDownload novel={novel} chapter={chapter} state={downloads} lang={lang} />
+                        {downloads && (
+                          <ChapterDownload novel={novel} chapter={chapter} state={downloads} lang={lang} />
+                        )}
                       </>
                     )}
                   </li>

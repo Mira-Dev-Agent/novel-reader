@@ -7,6 +7,7 @@ import {
   type UpdateMessage,
 } from "@/src/appUpdate/state.ts";
 import { strings, type Strings } from "@/src/lib/i18n.ts";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { applyUpdate, useUpdateReady } from "@/src/offline/updates.ts";
 import { useConnection } from "@/src/state/connection.ts";
 import { signInAgain } from "@/src/state/session.ts";
@@ -37,7 +38,16 @@ export function Notices() {
     <div className={styles.notices}>
       {connection !== "online" && (
         <div className={styles.notice} role="status">
-          <span>{connection === "session" ? t.sessionNotice : t.offlineNotice}</span>
+          <span>
+            {/* Only the Android app reads downloaded chapters, so only it is told they still work. */}
+            {downloadsEnabled()
+              ? connection === "session"
+                ? t.sessionNotice
+                : t.offlineNotice
+              : connection === "session"
+                ? t.sessionNoticeWeb
+                : t.offlineNoticeWeb}
+          </span>
           {connection === "session" && (
             <button type="button" onClick={signInAgain}>
               {t.signInAgain}

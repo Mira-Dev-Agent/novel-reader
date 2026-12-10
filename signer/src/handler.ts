@@ -1,35 +1,38 @@
 /**
- * The signer: a Lambda function behind a Function URL that returns one presigned S3 URL per request.
+ * The signer: a Lambda function behind a Function URL that hands out short-lived, read-only S3 credentials.
  *
- * Only the Worker can use it. Each POST carries a JSON `SignRequest` (shared/signerChannel.ts) whose HMAC,
- * made with a channel key both sides hold, proves it came from the Worker. The signer then checks the owner's
- * Cloudflare Access assertion itself, so the URL is only ever issued for a signed-in owner, and signs only
- * the keys and operations `isSignable` allows.
+ * Only the Worker can use it. Each POST carries a JSON credentials request (shared/signerChannel.ts) whose
+ * HMAC, made with a channel key both sides hold, proves it came from the Worker. The signer then checks the
+ * owner's Cloudflare Access assertion itself, so credentials are only ever issued for a signed-in owner, and
+ * assumes the origin-read role (credentials.ts) with a session policy limited to the reader's objects.
  *
  * Order of checks, cheapest first:
  * 1. method POST and a body of at most `MAX_REQUEST_BYTES`;
- * 2. the request's shape and timestamp window (`parseSignRequest`);
- * 3. settings, from the cache or SSM (503 when they can't be read);
+ * 2. the request's exact shape and timestamp window (`parseSignRequest`);
+ * 3. settings, from the cache or SSM, and the role ARN (503 when either is missing);
  * 4. the channel key for the key ID and the MAC;
  * 5. the assertion (401 when invalid, 403 for a non-owner, 503 when the Access keys can't be fetched);
- * 6. the key and operation (403 when not signable);
- * then the URL is signed.
+ * then STS issues the credentials (503 when it fails or the time budget is spent).
  *
- * Answers are JSON with `Cache-Control: no-store`: 200 `{ url, expiresAt }`, or `{ error }` with 401
+ * The whole call runs against `BUDGET_MS`, which stays below the Worker's own wait for the signer: SSM (two
+ * attempts), a cold Access key fetch and STS each have their own limits, and STS gets only what is left of
+ * the budget, so a slow dependency ends in a 503 the Worker still receives rather than in a Worker timeout.
+ *
+ * Answers are JSON with `Cache-Control: no-store`: 200 `CredentialsResponse`, or `{ error }` with 401
  * `channel` (any channel failure, without detail), 401 `unauthenticated`, 403 `forbidden`, 405, or 503
- * `unavailable`. Logs hold the outcome code and timing only: never the assertion, URL, headers or settings.
+ * `unavailable`. Logs hold the outcome code and timing only: never the request, assertion, credentials or
+ * settings.
  */
 import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
 import {
   MAX_REQUEST_BYTES,
   importChannelKey,
-  isSignable,
   parseSignRequest,
   verifyRequestMac,
-  type SignResponse,
+  type CredentialsResponse,
   type SignerError,
 } from "@/shared/signerChannel.ts";
-import { presign } from "@/signer/src/presign.ts";
+import { sessionPolicy, stsAssumeRole, type AssumeRole } from "@/signer/src/credentials.ts";
 import {
   SettingsCache,
   awsEnvironment,
@@ -37,6 +40,11 @@ import {
   type AwsEnvironment,
   type SettingsReader,
 } from "@/signer/src/settings.ts";
+
+/** Time budget for one call, in milliseconds; see the file summary. */
+export const BUDGET_MS = 7000;
+/** STS isn't called with less than this left of the budget. */
+const MIN_STS_MS = 300;
 
 /** The parts of a Function URL (payload format 2.0) event the signer reads. */
 export interface FunctionUrlEvent {
@@ -55,11 +63,14 @@ export interface SignerDeps {
   settings: SettingsCache;
   verifier: AccessJwtVerifier;
   aws: AwsEnvironment | null;
+  /** The origin-read role to assume (`ORIGIN_ROLE_ARN`); null when unset. */
+  roleArn: string | null;
+  assumeRole: AssumeRole;
   now: () => number;
   log: (entry: Record<string, unknown>) => void;
 }
 
-function reply(status: number, body: SignResponse | { error: SignerError | "method_not_allowed" }) {
+function reply(status: number, body: CredentialsResponse | { error: SignerError | "method_not_allowed" }) {
   return {
     statusCode: status,
     headers: {
@@ -107,7 +118,9 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
   if (!request) return done("channel_shape", reply(401, { error: "channel" }));
 
   const settings = await deps.settings.get();
-  if (!settings || !deps.aws) return done("settings_unavailable", reply(503, { error: "unavailable" }));
+  const aws = deps.aws;
+  if (!settings || !aws || !deps.roleArn)
+    return done("settings_unavailable", reply(503, { error: "unavailable" }));
 
   const secret = settings.channelKeys[request.keyId];
   const channelKey = secret ? await importChannelKey(secret, "verify") : null;
@@ -126,13 +139,27 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
     return done("unauthenticated", reply(401, { error: "unauthenticated" }));
   }
 
-  if (!isSignable(request.key, request.op)) return done("not_signable", reply(403, { error: "forbidden" }));
-
+  const remaining = started + BUDGET_MS - deps.now();
+  if (remaining < MIN_STS_MS) return done("budget_spent", reply(503, { error: "unavailable" }));
   try {
-    const signed = await presign(deps.aws, settings.bucket, request.key, request.op, deps.now());
-    return done("signed", reply(200, signed));
+    const issued = await deps.assumeRole(aws, {
+      roleArn: deps.roleArn,
+      policy: sessionPolicy(settings.bucket),
+      timeoutMs: remaining,
+    });
+    return done(
+      "issued",
+      reply(200, {
+        accessKeyId: issued.accessKeyId,
+        secretAccessKey: issued.secretAccessKey,
+        sessionToken: issued.sessionToken,
+        expiresAt: Math.floor(issued.expiration.getTime() / 1000),
+        bucket: settings.bucket,
+        region: aws.region,
+      }),
+    );
   } catch {
-    return done("sign_failed", reply(503, { error: "unavailable" }));
+    return done("sts_failed", reply(503, { error: "unavailable" }));
   }
 }
 
@@ -145,10 +172,13 @@ export function lambdaDeps(env: NodeJS.ProcessEnv, settingsReader?: SettingsRead
     (parameter
       ? ssmSettingsReader(parameter, () => awsEnvironment(env))
       : () => Promise.reject(new Error("SETTINGS_PARAMETER missing")));
+  const roleArn = env.ORIGIN_ROLE_ARN?.trim();
   return {
     settings: new SettingsCache(read),
     verifier: new AccessJwtVerifier(),
     aws,
+    roleArn: roleArn?.startsWith("arn:") ? roleArn : null,
+    assumeRole: stsAssumeRole,
     now: Date.now,
     log: (entry) => {
       console.log(JSON.stringify(entry));

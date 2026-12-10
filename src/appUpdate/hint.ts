@@ -3,7 +3,8 @@
  * this relies on launch hints:
  * - `?app=<version>` on the launch URL (app 1.1.0 and later), checked as MAJOR.MINOR.PATCH within the range
  *   the app's version code can encode;
- * - the app's referrer, `android-app://<package>/`, which is all app 1.0.0 sends, so it means version 1.0.0.
+ * - the app's referrer, `android-app://<package>` with or without a trailing slash (Chrome builds it from the
+ *   package alone, so the exact form isn't guaranteed), which is all app 1.0.0 sends, so it means 1.0.0.
  *   The package name comes from the build-time variable `VITE_ANDROID_PACKAGE`; without it (or with an
  *   invalid one) referrers are ignored and only `?app=` is detected.
  *
@@ -15,9 +16,11 @@
  * because the referrer can't name a version: a reload of app 1.1.0 that still carries the referrer must keep
  * the 1.1.0 it was launched with, not fall back to 1.0.0.
  *
- * The hint is advisory. A missing one only means no update notice (the Settings download still works), and a
- * false one in an ordinary tab only means a notice; the APK is checked against the manifest either way, and
- * Android installs it only over an app signed with the same key.
+ * The hint is advisory. It decides the app update notice and whether chapter downloads and stored copies are
+ * offered (offline/enabled.ts). A missing one means no update notice and no downloads (the Settings APK
+ * download still works). A false one in an ordinary tab means a notice and the download controls, nothing
+ * more: the APK is checked against the manifest either way, Android installs it only over an app signed with
+ * the same key, and downloads fetch the same content the tab can already read.
  */
 import { parseAppVersion, versionCode } from "@/shared/appUpdate.ts";
 
@@ -91,10 +94,13 @@ export function detectAppHint(sources: HintSources): AppHint | null {
   // The build value comes from a stored setting that may carry surrounding whitespace (a trailing newline),
   // so it is trimmed before it is checked as a package name and compared with the referrer.
   const pkg = sources.androidPackage?.trim();
+  // The referrer must name exactly this package: `android-app://<pkg>` alone or followed by a path, so a
+  // longer package that merely starts with the same name (`<pkg>evil`) doesn't match.
+  const appReferrer = `android-app://${pkg ?? ""}`;
   if (
     pkg !== undefined &&
     PACKAGE_PATTERN.test(pkg) &&
-    sources.referrer.startsWith(`android-app://${pkg}/`)
+    (sources.referrer === appReferrer || sources.referrer.startsWith(`${appReferrer}/`))
   ) {
     const fromReferrer = hintOf(REFERRER_ONLY_VERSION);
     if (fromReferrer) store(sources.storage, fromReferrer);

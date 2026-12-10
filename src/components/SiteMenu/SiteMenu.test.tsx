@@ -5,6 +5,17 @@ import { SCHEMA_VERSION, type Library } from "@/shared/schema.ts";
 import { navigate } from "@/src/lib/router.tsx";
 import { LibraryContext } from "@/src/state/library.ts";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
+import { setAppHint } from "@/src/appUpdate/hint.ts";
+
+// Unless a test says otherwise, the page runs inside the Android app, where downloads and stored copies are
+// available (offline/enabled.ts).
+const IN_APP = { version: "1.1.0", code: 10100 };
+beforeEach(() => {
+  setAppHint(IN_APP);
+});
+afterEach(() => {
+  setAppHint(null);
+});
 
 const library: Library = {
   schemaVersion: SCHEMA_VERSION,
@@ -107,6 +118,32 @@ describe("site menu", () => {
     fireEvent.keyDown(document, { key: "Tab", shiftKey: true });
     expect(document.activeElement).toBe(last);
   });
+
+  it("has no Downloads link outside the Android app", () => {
+    setAppHint(null);
+    renderBar();
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+    expect(within(menu()).getByRole("link", { name: "Home" })).toBeTruthy();
+    expect(within(menu()).queryByRole("link", { name: "Downloads" })).toBeNull();
+  });
+
+  for (const [where, hint, current] of [
+    ["outside the Android app, where that address shows the library", null, "Home"],
+    ["inside the Android app", IN_APP, "Downloads"],
+  ] as const) {
+    for (const address of ["/downloads", "/downloads/"]) {
+      it(`marks only ${current} current at ${address} ${where}`, () => {
+        setAppHint(hint);
+        history.replaceState(null, "", address);
+        renderBar();
+        fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+        const marked = within(menu())
+          .getAllByRole("link")
+          .filter((link) => link.getAttribute("aria-current") === "page");
+        expect(marked.map((link) => link.textContent)).toEqual([current]);
+      });
+    }
+  }
 
   it("says when the library couldn't load", () => {
     render(

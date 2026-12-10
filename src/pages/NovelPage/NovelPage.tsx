@@ -2,9 +2,10 @@
  * A novel's contents page: cover and titles, a start/continue button, synopsis, volume covers (each can be
  * chosen as the novel's cover), the original sources, and the chapter list.
  *
- * Chapters can be downloaded for offline reading: one at a time or a part at a time from the chapter list, or
- * all at once from the top bar's download menu. Notices above the list report a running download and offer
- * updated or newly added chapters.
+ * Inside the Android app, chapters can be downloaded for offline reading: one at a time or a part at a time
+ * from the chapter list, or all at once from the top bar's download menu. Notices above the list report a
+ * running download and offer updated or newly added chapters. Elsewhere none of this is shown
+ * (offline/enabled.ts).
  *
  * The chapter list shows a tick beside read chapters. In Edit mode each row gets a checkbox instead of a
  * link; shift-click selects a range, and a bar pinned to the bottom of the screen offers quick selections and
@@ -20,6 +21,7 @@ import { cx } from "@/src/lib/cx.ts";
 import { APP_NAME, chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { useNovelDownloads } from "@/src/offline/downloads.ts";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { ChapterList } from "@/src/pages/NovelPage/ChapterList.tsx";
 import { DownloadNotices, NovelDownloadMenu } from "@/src/pages/NovelPage/NovelDownloads.tsx";
@@ -34,6 +36,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   const t = strings(lang);
   const slug = novel.slug;
   const downloads = useNovelDownloads(slug);
+  const canDownload = downloadsEnabled();
   const marks = view.read[slug] ?? {};
   const currentId = view.current[slug];
   const current = novel.chapters.find((c) => c.id === currentId);
@@ -51,7 +54,12 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
 
   return (
     <PageShell
-      bar={<TopBar title={t.contents} actions={<NovelDownloadMenu novel={novel} state={downloads} />} />}
+      bar={
+        <TopBar
+          title={t.contents}
+          actions={canDownload ? <NovelDownloadMenu novel={novel} state={downloads} /> : undefined}
+        />
+      }
     >
       <section className="page narrow">
         <Link className={styles.back} href="/">
@@ -135,8 +143,14 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
 
         {novel.sources && <Sources novel={novel} lang={lang} />}
 
-        <DownloadNotices novel={novel} state={downloads} />
-        <ChapterList novel={novel} lang={lang} marks={marks} currentId={currentId} downloads={downloads} />
+        {canDownload && <DownloadNotices novel={novel} state={downloads} />}
+        <ChapterList
+          novel={novel}
+          lang={lang}
+          marks={marks}
+          currentId={currentId}
+          downloads={canDownload ? downloads : null}
+        />
       </section>
     </PageShell>
   );

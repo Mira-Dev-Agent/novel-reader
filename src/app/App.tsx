@@ -26,6 +26,7 @@ import { parseRoute, usePath } from "@/src/lib/router.tsx";
 import { DownloadsPage } from "@/src/pages/DownloadsPage/DownloadsPage.tsx";
 import { LibraryPage } from "@/src/pages/LibraryPage/LibraryPage.tsx";
 import { downloads } from "@/src/offline/downloads.ts";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { getDenial, useDenied } from "@/src/state/denial.ts";
 import { LibraryContext } from "@/src/state/library.ts";
 import { getSession } from "@/src/state/session.ts";
@@ -45,7 +46,8 @@ export function App() {
     const stop = session.start();
     const unsubscribe = session.onRenewed(() => {
       void store.wake();
-      downloads.resumeSessionStops();
+      // Download jobs only ever run inside the Android app.
+      if (downloadsEnabled()) downloads.resumeSessionStops();
     });
     return () => {
       unsubscribe();
@@ -101,7 +103,9 @@ function Reader({ lang }: { lang: Lang }) {
 
   function page(value: Library): ReactNode {
     if (route.page === "library") return <LibraryPage library={value} />;
-    if (route.page === "downloads") return <DownloadsPage library={value} />;
+    // Outside the Android app there are no downloads to manage, so the address shows the library.
+    if (route.page === "downloads")
+      return downloadsEnabled() ? <DownloadsPage library={value} /> : <LibraryPage library={value} />;
     const found = findNovel(value, route.slug);
     if (!found) return <Redirect to={{ page: "library" }} />;
     if (!found.canonical) return <Redirect to={{ ...route, slug: found.entry.slug }} />;

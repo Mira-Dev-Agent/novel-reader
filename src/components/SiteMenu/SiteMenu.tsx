@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
-import { DOWNLOADS_PATH, Link, usePath } from "@/src/lib/router.tsx";
+import { DOWNLOADS_PATH, Link, parseRoute, usePath } from "@/src/lib/router.tsx";
+import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { useLibrary } from "@/src/state/library.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
@@ -33,6 +34,8 @@ export function SiteMenu({
   const t = strings(lang);
   const library = useLibrary();
   const path = usePath();
+  // The parsed route, so variants the router accepts (such as a trailing slash) mark the same page.
+  const page = parseRoute(path).page;
   // The Library submenu starts expanded unless the page adds its own list below, which then gets the room.
   const [libraryOpen, setLibraryOpen] = useState(children === undefined);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -86,7 +89,14 @@ export function SiteMenu({
           />
           <ul className={styles.nav}>
             <li>
-              <Link className={styles.item} href="/" aria-current={path === "/" ? "page" : undefined}>
+              {/* Outside the Android app `/downloads` shows the library, so Home is the current page there too. */}
+              <Link
+                className={styles.item}
+                href="/"
+                aria-current={
+                  page === "library" || (page === "downloads" && !downloadsEnabled()) ? "page" : undefined
+                }
+              >
                 <Icon d={ICONS.home} />
                 {t.home}
               </Link>
@@ -126,16 +136,19 @@ export function SiteMenu({
                 )}
               </ul>
             </li>
-            <li>
-              <Link
-                className={styles.item}
-                href={DOWNLOADS_PATH}
-                aria-current={path === DOWNLOADS_PATH ? "page" : undefined}
-              >
-                <Icon d={ICONS.download} />
-                {t.downloads}
-              </Link>
-            </li>
+            {/* Downloads are only offered inside the Android app (offline/enabled.ts). */}
+            {downloadsEnabled() && (
+              <li>
+                <Link
+                  className={styles.item}
+                  href={DOWNLOADS_PATH}
+                  aria-current={page === "downloads" ? "page" : undefined}
+                >
+                  <Icon d={ICONS.download} />
+                  {t.downloads}
+                </Link>
+              </li>
+            )}
           </ul>
         </nav>
         {children}
