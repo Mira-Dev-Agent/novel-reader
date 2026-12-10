@@ -19,8 +19,9 @@
  *   names (`OfflineDb.clearDenial`), so a denial recorded meanwhile by any tab or the worker wins.
  * IndexedDB runs those transactions atomically across tabs and the worker. The generation is never reset.
  *
- * Messages between contexts (BroadcastChannel `novel-reader-state` from pages to the other pages and the
- * worker; DENIAL_MESSAGE from the worker to pages):
+ * Messages between contexts (BroadcastChannel `novel-reader-state` from pages to the other pages; a direct
+ * message from a page to the controlling worker, for its observations; DENIAL_MESSAGE from the worker to
+ * pages):
  * - an observation, sent as soon as it is classified, before any write. Receivers latch it; one already
  *   latched, or already accounted for by the record, is ignored, so it is never counted twice or sent on;
  * - "changed", sent after a write that changed the record (a new generation, or a clear that wrote).
@@ -525,9 +526,10 @@ function broadcastChannel(): DenialChannel | null {
 }
 
 /**
- * Sends one of this page's observations straight to the controlling service worker as well. The broadcast
- * reaches a worker only while it runs; a message wakes it, and it writes the observation under the message
- * event's `waitUntil`. This page keeps writing the observation itself until the record has it, either way.
+ * Sends one of this page's observations to the controlling service worker, which hears pages only this way
+ * (it doesn't listen on the pages' channel). The message wakes a stopped worker, and it writes the observation
+ * under the message event's `waitUntil`. This page keeps writing the observation itself until the record has
+ * it, either way.
  */
 export function postToWorker(observation: string): void {
   try {

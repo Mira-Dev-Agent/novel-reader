@@ -374,11 +374,19 @@ describe("the worker's cover gate", () => {
     expect(gate.entries).toEqual([]);
   });
 
-  it("holds covers back for a request another run left open, until a request of this run gets a fresh cover", () => {
+  it("keeps another run's open request open while that run isn't known to have stopped", () => {
+    const left = beginCoverIn(coverGateOf(undefined), "other").gate;
+    const fresh = beginCoverIn(left, "run");
+    const gate = settleCoverIn(fresh.gate, fresh.generation, "fresh");
+    expect(gate.entries).toEqual([{ generation: 1, run: "other", clearedFrom: null }]);
+    expect(coverGateBlocks(gate, "run")).toBe(true);
+  });
+
+  it("holds covers back for a request a stopped run left open, until a request of this run gets a fresh cover", () => {
     const left = beginCoverIn(coverGateOf(undefined), "stopped").gate;
     expect(coverGateBlocks(left, "run")).toBe(true);
     // An offline request of the new run ends with no answer; the entry left open still holds covers back.
-    const offline = beginCoverIn(left, "run");
+    const offline = beginCoverIn(left, "run", new Set(["stopped"]));
     let gate = settleCoverIn(offline.gate, offline.generation, "settled");
     expect(coverGateBlocks(gate, "run")).toBe(true);
     const fresh = beginCoverIn(gate, "run");
@@ -394,10 +402,10 @@ describe("the worker's cover gate", () => {
     );
     raw.close();
     expect(coverGateBlocks(await db.getCoverGate(), "run")).toBe(true);
-    const offline = await db.beginCover("run");
+    const offline = await db.beginCover("run", new Set());
     await db.settleCover(offline, "settled");
     expect(coverGateBlocks(await db.getCoverGate(), "run")).toBe(true);
-    const later = await db.beginCover("run");
+    const later = await db.beginCover("run", new Set());
     await db.settleCover(later, "fresh");
     expect(await db.getCoverGate()).toEqual({ next: later + 1, entries: [] });
   });

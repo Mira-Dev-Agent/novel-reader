@@ -183,8 +183,9 @@ export interface CoverGateEntry {
  * The service worker's durable record of cover requests that may have been answered with the owner denial
  * without that being recorded: requests still open, and 403s it couldn't classify. `next` is the generation
  * the next request gets. Each request is entered before it is sent (`beginCoverIn`), so a worker that stops
- * at any point after sending it leaves an entry behind; the next run finds it open under another run's id and
- * holds cached covers back until a request it sends itself gets a fresh cover (`coverGateBlocks`).
+ * at any point after sending it leaves an entry behind. Other runs find it open under another run's id and
+ * hold cached covers back on it (`coverGateBlocks`); once that run is known to have stopped, the entry waits
+ * only for a fresh cover to a request that began afterwards (`beginCoverIn`).
  */
 export interface CoverGate {
   next: number;
@@ -236,15 +237,22 @@ export function coverGateOf(stored: unknown, legacy?: unknown): CoverGate {
 }
 
 /**
- * The gate after the run `run` begins a cover request, and that request's generation. Entries other runs
- * left open belong to runs that have stopped (or to another worker running at the same time), whose answers
- * this run will never settle; they become unresolved from this request on, so its fresh cover, or a later
- * one's, ends them.
+ * The gate after the run `run` begins a cover request, and that request's generation. Open entries of the
+ * runs in `abandoned` (runs known to have stopped, so their answers will never be settled) become unresolved
+ * from this request on, so its fresh cover, or a later one's, ends them. Open entries of any other run are
+ * left open: that run may still be alive and receive a 403 for them, so they keep holding covers back until
+ * it settles them itself, or until it is known to have stopped.
  */
-export function beginCoverIn(gate: CoverGate, run: string): { gate: CoverGate; generation: number } {
+export function beginCoverIn(
+  gate: CoverGate,
+  run: string,
+  abandoned: ReadonlySet<string> = new Set(),
+): { gate: CoverGate; generation: number } {
   const generation = gate.next;
   const entries = gate.entries.map((entry) =>
-    entry.clearedFrom === null && entry.run !== run ? { ...entry, clearedFrom: generation } : entry,
+    entry.clearedFrom === null && entry.run !== run && abandoned.has(entry.run)
+      ? { ...entry, clearedFrom: generation }
+      : entry,
   );
   entries.push({ generation, run, clearedFrom: null });
   return { gate: { next: generation + 1, entries }, generation };
@@ -795,11 +803,14 @@ export class OfflineDb {
     });
   }
 
-  /** Enters a cover request the run `run` is about to send (`beginCoverIn`); resolves with its generation. */
-  async beginCover(run: string): Promise<number> {
+  /**
+   * Enters a cover request the run `run` is about to send, ending the open entries of the `abandoned` runs
+   * (`beginCoverIn`); resolves with its generation.
+   */
+  async beginCover(run: string, abandoned: ReadonlySet<string>): Promise<number> {
     let generation = 0;
     await this.changeCoverGate((gate) => {
-      const begun = beginCoverIn(gate, run);
+      const begun = beginCoverIn(gate, run, abandoned);
       generation = begun.generation;
       return begun.gate;
     });

@@ -17,14 +17,13 @@
  * Request handling follows `routeRequest` in routing.ts; navigations and covers are answered by handlers.ts.
  * `__PRECACHE__.revision` is also the revision the build writes into index.html's build marker.
  */
-import { DENIAL_CHANNEL, DENIAL_MESSAGE, denialMessageOf } from "@/src/lib/refusal.ts";
+import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
 import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
 import { webLocks } from "@/src/offline/locks.ts";
 import { createHandlers } from "@/src/sw/handlers.ts";
 import {
   COVERS_CACHE,
   NETWORK_TIMEOUT_MS,
-  SKIP_WAITING,
   routeRequest,
   shellCacheName,
   staleCaches,
@@ -39,7 +38,7 @@ const SHELL_CACHE = shellCacheName(PRECACHE.revision);
 const PRECACHED = new Set(PRECACHE.urls);
 /** The downloads database, for the shared denial record. */
 const db = new OfflineDb(() => openDatabase(indexedDB));
-const { install, navigation, cover, heard, message } = createHandlers({
+const { install, navigation, cover, message } = createHandlers({
   fetch: (input, init) => fetch(input, init),
   openCache: (name) => caches.open(name),
   shellCache: SHELL_CACHE,
@@ -74,21 +73,15 @@ const { install, navigation, cover, heard, message } = createHandlers({
   },
   gate: {
     read: () => db.getCoverGate(),
-    begin: (run) => db.beginCover(run),
+    begin: (run, abandoned) => db.beginCover(run, abandoned),
     settle: (generation, outcome) => db.settleCover(generation, outcome),
   },
   origin: worker.location.origin,
   scope: worker.registration.scope,
+  skipWaiting: () => {
+    void worker.skipWaiting();
+  },
 });
-
-// Observations pages make reach the worker on the pages' own channel (src/state/denial.ts), at the same time as
-// the other pages. A worker that isn't running misses those; pages therefore also post each observation to the
-// controlling worker, which wakes it (the "message" listener below).
-if (typeof BroadcastChannel !== "undefined")
-  new BroadcastChannel(DENIAL_CHANNEL).addEventListener("message", (event: MessageEvent<unknown>) => {
-    const observation = denialMessageOf(event.data);
-    if (typeof observation === "string") void heard(observation);
-  });
 
 worker.addEventListener("install", (event) => {
   event.waitUntil(install());
@@ -104,25 +97,20 @@ worker.addEventListener("activate", (event) => {
   );
 });
 
+// Pages send their denial observations and SKIP_WAITING here; `message` handles them only from the app's own
+// pages. The worker doesn't listen on the pages' BroadcastChannel, so this is the only way in for both.
 worker.addEventListener("message", (event) => {
-  // A page's denial observation: `waitUntil` keeps the worker alive while it is written. The sender is checked
-  // there: only a window of this origin within the worker's scope counts.
   const source = event.source;
-  const sender = {
-    origin: event.origin,
-    windowUrl: typeof WindowClient !== "undefined" && source instanceof WindowClient ? source.url : null,
-  };
-  if (
-    message(
-      event.data,
-      (work) => {
-        event.waitUntil(work);
-      },
-      sender,
-    )
-  )
-    return;
-  if ((event.data as { type?: unknown } | null)?.type === SKIP_WAITING) void worker.skipWaiting();
+  message(
+    event.data,
+    (work) => {
+      event.waitUntil(work);
+    },
+    {
+      origin: event.origin,
+      windowUrl: typeof WindowClient !== "undefined" && source instanceof WindowClient ? source.url : null,
+    },
+  );
 });
 
 worker.addEventListener("fetch", (event) => {

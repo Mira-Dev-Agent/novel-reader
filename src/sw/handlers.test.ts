@@ -12,7 +12,7 @@ import {
   type CoverGate,
 } from "@/src/offline/db.ts";
 import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
-import { coverLockName, memoryLocks } from "@/src/offline/locks.ts";
+import { RUN_LOCK_PREFIX, coverLockName, memoryLocks, type LockManagerLike } from "@/src/offline/locks.ts";
 import { createHandlers, type CacheLike, type HandlerEnv, type MessageSender } from "@/src/sw/handlers.ts";
 import { SHELL_URL } from "@/src/sw/routing.ts";
 
@@ -63,8 +63,8 @@ function memoryGate(): HandlerEnv["gate"] & { current: () => CoverGate } {
   return {
     current: () => gate,
     read: () => Promise.resolve(gate),
-    begin: (run) => {
-      const begun = beginCoverIn(gate, run);
+    begin: (run, abandoned) => {
+      const begun = beginCoverIn(gate, run, abandoned);
       gate = begun.gate;
       return Promise.resolve(begun.generation);
     },
@@ -75,13 +75,42 @@ function memoryGate(): HandlerEnv["gate"] & { current: () => CoverGate } {
   };
 }
 
+/**
+ * Locks shared by several runs of the worker. `forRun` gives one run its view; `stop` on it releases that run's
+ * run lock, as the browser does when the worker stops.
+ */
+function sharedLocks() {
+  const shared = memoryLocks();
+  const runs = new Set<string>();
+  return {
+    forRun: (): { locks: LockManagerLike; stop: () => void } => {
+      const mine: string[] = [];
+      return {
+        locks: {
+          request: <T>(name: string, task: () => Promise<T>) => {
+            if (!name.startsWith(RUN_LOCK_PREFIX)) return shared.request(name, task);
+            mine.push(name);
+            runs.add(name);
+            return task();
+          },
+          held: async () => [...(await shared.held()), ...runs],
+          crossTab: true,
+        },
+        stop: () => {
+          for (const name of mine) runs.delete(name);
+        },
+      };
+    },
+  };
+}
+
 /** A message from one of the app's own pages. */
 const ownPage: MessageSender = { origin: ORIGIN, windowUrl: `${ORIGIN}/library` };
 
 function setup(
   fetch: HandlerEnv["fetch"],
   caches: Record<string, CacheLike>,
-  locks = memoryLocks(),
+  locks: LockManagerLike = memoryLocks(),
   denial: HandlerEnv["denial"] = denialEnv(),
   extra: Partial<HandlerEnv> = {},
 ) {
@@ -100,6 +129,7 @@ function setup(
     gate: memoryGate(),
     origin: ORIGIN,
     scope: `${ORIGIN}/`,
+    skipWaiting: () => undefined,
     ...extra,
   });
 }
@@ -694,6 +724,7 @@ describe("a worker that stops and starts again", () => {
     const factory = new IDBFactory();
     const db = new OfflineDb(() => openDatabase(factory, "worker"));
     const covers = memoryCache({ [COVER]: image("stored") });
+    const locks = sharedLocks();
     const run = (
       fetch: HandlerEnv["fetch"],
       options: {
@@ -701,11 +732,12 @@ describe("a worker that stops and starts again", () => {
         settle?: HandlerEnv["gate"]["settle"];
         retryMs?: number;
       } = {},
-    ) =>
-      setup(
+    ) => {
+      const lifetime = locks.forRun();
+      const handlers = setup(
         fetch,
         { covers },
-        memoryLocks(),
+        lifetime.locks,
         denialEnv({
           isDenied: async () => (await db.getDenial()).denied,
           record: options.record ?? (async (observation) => (await db.recordDenial(observation)).advanced),
@@ -714,11 +746,13 @@ describe("a worker that stops and starts again", () => {
         {
           gate: {
             read: () => db.getCoverGate(),
-            begin: (run) => db.beginCover(run),
+            begin: (run, abandoned) => db.beginCover(run, abandoned),
             settle: options.settle ?? ((generation, outcome) => db.settleCover(generation, outcome)),
           },
         },
       );
+      return { ...handlers, stop: lifetime.stop };
+    };
     return { db, run };
   }
 
@@ -727,13 +761,9 @@ describe("a worker that stops and starts again", () => {
     // The worker that was asleep is started by the page's message; its write of the observation stalls.
     const woken = run(offline, { record: () => new Promise(() => undefined) });
     const kept: Promise<unknown>[] = [];
-    expect(woken.message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => kept.push(w), ownPage)).toBe(
-      true,
-    );
+    woken.message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => kept.push(w), ownPage);
     expect(kept).toHaveLength(1);
     expect((await woken.cover(coverRequest(), () => undefined)).status).toBe(403);
-    // Other messages are left to the worker's other handling.
-    expect(woken.message({ type: "SKIP_WAITING" }, () => undefined, ownPage)).toBe(false);
   });
 
   it("keeps an unresolved 403 across a restart, until a later request gets a fresh cover", async () => {
@@ -782,6 +812,49 @@ describe("a worker that stops and starts again", () => {
     first.message({ type: DENIAL_MESSAGE, observation: "page:1" }, (w) => later.push(w), ownPage);
     await Promise.all(later);
     expect(settle).toHaveBeenLastCalledWith(1, "unresolved");
+  });
+
+  it("keeps another run's open request blocking while that run lives, even past a fresh cover of its own", async () => {
+    const { db, run } = lifetimes();
+    const sent: { answer: ((response: Response) => void) | null } = { answer: null };
+    // A's own writes never land: it stops before they could.
+    const a = run(
+      () =>
+        new Promise<Response>((resolve) => {
+          sent.answer = resolve;
+        }),
+      { record: () => new Promise(() => undefined), settle: () => new Promise(() => undefined) },
+    );
+    const pendingA = a.cover(coverRequest(), () => undefined);
+    await vi.waitFor(() => {
+      expect(sent.answer).not.toBeNull();
+    });
+    // A second worker runs at the same time; its fresh cover arrives before A's answer.
+    const work: Promise<unknown>[] = [];
+    await run(() => Promise.resolve(image("fresh"))).cover(coverRequest(), (w) => work.push(w));
+    await Promise.all(work);
+    expect((await db.getCoverGate()).entries).toHaveLength(1);
+    // A then gets the owner denial and stops before it can record anything about it.
+    sent.answer?.(Response.json({ error: "forbidden" }, { status: 403 }));
+    a.stop();
+    await pendingA;
+    expect((await run(offline).cover(coverRequest(), () => undefined)).type).toBe("error");
+  });
+
+  it("ends a stopped run's open request on a fresh cover to a request that began after it stopped", async () => {
+    const { db, run } = lifetimes();
+    const a = run(() => new Promise<Response>(() => undefined));
+    void a.cover(coverRequest(), () => undefined);
+    await vi.waitFor(async () => {
+      expect((await db.getCoverGate()).entries).toHaveLength(1);
+    });
+    a.stop();
+    expect((await run(offline).cover(coverRequest(), () => undefined)).type).toBe("error");
+    const work: Promise<unknown>[] = [];
+    await run(() => Promise.resolve(image("fresh"))).cover(coverRequest(), (w) => work.push(w));
+    await Promise.all(work);
+    expect((await db.getCoverGate()).entries).toEqual([]);
+    expect(await (await run(offline).cover(coverRequest(), () => undefined)).text()).toBe("fresh");
   });
 
   it("ends an unresolved 403 on a later fresh cover, whatever the clock said when it arrived", async () => {
@@ -840,7 +913,7 @@ describe("observations from pages", () => {
       { origin: ORIGIN, windowUrl: null },
       { origin: ORIGIN, windowUrl: "https://elsewhere.example.test/" },
     ])
-      expect(message(data, (w) => kept.push(w), sender)).toBe(true);
+      message(data, (w) => kept.push(w), sender);
     expect(kept).toEqual([]);
     expect(record).not.toHaveBeenCalled();
   });
@@ -928,5 +1001,49 @@ describe("a 403 classified after its deadline", () => {
     await vi.waitFor(() => {
       expect(done).toBe(true);
     });
+  });
+});
+
+describe("a request the gate can't take", () => {
+  it("isn't sent, and gets no cached copy, when its gate entry can't be written or the run lock can't be held", async () => {
+    const fetch = vi.fn<HandlerEnv["fetch"]>(() => Promise.resolve(image("fresh")));
+    const covers = { covers: memoryCache({ [COVER]: image("stored") }) };
+    const gate = { ...memoryGate(), begin: () => Promise.reject(new Error("storage")) };
+    const failed = setup(fetch, covers, memoryLocks(), denialEnv(), { gate });
+    expect((await failed.cover(coverRequest(), () => undefined)).type).toBe("error");
+    const noLock: LockManagerLike = {
+      request: () => Promise.reject(new Error("locks")),
+      held: () => Promise.resolve([]),
+      crossTab: true,
+    };
+    const unlocked = setup(fetch, covers, noLock);
+    expect((await unlocked.cover(coverRequest(), () => undefined)).type).toBe("error");
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("commands from pages", () => {
+  it("lets a waiting worker take over only when one of the app's pages asks", () => {
+    const skipWaiting = vi.fn();
+    const { message } = setup(
+      () => Promise.reject(new TypeError("offline")),
+      {},
+      memoryLocks(),
+      denialEnv(),
+      {
+        skipWaiting,
+      },
+    );
+    message({ type: "SKIP_WAITING" }, () => undefined, {
+      origin: "https://elsewhere.example.test",
+      windowUrl: null,
+    });
+    message({ type: "SKIP_WAITING" }, () => undefined, {
+      origin: ORIGIN,
+      windowUrl: "https://elsewhere.example.test/",
+    });
+    expect(skipWaiting).not.toHaveBeenCalled();
+    message({ type: "SKIP_WAITING" }, () => undefined, ownPage);
+    expect(skipWaiting).toHaveBeenCalledOnce();
   });
 });

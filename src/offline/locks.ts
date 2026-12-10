@@ -7,6 +7,8 @@
  * - `novel-reader-covers:<slug>` is held around every change to a novel's cached cover images: each cover
  *   save in a page, the service worker's refresh of a cover, and the explicit delete. Those are the only
  *   places that write or delete covers, so none of them can interleave with another.
+ * - `novel-reader-worker-run:<run>` is held by each run of the service worker for as long as it runs, so
+ *   another run can tell whether the run that made a cover gate entry is still alive (src/sw/handlers.ts).
  *
  * Web Locks are exclusive per name and granted in request order across every tab and worker of the origin.
  * Where they are missing, `memoryLocks` gives the same guarantees within this one page only, and says so
@@ -15,6 +17,8 @@
 
 export const downloadLockName = (slug: string): string => `novel-reader-download:${slug}`;
 export const coverLockName = (slug: string): string => `novel-reader-covers:${slug}`;
+export const RUN_LOCK_PREFIX = "novel-reader-worker-run:";
+export const runLockName = (run: string): string => RUN_LOCK_PREFIX + run;
 
 export interface LockManagerLike {
   /** Runs `task` while holding the named lock exclusively, and resolves with its result. */

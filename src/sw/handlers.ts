@@ -17,9 +17,10 @@ import {
   type CoverGate,
   type CoverOutcome,
 } from "@/src/offline/db.ts";
-import { coverLockName, type LockManagerLike } from "@/src/offline/locks.ts";
+import { RUN_LOCK_PREFIX, coverLockName, runLockName, type LockManagerLike } from "@/src/offline/locks.ts";
 import {
   SHELL_URL,
+  SKIP_WAITING,
   coverSlug,
   installProblem,
   isImmutable,
@@ -52,7 +53,10 @@ export interface HandlerEnv {
   coversCache: string;
   /** How long the network may take before the cached copy is used instead. */
   timeoutMs: number;
-  /** Cross-tab locks; a cover refresh holds the novel's cover lock (see locks.ts). */
+  /**
+   * Cross-tab locks; a cover refresh holds the novel's cover lock, and each run holds its run lock for as long
+   * as it runs (see locks.ts).
+   */
   locks: LockManagerLike;
   /** Asks the browser to check for a newer worker (`registration.update()`); never throws. */
   update: () => void;
@@ -83,13 +87,15 @@ export interface HandlerEnv {
    */
   gate: {
     read: () => Promise<CoverGate>;
-    /** Enters a request this run is about to send; resolves with its generation. */
-    begin: (run: string) => Promise<number>;
+    /** Enters a request this run is about to send, ending the abandoned runs' open entries; resolves with its generation. */
+    begin: (run: string, abandoned: ReadonlySet<string>) => Promise<number>;
     settle: (generation: number, outcome: CoverOutcome) => Promise<void>;
   };
   /** This worker's origin and registration scope, which a page's message must come from (`message`). */
   origin: string;
   scope: string;
+  /** Lets a waiting worker take over (`skipWaiting`), when a page asks to with SKIP_WAITING. */
+  skipWaiting: () => void;
 }
 
 /** Attempts at a pending write per worker wake-up; later events (cover requests, messages) start new ones. */
@@ -116,19 +122,19 @@ export interface Handlers {
   /** `waitUntil` keeps the worker alive while a fresh cover is written to the cache. */
   cover: (request: Request, waitUntil: (work: Promise<unknown>) => void) => Promise<Response>;
   /**
-   * An observation a page made and broadcast (src/state/denial.ts): latched before anything is awaited, then
+   * An observation a page made and sent here (src/state/denial.ts, delivered by `message`): latched before anything is awaited, then
    * written like the worker's own, but not announced to the pages again, since they heard it from the page.
    * Resolves once the write loop that covers it ends, whether the observation reached the record first by
    * this call, an earlier one or the worker's own write.
    */
   heard: (observation: string) => Promise<void>;
   /**
-   * A message posted to this worker. A denial observation from one of this app's pages (`sender`: the same
-   * origin, from a window within the worker's scope) is handled with `heard`, under `waitUntil`, so the worker
-   * stays alive while writing it. Returns whether the message was such an observation; one from any other
-   * sender is ignored, and also returns true, so it isn't handled as anything else.
+   * A message posted to this worker, handled only when it comes from one of this app's pages (`sender`: the
+   * same origin, from a window within the worker's scope); anything else is ignored. A denial observation is
+   * handled with `heard`, under `waitUntil`, so the worker stays alive while writing it; SKIP_WAITING lets a
+   * waiting worker take over.
    */
-  message: (data: unknown, waitUntil: (work: Promise<unknown>) => void, sender: MessageSender) => boolean;
+  message: (data: unknown, waitUntil: (work: Promise<unknown>) => void, sender: MessageSender) => void;
 }
 
 /** Where a message came from: the event's `origin`, and the sending window's URL (null when it isn't a window). */
@@ -146,6 +152,26 @@ export function createHandlers(env: HandlerEnv): Handlers {
   let classifying = 0;
   /** This run of the worker, as its cover gate entries name it. */
   const run = crypto.randomUUID();
+  /**
+   * This run's run lock (`runLockName`), requested at once and never released: the browser releases it when
+   * the worker stops, which is how other runs tell that this run's open gate entries are abandoned. Resolves
+   * once the lock is held, and rejects when it can't be taken; this run then enters no requests in the gate
+   * (and sends none), since another run could take its open entries for abandoned while it still runs.
+   * Without cross-tab locks no run can tell (`liveRuns`), and none treats another's entries as abandoned.
+   */
+  const holding = new Promise<void>((resolve, reject) => {
+    if (!env.locks.crossTab) {
+      resolve();
+      return;
+    }
+    env.locks
+      .request(runLockName(run), () => {
+        resolve();
+        return new Promise<never>(() => undefined);
+      })
+      .catch(reject);
+  });
+  holding.catch(() => undefined);
   /**
    * This run's cover requests, kept in memory with the durable gate's rules (`beginCoverIn`, `settleCoverIn`)
    * but its own generations. It holds an unresolved 403 back from the moment it is found, even while (or if)
@@ -263,8 +289,9 @@ export function createHandlers(env: HandlerEnv): Handlers {
    *   answered with a fresh cover, which the server only sends to an account it accepts;
    * - every request is entered in the durable cover gate (`CoverGate` in db.ts) before it is sent, and its
    *   entry stays until its answer is settled. A worker that stops at any point after sending, even before its
-   *   own writes could finish, leaves the entry, and the next run holds cached covers back on it as on an
-   *   unresolved 403. A request whose entry couldn't be written is never answered from the cache;
+   *   own writes could finish, leaves the entry, and other runs hold cached covers back on it; once its run is
+   *   known to have stopped (`enter`), as on an unresolved 403. A request whose entry couldn't be written is
+   *   never sent, and gets a network error;
    * - otherwise the shared record and the gate are read before a cached cover is served, as the last step
    *   before returning it; while the record says denied the cached copy is refused like the network one, and
    *   while either can't be read no cached copy is served at all.
@@ -283,9 +310,13 @@ export function createHandlers(env: HandlerEnv): Handlers {
     memoryGate = begun.gate;
     const local = begun.generation;
     // The request is entered in the durable gate before it is sent, so a worker that stops before settling its
-    // answer leaves the entry for the next run to find. When that can't be written, this request is still sent
-    // (the page gets the server's answer) but never answered from the cache.
-    const durable = await env.gate.begin(run).catch(() => null);
+    // answer leaves the entry for other runs to find. When that can't be written, the request isn't sent at all:
+    // a 403 to it could then be lost with this run. It is answered like a cover that can't be served.
+    const durable = await enter();
+    if (durable === null) {
+      memoryGate = settleCoverIn(memoryGate, local, "settled");
+      return Response.error();
+    }
     const network = env.fetch(request.url, { credentials: "same-origin", redirect: "manual" });
     // Registered before anything else reads the response, so `settle` runs (and counts a 403 as being
     // classified) before the code below sees the response. A failed fetch ends the request with no answer.
@@ -307,6 +338,41 @@ export function createHandlers(env: HandlerEnv): Handlers {
       // Offline: use the stored copy below.
     }
     return (await cached(cache, key, durable)) ?? Response.error();
+  }
+
+  /**
+   * Enters a request in the durable gate, once this run's lock is held; null when either fails. Runs whose
+   * open entries the gate holds are checked for being alive only after the gate was read: a run that has an
+   * entry took its lock before writing it, so a run that holds no lock after that read has stopped, and its
+   * entries are abandoned. A run that starts after the read has no entry in what was read, so it can't be
+   * taken for abandoned.
+   */
+  async function enter(): Promise<number | null> {
+    try {
+      await holding;
+      const snapshot = await env.gate.read();
+      const others = new Set(
+        snapshot.entries
+          .filter((entry) => entry.clearedFrom === null && entry.run !== run)
+          .map((entry) => entry.run),
+      );
+      const live = others.size > 0 ? await liveRuns() : null;
+      const abandoned = new Set(live === null ? [] : [...others].filter((other) => !live.has(other)));
+      return await env.gate.begin(run, abandoned);
+    } catch {
+      return null;
+    }
+  }
+
+  /** The runs whose run lock is held now, or null when that can't be known (no cross-tab locks). */
+  async function liveRuns(): Promise<Set<string> | null> {
+    if (!env.locks.crossTab) return null;
+    const names = await env.locks.held();
+    return new Set(
+      names
+        .filter((name) => name.startsWith(RUN_LOCK_PREFIX))
+        .map((name) => name.slice(RUN_LOCK_PREFIX.length)),
+    );
   }
 
   /**
@@ -389,18 +455,17 @@ export function createHandlers(env: HandlerEnv): Handlers {
     return persistDenial();
   }
 
-  function message(
-    data: unknown,
-    waitUntil: (work: Promise<unknown>) => void,
-    sender: MessageSender,
-  ): boolean {
+  function message(data: unknown, waitUntil: (work: Promise<unknown>) => void, sender: MessageSender): void {
+    if (!isOwnPage(sender)) return;
+    if ((data as { type?: unknown } | null)?.type === SKIP_WAITING) {
+      env.skipWaiting();
+      return;
+    }
     const observation = denialMessageOf(data);
-    if (typeof observation !== "string") return false;
-    if (!isOwnPage(sender)) return true;
+    if (typeof observation !== "string") return;
     waitUntil(heard(observation));
     // Gate writes an earlier event gave up on are tried again while the worker is awake for this one.
     if (gateWrites.length > 0) waitUntil(flushGate());
-    return true;
   }
 
   /** Whether a message came from one of this app's pages: a window of this origin, within this worker's scope. */
@@ -418,8 +483,8 @@ export function createHandlers(env: HandlerEnv): Handlers {
 
   /**
    * The observation is added to the unwritten ones whether or not it was heard before, and the returned
-   * promise is the write loop's, started or joined. So every event that delivers it (the broadcast, and the
-   * page's direct message) keeps the worker alive until the observation has been written, or the loop has
+   * promise is the write loop's, started or joined. So every message that delivers it, including a repeat
+   * of one already being written, keeps the worker alive until the observation has been written, or the loop has
    * given up. An observation written already is written again, which changes nothing (`recordDenialIn`).
    */
   function heard(observation: string): Promise<void> {
