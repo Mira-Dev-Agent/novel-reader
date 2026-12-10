@@ -46,7 +46,8 @@ interface KeySet {
 
 const UNAUTHENTICATED: AccessJwtResult = { ok: false, reason: "unauthenticated" };
 
-function decodeJson(part: string): unknown {
+/** Decodes a JWT header or payload: strict base64url, then strict UTF-8 JSON. Throws on anything else. */
+export function decodeJwtJson(part: string): unknown {
   const bytes = base64UrlDecode(part);
   if (!bytes) throw new Error("bad base64url");
   return JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes));
@@ -169,7 +170,7 @@ export class AccessJwtVerifier {
     const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
     let header: unknown;
     try {
-      header = decodeJson(headerPart);
+      header = decodeJwtJson(headerPart);
     } catch {
       return UNAUTHENTICATED;
     }
@@ -191,7 +192,7 @@ export class AccessJwtVerifier {
         new TextEncoder().encode(`${headerPart}.${payloadPart}`),
       );
       if (!valid) return UNAUTHENTICATED;
-      return checkClaims(decodeJson(payloadPart), team, config, this.now() / 1000);
+      return checkClaims(decodeJwtJson(payloadPart), team, config, this.now() / 1000);
     } catch {
       return UNAUTHENTICATED;
     }

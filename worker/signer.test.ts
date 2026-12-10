@@ -278,6 +278,15 @@ describe("signer mode", () => {
     expect(bucketCalls).toHaveLength(0);
   });
 
+  it("accepts a URL from a signer whose clock runs ahead within the channel's window", async () => {
+    signer = (request) =>
+      Response.json({
+        url: `${BUCKET_ORIGIN}/${request.key}?skewed=1`,
+        expiresAt: Math.floor(Date.now() / 1000) + 110,
+      });
+    expect((await call("/api/content/library.json")).status).toBe(200);
+  });
+
   it("logs only known signer error codes", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     signer = () => Response.json({ error: "eyJsecret-fragment" }, { status: 401 });
@@ -372,6 +381,16 @@ describe("signer mode, Android routes", () => {
 });
 
 describe("key mode", () => {
+  it("refuses a token whose signature isn't strict base64url, as the signer does", async () => {
+    env = makeEnv({ CONTENT_SOURCE: "key" });
+    const headers = new Headers({ "cf-access-jwt-assertion": `${await token()}=` });
+    const res = await worker.fetch(
+      new Request("https://reader.example.test/api/content/library.json", { headers }),
+      env,
+    );
+    expect(res.status).toBe(401);
+  });
+
   it("stays the default when CONTENT_SOURCE is unset", async () => {
     env = makeEnv({ CONTENT_SOURCE: undefined } as unknown as Partial<Env>);
     const res = await call("/api/content/library.json");

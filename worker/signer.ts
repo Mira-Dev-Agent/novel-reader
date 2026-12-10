@@ -14,7 +14,7 @@
  * and the signer's own code is logged here instead of being passed on.
  */
 import {
-  MAX_FUTURE_SECONDS,
+  MAX_AGE_SECONDS,
   URL_LIFETIME_SECONDS,
   importChannelKey,
   signRequest,
@@ -65,9 +65,14 @@ const SIGNER_ERRORS = new Set([
   "method_not_allowed",
 ]);
 
-/** Latest acceptable expiry: the URL lifetime plus the signer's clock-skew allowance. */
-const MAX_LIFETIME_MS = (URL_LIFETIME_SECONDS + MAX_FUTURE_SECONDS) * 1000;
-/** A URL must stay valid at least this long to be worth sending to S3. */
+/**
+ * Latest acceptable expiry, measured on the Worker's clock. The channel accepts a request whose timestamp is
+ * up to `MAX_AGE_SECONDS` behind the signer's clock, so the signer may run that far ahead and its URL can
+ * appear to last up to the URL lifetime plus that much. (A signer up to `MAX_FUTURE_SECONDS` behind makes
+ * URLs look shorter, which the minimum below covers.)
+ */
+const MAX_LIFETIME_MS = (URL_LIFETIME_SECONDS + MAX_AGE_SECONDS) * 1000;
+/** A URL must stay valid at least this long after it is received to be worth sending to S3. */
 const MIN_REMAINING_MS = 5 * 1000;
 
 /** The signer's success answer, checked: an HTTPS URL and an expiry consistent with the URL lifetime. */
@@ -144,7 +149,8 @@ export async function signedUrl(
   }
   let signed: { url: string; expiresAtMs: number } | null;
   try {
-    signed = parseSigned(await response.json<unknown>(), now);
+    // Checked against the time of receipt, after signing and the round trip.
+    signed = parseSigned(await response.json<unknown>(), Date.now());
   } catch {
     signed = null;
   }
@@ -153,7 +159,7 @@ export async function signedUrl(
     return { ok: false };
   }
   const dropAt = signed.expiresAtMs - EXPIRY_MARGIN_MS;
-  if (dropAt > now) {
+  if (dropAt > Date.now()) {
     if (cache.size >= CACHE_LIMIT) {
       const oldest = cache.keys().next();
       if (!oldest.done) cache.delete(oldest.value);

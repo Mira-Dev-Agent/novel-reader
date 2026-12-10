@@ -13,7 +13,10 @@
  * valid token for an account that isn't an owner (no access), and signing keys that couldn't be fetched (a
  * temporary server problem, worth retrying).
  */
-import { checkClaims } from "@/shared/accessJwt.ts";
+// The decoders and claim rules are the signer's (strict base64url and UTF-8), so the Worker and the signer
+// accept exactly the same assertions and a cached signer URL never outlives that agreement.
+import { checkClaims, decodeJwtJson } from "@/shared/accessJwt.ts";
+import { base64UrlDecode } from "@/shared/signerChannel.ts";
 
 export interface AccessConfig {
   /** Team domain with scheme, e.g. `https://<team>.cloudflareaccess.com`. */
@@ -35,21 +38,6 @@ let keyCache: { team: string; fetchedAt: number; keys: Map<string, CryptoKey> } 
 /** Clears cached signing keys; used by tests. */
 export function resetAccessKeys(): void {
   keyCache = null;
-}
-
-function base64UrlDecode(part: string): Uint8Array {
-  const base64 = part
-    .replace(/-/g, "+")
-    .replace(/_/g, "/")
-    .padEnd(Math.ceil(part.length / 4) * 4, "=");
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  return bytes;
-}
-
-function decodeJson(part: string): unknown {
-  return JSON.parse(new TextDecoder().decode(base64UrlDecode(part)));
 }
 
 async function fetchKeys(team: string): Promise<Map<string, CryptoKey>> {
@@ -99,7 +87,7 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
   const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
   let header: { alg?: unknown; kid?: unknown };
   try {
-    header = decodeJson(headerPart) as { alg?: unknown; kid?: unknown };
+    header = decodeJwtJson(headerPart) as { alg?: unknown; kid?: unknown };
   } catch {
     return UNAUTHENTICATED;
   }
@@ -112,11 +100,13 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
     return { ok: false, reason: "unavailable" };
   }
   if (!key) return UNAUTHENTICATED;
+  const signature = base64UrlDecode(signaturePart);
+  if (!signature) return UNAUTHENTICATED;
   try {
     const valid = await crypto.subtle.verify(
       "RSASSA-PKCS1-v1_5",
       key,
-      base64UrlDecode(signaturePart),
+      signature,
       new TextEncoder().encode(`${headerPart}.${payloadPart}`),
     );
     if (!valid) return UNAUTHENTICATED;
@@ -124,7 +114,7 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
     // never served to an assertion the signer would refuse.
     const ownerEmails = config.ownerEmails.split(",");
     return checkClaims(
-      decodeJson(payloadPart),
+      decodeJwtJson(payloadPart),
       team,
       { audience: config.audience, ownerEmails },
       Date.now() / 1000,

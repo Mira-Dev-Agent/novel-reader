@@ -338,13 +338,19 @@ describe("assertion", () => {
   it("lets concurrent requests for a newly rotated key join the running refresh", async () => {
     expect((await call(await event())).status).toBe(200);
     clock += 60_000;
+    // The fetch signals when it starts, so the response is released only once a refresh is really running.
     let release: () => void = () => undefined;
+    let markStarted: () => void = () => undefined;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
     certs.mockImplementation(
       () =>
         new Promise((resolve) => {
           release = () => {
             resolve(Response.json({ keys: [{ ...publicJwk, kid: "k2", alg: "RS256" }] }));
           };
+          markStarted();
         }),
     );
     const rotated = await token(goodClaims(), "k2");
@@ -352,7 +358,9 @@ describe("assertion", () => {
       call(await event({ assertion: rotated })),
       call(await event({ assertion: rotated })),
     ]);
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await started;
+    // Lets the second request reach the in-flight refresh before it resolves.
+    await new Promise((resolve) => setTimeout(resolve, 20));
     release();
     expect((await pending).map((r) => r.status)).toEqual([200, 200]);
     expect(certs).toHaveBeenCalledTimes(2);
