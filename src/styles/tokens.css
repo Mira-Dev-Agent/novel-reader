@@ -7,6 +7,8 @@
   --line: #e6e1d8;
   --accent: #b5573b;
   --accent-soft: #f4e4dd;
+  /* Text on a filled --accent control: white on the darker light-theme accent, near-black on the dark one. */
+  --on-accent: #ffffff;
   --chat-bg: #f7eaea;
   --chat-text: #3b2a2a;
   --thread-bg: #ececea;
@@ -39,6 +41,7 @@
     --line: #34312c;
     --accent: #e08a6c;
     --accent-soft: #3a2820;
+    --on-accent: #171614;
     --chat-bg: #33292a;
     --chat-text: #f0dede;
     --thread-bg: #24231f;
@@ -56,6 +59,7 @@
   --line: #34312c;
   --accent: #e08a6c;
   --accent-soft: #3a2820;
+  --on-accent: #171614;
   --chat-bg: #33292a;
   --chat-text: #f0dede;
   --thread-bg: #24231f;

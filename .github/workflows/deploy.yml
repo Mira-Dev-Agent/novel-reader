@@ -3,6 +3,11 @@ name: Deploy
 # Deploys main to the Cloudflare Worker after the checks pass. It stays off until the repository variable
 # DEPLOY_ENABLED is "true" and the "production" environment holds CLOUDFLARE_API_TOKEN and
 # CLOUDFLARE_ACCOUNT_ID (a token limited to Workers Scripts edit on this account).
+#
+# The "production" environment secret ACCESS_TEAM_ORIGIN (the Access team origin, `https://<team>...`) is
+# written into the built _headers, so the app may frame its sign-in renewal page through Access. It is a
+# secret, not a variable, so the runner masks it in the public run log; nothing here prints it. Without it the
+# app ships with `frame-src 'self'` and an expired sign-in always needs "Sign in again".
 on:
   push:
     branches: [main]
@@ -42,7 +47,22 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      # The Android app's package name lets the app recognise launches from app 1.0.0 by their referrer; it
+      # is kept out of the repository, like the Worker's ASSETLINKS_PACKAGE. It is a secret, not a variable,
+      # because the run log prints the values of variables in a step's env; the runner masks secrets. Never
+      # echo it. The app trims surrounding whitespace from it (src/appUpdate/hint.ts).
       - run: npm run build
+        env:
+          VITE_ANDROID_PACKAGE: ${{ secrets.ANDROID_PACKAGE }}
+          ACCESS_TEAM_ORIGIN: ${{ secrets.ACCESS_TEAM_ORIGIN }}
+      # Reports whether the team origin made it into the policy, without printing the origin.
+      - name: Check the shell's frame-src
+        run: |
+          if grep -Eq "frame-src 'self' https://[^;' ]+;" dist/_headers; then
+            echo "frame-src allows the Access team origin"
+          else
+            echo "::warning::frame-src is 'self' only: ACCESS_TEAM_ORIGIN is unset, so quiet sign-in renewal can't work"
+          fi
       - name: Deploy the Worker
         run: npx wrangler deploy
         env:

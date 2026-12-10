@@ -1,0 +1,17 @@
+/* The refusal message, centred like the other load and error states. */
+.denied {
+  text-align: center;
+  font-family: var(--ui);
+  color: var(--muted);
+  padding: 48px 16px;
+}
+.denied p {
+  margin: 0 0 16px;
+}
+/* Try again and Use another account side by side, wrapping on narrow screens. */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}

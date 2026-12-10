@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { RENEW_SCRIPT, RENEWED_MESSAGE } from "@/shared/renew.ts";
 import { resetAccessKeys } from "@/worker/access.ts";
 import worker, { type Env } from "@/worker/index.ts";
 import { StateStore } from "@/worker/state.ts";
@@ -229,6 +231,24 @@ describe("Access check", () => {
   });
 });
 
+describe("account check", () => {
+  it("answers an owner with ok and no caching", async () => {
+    const res = await call("/api/me");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual({ ok: true });
+  });
+
+  it("refuses other accounts and missing tokens like every API path, and allows only GET and HEAD", async () => {
+    const denied = await call("/api/me", { claims: { ...goodClaims(), email: "someone@example.test" } });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "forbidden" });
+    expect((await call("/api/me", { claims: null })).status).toBe(401);
+    expect((await call("/api/me", { method: "POST" })).status).toBe(405);
+    expect((await call("/api/me", { method: "HEAD" })).status).toBe(200);
+  });
+});
+
 describe("content proxy", () => {
   it("signs a request for a valid key and passes the ETag through", async () => {
     const res = await call("/api/content/novels/novel/chapters/001-prologue.en.json", {
@@ -405,5 +425,254 @@ describe("sync API", () => {
     expect(
       (await put("/api/sync/novels/Bad_Slug/cover", { mutationId: "mutation-10", cover: "v" })).status,
     ).toBe(404);
+  });
+});
+
+describe("Android app download routes", () => {
+  const BUCKET_URL = "https://test-bucket.s3.ap-southeast-1.amazonaws.com";
+  const manifest = {
+    version: "1.1.0",
+    versionCode: 10100,
+    url: "/api/app/android/apk",
+    sha256: "ab".repeat(32),
+    size: 4,
+  };
+  /** What the app's updater sends with each APK request. */
+  const updater = { "x-library-updater": "1" };
+  const serveBucket = (latest: string | null, apk: Uint8Array | null = new Uint8Array([1, 2, 3, 4])) => {
+    s3 = (url) => {
+      if (url === `${BUCKET_URL}/app/android/latest.json` && latest !== null)
+        return new Response(latest, { status: 200 });
+      if (url === `${BUCKET_URL}/app/android/Library.apk` && apk !== null)
+        return new Response(apk, { status: 200, headers: { "content-length": String(apk.byteLength) } });
+      return new Response("<Error/>", { status: 403 });
+    };
+  };
+
+  it("serves the checked manifest from its fixed key with no caching", async () => {
+    serveBucket(JSON.stringify({ ...manifest, notes: "extra fields are dropped" }));
+    const res = await call("/api/app/android/latest");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual(manifest);
+    expect(s3Requests.map((r) => r.url)).toEqual([`${BUCKET_URL}/app/android/latest.json`]);
+    expect(s3Requests[0]?.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
+  });
+
+  it("serves the APK as an Android package with its size, and HEAD without a body", async () => {
+    serveBucket(null);
+    const res = await call("/api/app/android/apk", { headers: updater });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/vnd.android.package-archive");
+    expect(res.headers.get("content-length")).toBe("4");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+
+    const head = await call("/api/app/android/apk", { method: "HEAD", headers: updater });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe("4");
+    expect(await head.text()).toBe("");
+    expect(s3Requests[1]?.method).toBe("HEAD");
+  });
+
+  it("serves the APK to the updater's same-origin fetch, never as an attachment", async () => {
+    serveBucket(null);
+    const fetchHeaders = {
+      ...updater,
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "sec-fetch-site": "same-origin",
+    };
+    for (const method of ["GET", "HEAD"]) {
+      const res = await call("/api/app/android/apk", { method, headers: fetchHeaders });
+      expect(res.status, method).toBe(200);
+      expect(res.headers.get("content-disposition"), method).toBeNull();
+    }
+    const sameOriginMode = await call("/api/app/android/apk", {
+      headers: { ...fetchHeaders, "sec-fetch-mode": "same-origin" },
+    });
+    expect(new Uint8Array(await sameOriginMode.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(s3Requests).toHaveLength(3);
+  });
+
+  it.each([
+    [
+      "an address-bar visit",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "none" },
+    ],
+    [
+      "a link",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "same-origin" },
+    ],
+    [
+      "a download link",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "empty", "sec-fetch-site": "same-origin" },
+    ],
+    [
+      "a frame",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" },
+    ],
+    ["an embed", { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "embed", "sec-fetch-site": "same-origin" }],
+    [
+      "another site's fetch",
+      { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "sec-fetch-site": "cross-site" },
+    ],
+  ])("refuses %s to the APK before reading the bucket", async (_name, headers) => {
+    serveBucket(JSON.stringify(manifest));
+    for (const method of ["GET", "HEAD"]) {
+      // With the updater's header too, so only the Fetch Metadata check can refuse these.
+      const res = await call("/api/app/android/apk", { method, headers: { ...updater, ...headers } });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("content-type")).toMatch(/^application\/json/);
+      if (method === "GET") expect(await res.json()).toEqual({ error: "fetch_only" });
+    }
+    // The manifest is plain data and stays readable however it is opened.
+    expect((await call("/api/app/android/latest", { headers })).status).toBe(200);
+    expect(s3Requests.map((r) => r.url)).toEqual([`${BUCKET_URL}/app/android/latest.json`]);
+  });
+
+  it.each([
+    ["no Fetch Metadata", {}],
+    [
+      "a same-origin fetch",
+      { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "sec-fetch-site": "same-origin" },
+    ],
+    ["a navigation", { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" }],
+    ["another header value", { "x-library-updater": "yes" }],
+  ])(
+    "refuses an APK request without the updater's header (%s) before reading the bucket",
+    async (_name, headers) => {
+      serveBucket(null);
+      for (const method of ["GET", "HEAD"]) {
+        const res = await call("/api/app/android/apk", { method, headers });
+        expect(res.status, method).toBe(403);
+        if (method === "GET") expect(await res.json()).toEqual({ error: "fetch_only" });
+      }
+      expect(s3Requests).toHaveLength(0);
+    },
+  );
+
+  it("answers other paths under /api/app with 404 and never asks the bucket", async () => {
+    serveBucket(JSON.stringify(manifest));
+    for (const path of [
+      "/api/app",
+      "/api/app/",
+      "/api/app/android",
+      "/api/app/android/",
+      "/api/app/android/latest.json",
+      "/api/app/android/Library.apk",
+      "/api/app/android/apk/",
+      "/api/app/android/apk/x",
+      "/api/app/android/%61pk",
+      "/api/app/ios/latest",
+    ]) {
+      const res = await call(path);
+      expect(res.status, path).toBe(404);
+    }
+    expect(s3Requests).toHaveLength(0);
+  });
+
+  it("allows only GET and HEAD", async () => {
+    serveBucket(JSON.stringify(manifest));
+    for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
+      expect((await call("/api/app/android/latest", { method })).status).toBe(405);
+      expect((await call("/api/app/android/apk", { method })).status).toBe(405);
+    }
+    expect(s3Requests).toHaveLength(0);
+  });
+
+  it("refuses missing tokens and other accounts before reading the bucket", async () => {
+    serveBucket(JSON.stringify(manifest));
+    for (const path of ["/api/app/android/latest", "/api/app/android/apk"]) {
+      expect((await call(path, { claims: null })).status).toBe(401);
+      const denied = await call(path, { claims: { ...goodClaims(), email: "someone@example.test" } });
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: "forbidden" });
+    }
+    expect(s3Requests).toHaveLength(0);
+  });
+
+  it("answers 404 for a missing object and 502 when S3 refuses the read", async () => {
+    serveBucket(null, null);
+    expect((await call("/api/app/android/latest")).status).toBe(404);
+    expect((await call("/api/app/android/apk", { headers: updater })).status).toBe(404);
+    // A 4xx other than 403/404 (aws4fetch retries 5xx answers with backoff).
+    s3 = () => new Response("<Error/>", { status: 400 });
+    expect((await call("/api/app/android/latest")).status).toBe(502);
+    expect((await call("/api/app/android/apk", { headers: updater })).status).toBe(502);
+  });
+
+  it.each([
+    ["not JSON", "{"],
+    ["a different url", JSON.stringify({ ...manifest, url: "https://elsewhere.example.test/app.apk" })],
+    ["an upper-case checksum", JSON.stringify({ ...manifest, sha256: "AB".repeat(32) })],
+    ["a short checksum", JSON.stringify({ ...manifest, sha256: "ab".repeat(31) })],
+    ["a size over 64 MiB", JSON.stringify({ ...manifest, size: 64 * 1024 * 1024 + 1 })],
+    ["a zero size", JSON.stringify({ ...manifest, size: 0 })],
+    ["a fractional size", JSON.stringify({ ...manifest, size: 1.5 })],
+    ["a mismatched versionCode", JSON.stringify({ ...manifest, versionCode: 10000 })],
+    ["a patch over 99", JSON.stringify({ ...manifest, version: "1.0.100", versionCode: 10100 })],
+    ["a missing field", JSON.stringify({ ...manifest, size: undefined })],
+    ["an oversized file", JSON.stringify({ ...manifest, padding: "x".repeat(20_000) })],
+  ])("refuses a manifest with %s", async (_name, body) => {
+    serveBucket(body);
+    const res = await call("/api/app/android/latest");
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "invalid_manifest" });
+  });
+});
+
+describe("sign-in renewal page", () => {
+  const ATTEMPT = "attempt-0123456789";
+
+  it("serves the owner a no-store page that posts the attempt to its parent under a hash-only policy", async () => {
+    const res = await call(`/api/auth/renew?attempt=${ATTEMPT}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const html = await res.text();
+    expect(html).toContain(`data-attempt="${ATTEMPT}"`);
+    const script = /<script>([^<]*)<\/script>/.exec(html)?.[1];
+    expect(script).toBe(RENEW_SCRIPT);
+    expect(script).toContain(`type: "${RENEWED_MESSAGE}"`);
+    expect(script).toContain("location.origin");
+    const hash = createHash("sha256")
+      .update(script ?? "")
+      .digest("base64");
+    expect(res.headers.get("content-security-policy")).toBe(
+      `default-src 'none'; script-src 'sha256-${hash}'; base-uri 'none'; frame-ancestors 'self'`,
+    );
+    expect(html.match(/<script/g)).toHaveLength(1);
+  });
+
+  it("echoes only a valid attempt id", async () => {
+    for (const bad of ["", "short", "a".repeat(65), "abcdefgh%22%3E", "abcdefgh<x>", "abc def gh"]) {
+      const res = await call(`/api/auth/renew?attempt=${bad}`);
+      expect(res.status).toBe(400);
+      expect(res.headers.get("content-type")).toContain("application/json");
+    }
+    expect((await call("/api/auth/renew")).status).toBe(400);
+  });
+
+  it("refuses other accounts and missing tokens like every API path", async () => {
+    const denied = await call(`/api/auth/renew?attempt=${ATTEMPT}`, {
+      claims: { ...goodClaims(), email: "someone@example.test" },
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "forbidden" });
+    const missing = await call(`/api/auth/renew?attempt=${ATTEMPT}`, { claims: null });
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: "unauthenticated" });
+  });
+
+  it("allows only GET", async () => {
+    for (const method of ["POST", "PUT", "DELETE", "HEAD"])
+      expect((await call(`/api/auth/renew?attempt=${ATTEMPT}`, { method })).status).toBe(405);
+  });
+
+  it("never reaches the app shell, even under a longer path", async () => {
+    const res = await call(`/api/auth/renew/x?attempt=${ATTEMPT}`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toBe("app shell");
   });
 });

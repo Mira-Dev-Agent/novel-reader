@@ -3,14 +3,24 @@
  * browsing offline, which parts of each novel were downloaded as a whole, and the sizes of cached covers (the
  * images themselves are in the service worker's covers cache).
  *
- * Object stores (schema version 1):
+ * Object stores (schema version 3):
  * - `chapterMeta` [slug, id, lang] → { slug, id, lang, rev, size, savedAt }: what is stored, read on its own
  *   so listing a novel's downloads never loads the chapter text;
  * - `chapterData` [slug, id, lang] → { slug, id, lang, data }: the chapter file as downloaded;
  * - `snapshots` key → { key, data, size, savedAt }: `library.json` and `novels/<slug>/novel.json`;
  * - `novels` slug → { slug, wholeNovel, wholeParts }: the novel or parts downloaded as a whole;
- * - `covers` [slug, key] → { slug, key, size }.
+ * - `covers` [slug, key] → { slug, key, size };
+ * - `epochs` slug → { slug, epoch }: the novel's download epoch (version 2; see below);
+ * - `state` key → app-wide records (version 3): `denial` → { key, generation, denied }, the one authoritative
+ *   record of whether the server refused this account (see src/state/denial.ts).
  * A chapter's meta and data records are always written and deleted together in one transaction.
+ *
+ * Download epochs: an explicit delete of a novel's downloads bumps its epoch first. A download or cover save
+ * captures the epoch when it starts, and every write it makes (a chapter, a whole-download flag, a cover
+ * record) checks the epoch inside the same readwrite transaction as the write and aborts without writing if
+ * it changed (`EpochChangedError`). Because the check and the write share one transaction, a bump from
+ * another tab can't slip in between, so nothing a download started before the delete can land after it. The
+ * epoch record is never deleted, so the counter only moves forward.
  *
  * The schema changes only through MIGRATIONS: entry n upgrades a database at version n to version n + 1, and
  * opening runs every step from the stored version up, so a database from any earlier release is brought up
@@ -82,7 +92,284 @@ export const MIGRATIONS: readonly Migration[] = [
     db.createObjectStore("novels", { keyPath: "slug" });
     db.createObjectStore("covers", { keyPath: ["slug", "key"] });
   },
+  (db) => {
+    db.createObjectStore("epochs", { keyPath: "slug" });
+  },
+  (db) => {
+    db.createObjectStore("state", { keyPath: "key" });
+  },
 ];
+
+/**
+ * The shared denial record: whether the server refused this account; the number of refusals ever recorded
+ * (never reset); the observation that made the current generation; and, per observation origin, the highest
+ * sequence number recorded (see `recordDenialIn`).
+ */
+export interface DenialRecord {
+  generation: number;
+  denied: boolean;
+  last: string | null;
+  recorded: Record<string, number>;
+}
+
+/** What recording an observation did: the record afterwards, and whether this write added a generation. */
+export interface DenialWrite {
+  record: DenialRecord;
+  advanced: boolean;
+}
+
+/** What a clear did: the record afterwards, and whether this transaction changed it. */
+export interface DenialClear {
+  record: DenialRecord;
+  changed: boolean;
+}
+
+/**
+ * Makes observation ids for one context (a page load, or one run of the service worker): `<origin>:<sequence>`,
+ * with a random origin for the context and a sequence that counts up from 1 in the order the context
+ * observes denials.
+ */
+export function observationSource(): () => string {
+  const origin = crypto.randomUUID();
+  let sequence = 0;
+  return () => {
+    sequence += 1;
+    return `${origin}:${String(sequence)}`;
+  };
+}
+
+/** An observation id's origin and sequence; an id without a sequence counts as its origin's only one. */
+export function parseObservation(id: string): { origin: string; sequence: number } {
+  const at = id.lastIndexOf(":");
+  const sequence = at < 0 ? NaN : Number(id.slice(at + 1));
+  if (!Number.isSafeInteger(sequence) || sequence < 1) return { origin: id, sequence: 1 };
+  return { origin: id.slice(0, at), sequence };
+}
+
+/**
+ * Whether `record` already accounts for the observation `id`: its origin has a sequence at least as high
+ * recorded. Either that id was recorded itself, or a later observation of the same context was; the context
+ * observed this one first, so whatever cleared the later one came after this one as well.
+ */
+export function isRecorded(record: DenialRecord, id: string): boolean {
+  const { origin, sequence } = parseObservation(id);
+  return (record.recorded[origin] ?? 0) >= sequence;
+}
+
+const DENIAL_KEY = "denial";
+/** The service worker's cover gate (`CoverGate`), kept beside the denial record. */
+const COVER_GATE_KEY = "cover-gate";
+/**
+ * Where earlier builds of this store kept the worker's "unresolved" mark (`{ key, at }`, the time of a cover
+ * 403 it couldn't classify). Read only to carry such a mark into the gate (`coverGateOf`); every gate write
+ * deletes it.
+ */
+const LEGACY_UNRESOLVED_KEY = "cover-unresolved";
+
+/**
+ * One cover request in the service worker's cover gate. `generation` numbers the requests in the order they
+ * began; `run` identifies the run of the worker that made it (a random id per start of the worker).
+ * `clearedFrom` is null while the request is open (sent, its answer not yet settled), and otherwise the
+ * first generation whose fresh cover ends the entry: a request that began after this one's 403 was found
+ * unresolved.
+ */
+export interface CoverGateEntry {
+  generation: number;
+  run: string;
+  clearedFrom: number | null;
+}
+
+/**
+ * The service worker's durable record of cover requests that may have been answered with the owner denial
+ * without that being recorded: requests still open, and 403s it couldn't classify. `next` is the generation
+ * the next request gets. Each request is entered before it is sent (`beginCoverIn`), so a worker that stops
+ * at any point after sending it leaves an entry behind. Other runs find it open under another run's id and
+ * hold cached covers back on it (`coverGateBlocks`); once that run is known to have stopped, the entry waits
+ * only for a fresh cover to a request that began afterwards (`beginCoverIn`).
+ */
+export interface CoverGate {
+  next: number;
+  entries: CoverGateEntry[];
+}
+
+/**
+ * How a cover request ended: `settled` (its answer was anything but an unclassified 403, or its owner denial
+ * is in the denial record), `fresh` (a fresh cover: the server accepted the account when it answered) or
+ * `unresolved` (a 403 whose body couldn't be classified).
+ */
+export type CoverOutcome = "settled" | "fresh" | "unresolved";
+
+/**
+ * Reads a stored gate; none (a 1.4.0 database, or no cover requested yet) reads as empty. A legacy
+ * "unresolved" mark becomes an entry that only a later request's fresh cover ends, as the mark was.
+ */
+export function coverGateOf(stored: unknown, legacy?: unknown): CoverGate {
+  const r = (typeof stored === "object" && stored !== null ? stored : {}) as {
+    next?: unknown;
+    entries?: unknown;
+  };
+  const entries: CoverGateEntry[] = [];
+  if (Array.isArray(r.entries))
+    for (const e of r.entries as unknown[]) {
+      const entry = (typeof e === "object" && e !== null ? e : {}) as Partial<
+        Record<keyof CoverGateEntry, unknown>
+      >;
+      if (typeof entry.generation !== "number") continue;
+      entries.push({
+        generation: entry.generation,
+        run: typeof entry.run === "string" ? entry.run : "",
+        // An unreadable value is kept as unresolved from its own generation on, so it still holds covers back.
+        clearedFrom:
+          entry.clearedFrom === null
+            ? null
+            : typeof entry.clearedFrom === "number"
+              ? entry.clearedFrom
+              : entry.generation,
+      });
+    }
+  let next = typeof r.next === "number" ? r.next : 1;
+  for (const entry of entries) next = Math.max(next, entry.generation + 1);
+  if (typeof legacy === "object" && legacy !== null && "at" in legacy) {
+    entries.push({ generation: next, run: "", clearedFrom: next });
+    next += 1;
+  }
+  return { next, entries };
+}
+
+/**
+ * The gate after the run `run` begins a cover request, and that request's generation. Open entries of the
+ * runs in `abandoned` (runs known to have stopped, so their answers will never be settled) become unresolved
+ * from this request on, so its fresh cover, or a later one's, ends them. Open entries of any other run are
+ * left open: that run may still be alive and receive a 403 for them, so they keep holding covers back until
+ * it settles them itself, or until it is known to have stopped.
+ */
+export function beginCoverIn(
+  gate: CoverGate,
+  run: string,
+  abandoned: ReadonlySet<string> = new Set(),
+): { gate: CoverGate; generation: number } {
+  const generation = gate.next;
+  const entries = gate.entries.map((entry) =>
+    entry.clearedFrom === null && entry.run !== run && abandoned.has(entry.run)
+      ? { ...entry, clearedFrom: generation }
+      : entry,
+  );
+  entries.push({ generation, run, clearedFrom: null });
+  return { gate: { next: generation + 1, entries }, generation };
+}
+
+/**
+ * The gate after the request `generation` ended with `outcome` (see `CoverOutcome`). A fresh cover also
+ * ends every unresolved entry it comes after: the server accepted the account after those 403s. An
+ * unresolved request is ended only by a request that begins from now on, which comes after its 403 arrived.
+ */
+export function settleCoverIn(gate: CoverGate, generation: number, outcome: CoverOutcome): CoverGate {
+  if (outcome === "unresolved") {
+    const found = gate.entries.some((entry) => entry.generation === generation);
+    const entries = gate.entries.map((entry) =>
+      entry.generation === generation ? { ...entry, clearedFrom: gate.next } : entry,
+    );
+    // An entry that is missing still records the 403, so it holds covers back like any other.
+    if (!found) entries.push({ generation, run: "", clearedFrom: gate.next });
+    return { next: gate.next, entries };
+  }
+  return {
+    next: gate.next,
+    entries: gate.entries.filter(
+      (entry) =>
+        entry.generation !== generation &&
+        !(outcome === "fresh" && entry.clearedFrom !== null && entry.clearedFrom <= generation),
+    ),
+  };
+}
+
+/**
+ * Whether the gate holds cached covers back from the run `run`: an unresolved entry, or an entry another
+ * run left open. This run's own open requests don't count: it settles their answers itself, and tracks
+ * their 403s in memory while it classifies them.
+ */
+export function coverGateBlocks(gate: CoverGate, run: string): boolean {
+  return gate.entries.some((entry) => entry.clearedFrom !== null || entry.run !== run);
+}
+
+/**
+ * Reads a stored record. 1.4.0 databases have no record, which reads as allowed. Records written by earlier
+ * builds of this store kept a list of observation ids instead of per-origin sequences; each listed id is
+ * parsed like any other (`parseObservation`): `<origin>:<sequence>` counts for that origin up to that
+ * sequence, and an id without a sequence (a plain UUID) counts as sequence 1 of an origin of its own.
+ */
+export const denialOf = (stored: unknown): DenialRecord => {
+  const r = (typeof stored === "object" && stored !== null ? stored : {}) as {
+    generation?: unknown;
+    denied?: unknown;
+    last?: unknown;
+    recorded?: unknown;
+    observations?: unknown;
+  };
+  const recorded: Record<string, number> = {};
+  if (typeof r.recorded === "object" && r.recorded !== null)
+    for (const [origin, sequence] of Object.entries(r.recorded))
+      if (typeof sequence === "number") recorded[origin] = sequence;
+  const legacy = Array.isArray(r.observations)
+    ? r.observations.filter((id): id is string => typeof id === "string")
+    : [];
+  for (const id of legacy) {
+    const { origin, sequence } = parseObservation(id);
+    recorded[origin] = Math.max(recorded[origin] ?? 0, sequence);
+  }
+  return {
+    generation: typeof r.generation === "number" ? r.generation : 0,
+    denied: r.denied === true,
+    last: typeof r.last === "string" ? r.last : (legacy.at(-1) ?? null),
+    recorded,
+  };
+};
+
+/**
+ * The record after recording the denial observation `observation`. An observation the record already
+ * accounts for (`isRecorded`) changes nothing, even when its denial has since been cleared, so a page and the
+ * service worker can both write the same observation, and a write retried any time later can't bring the
+ * denial back as a newer generation. The per-origin sequences make that hold however many observations
+ * come in between: the record grows by one entry per context that observed a denial, never per observation.
+ * Any other observation moves the generation on and sets `denied`, even when it was set already.
+ */
+export function recordDenialIn(current: DenialRecord, observation: string): DenialWrite {
+  if (isRecorded(current, observation)) return { record: current, advanced: false };
+  const { origin, sequence } = parseObservation(observation);
+  return {
+    record: {
+      generation: current.generation + 1,
+      denied: true,
+      last: observation,
+      recorded: { ...current.recorded, [origin]: sequence },
+    },
+    advanced: true,
+  };
+}
+
+/** The record after clearing the denial at `generation`: unchanged unless that is still the current denial. */
+export function clearDenialIn(current: DenialRecord, generation: number): DenialClear {
+  if (!current.denied || current.generation !== generation) return { record: current, changed: false };
+  return { record: { ...current, denied: false }, changed: true };
+}
+
+interface EpochRecord {
+  slug: string;
+  epoch: number;
+}
+
+/** A novel's downloads were deleted after this write's download started, so the write was dropped. */
+export class EpochChangedError extends Error {
+  constructor() {
+    super("The novel's downloads were deleted since this download started");
+    this.name = "EpochChangedError";
+  }
+}
+
+const epochOf = (record: unknown): number =>
+  typeof record === "object" && record !== null && typeof (record as EpochRecord).epoch === "number"
+    ? (record as EpochRecord).epoch
+    : 0;
 
 /** Resolves with a request's result. */
 export function request<T>(req: IDBRequest<T>): Promise<T> {
@@ -204,6 +491,57 @@ export class OfflineDb {
     await finished;
   }
 
+  /**
+   * A write that happens only while the novel's epoch still equals `epoch`: one readwrite transaction over
+   * `stores` and `epochs` reads the epoch first, then either runs `run` or aborts, writing nothing, and
+   * rejects with EpochChangedError.
+   */
+  private async writeIfEpoch(
+    slug: string,
+    epoch: number,
+    stores: string[],
+    run: (tx: IDBTransaction) => void,
+  ): Promise<void> {
+    // An object, so the check after the await isn't narrowed to its starting value.
+    const outcome = { stale: false };
+    try {
+      await this.write([...stores, "epochs"], (tx) => {
+        const read = tx.objectStore("epochs").get(slug);
+        // Requests made in a success callback keep the transaction open, so the writes join it.
+        read.onsuccess = () => {
+          if (epochOf(read.result) !== epoch) {
+            outcome.stale = true;
+            tx.abort();
+            return;
+          }
+          run(tx);
+        };
+      });
+    } catch (error) {
+      if (outcome.stale) throw new EpochChangedError();
+      throw error;
+    }
+  }
+
+  /** The novel's download epoch; 0 until its downloads are first deleted. */
+  async getEpoch(slug: string): Promise<number> {
+    return epochOf(await this.read("epochs", (s) => s.get(slug)));
+  }
+
+  /** Moves the novel's download epoch on by one in its own transaction and returns the new value. */
+  async bumpEpoch(slug: string): Promise<number> {
+    let next = 0;
+    await this.write(["epochs"], (tx) => {
+      const store = tx.objectStore("epochs");
+      const read = store.get(slug);
+      read.onsuccess = () => {
+        next = epochOf(read.result) + 1;
+        store.put({ slug, epoch: next } satisfies EpochRecord);
+      };
+    });
+    return next;
+  }
+
   getChapterData(slug: string, id: string, lang: Lang): Promise<ChapterData | undefined> {
     return this.read("chapterData", (s) => s.get([slug, id, lang]) as IDBRequest<ChapterData | undefined>);
   }
@@ -216,10 +554,13 @@ export class OfflineDb {
     return this.read("chapterMeta", (s) => s.getAll() as IDBRequest<ChapterMeta[]>);
   }
 
-  /** Stores one chapter's files (all its languages) in one transaction, replacing earlier copies. */
-  putChapter(slug: string, id: string, files: readonly ChapterFileToStore[]): Promise<void> {
+  /**
+   * Stores one chapter's files (all its languages) in one transaction, replacing earlier copies. With an
+   * `epoch`, the write happens only if the novel's epoch still has that value (EpochChangedError otherwise).
+   */
+  putChapter(slug: string, id: string, files: readonly ChapterFileToStore[], epoch?: number): Promise<void> {
     const savedAt = Date.now();
-    return this.write(["chapterMeta", "chapterData"], (tx) => {
+    const run = (tx: IDBTransaction) => {
       const meta = tx.objectStore("chapterMeta");
       const data = tx.objectStore("chapterData");
       for (const file of files) {
@@ -233,7 +574,14 @@ export class OfflineDb {
         } satisfies ChapterMeta);
         data.put({ slug, id, lang: file.lang, data: file.data } satisfies ChapterData);
       }
-    });
+    };
+    const stores = ["chapterMeta", "chapterData"];
+    return epoch === undefined ? this.write(stores, run) : this.writeIfEpoch(slug, epoch, stores, run);
+  }
+
+  /** How many chapter files of the novel are stored. */
+  countChapters(slug: string): Promise<number> {
+    return this.read("chapterMeta", (s) => s.count(novelRange(slug)));
   }
 
   /** Deletes the given files of a novel; with no list, all its chapter files. */
@@ -267,6 +615,68 @@ export class OfflineDb {
     });
   }
 
+  /**
+   * Reads, changes and writes the novel's download record in one transaction, so changes from different
+   * tabs to different fields (or different parts) all survive. `change` returns the new record, or null to
+   * leave the store as it is. Resolves with the record as stored afterwards.
+   */
+  private async changeNovel(
+    slug: string,
+    change: (record: NovelRecord | undefined) => NovelRecord | null,
+    epoch?: number,
+  ): Promise<NovelRecord | undefined> {
+    let result: NovelRecord | undefined;
+    const run = (tx: IDBTransaction) => {
+      const store = tx.objectStore("novels");
+      const read = store.get(slug) as IDBRequest<NovelRecord | undefined>;
+      read.onsuccess = () => {
+        result = read.result;
+        const next = change(read.result);
+        if (!next) return;
+        store.put(next);
+        result = next;
+      };
+    };
+    if (epoch === undefined) await this.write(["novels"], run);
+    else await this.writeIfEpoch(slug, epoch, ["novels"], run);
+    return result;
+  }
+
+  /** Records that the whole novel was downloaded, if its epoch is still `epoch` (EpochChangedError otherwise). */
+  async setWholeNovel(slug: string, epoch: number): Promise<NovelRecord> {
+    const record = await this.changeNovel(
+      slug,
+      (r) => ({ slug, wholeNovel: true, wholeParts: [...(r?.wholeParts ?? [])] }),
+      epoch,
+    );
+    return record ?? { slug, wholeNovel: true, wholeParts: [] };
+  }
+
+  /** Records that a part was downloaded as a whole, if the epoch is still `epoch` (EpochChangedError otherwise). */
+  async addWholePart(slug: string, part: string, epoch: number): Promise<NovelRecord> {
+    const record = await this.changeNovel(
+      slug,
+      (r) => {
+        const parts = r?.wholeParts ?? [];
+        return parts.includes(part)
+          ? null
+          : { slug, wholeNovel: r?.wholeNovel ?? false, wholeParts: [...parts, part] };
+      },
+      epoch,
+    );
+    return record ?? { slug, wholeNovel: false, wholeParts: [part] };
+  }
+
+  /**
+   * Clears the whole-novel flag and removes the given parts' flags, after some of their chapters were
+   * deleted. A novel without a record gets none.
+   */
+  clearWhole(slug: string, parts: readonly string[]): Promise<NovelRecord | undefined> {
+    return this.changeNovel(slug, (r) =>
+      r ? { slug, wholeNovel: false, wholeParts: r.wholeParts.filter((p) => !parts.includes(p)) } : null,
+    );
+  }
+
   listCovers(slug?: string): Promise<CoverRecord[]> {
     return this.read("covers", (s) =>
       slug === undefined
@@ -275,10 +685,141 @@ export class OfflineDb {
     );
   }
 
-  putCover(record: CoverRecord): Promise<void> {
-    return this.write(["covers"], (tx) => {
+  getCover(slug: string, key: string): Promise<CoverRecord | undefined> {
+    return this.read("covers", (s) => s.get([slug, key]) as IDBRequest<CoverRecord | undefined>);
+  }
+
+  /** Records a cached cover's size; with an `epoch`, only if the novel's epoch still has that value. */
+  putCover(record: CoverRecord, epoch?: number): Promise<void> {
+    const run = (tx: IDBTransaction) => {
       tx.objectStore("covers").put(record);
+    };
+    return epoch === undefined
+      ? this.write(["covers"], run)
+      : this.writeIfEpoch(record.slug, epoch, ["covers"], run);
+  }
+
+  /** Deletes a novel's cover records. */
+  deleteCoverRecords(slug: string): Promise<void> {
+    return this.write(["covers"], (tx) => {
+      tx.objectStore("covers").delete(novelRange(slug));
     });
+  }
+
+  /**
+   * Deletes a novel's cover records and whole-download record, but only if it has no chapter stored; returns
+   * whether it did. Chapters are never deleted here.
+   *
+   * The count and the deletes run in one readwrite transaction whose scope includes both chapter stores.
+   * IndexedDB runs readwrite transactions with overlapping scopes one after another, across tabs too, so a
+   * chapter another tab stores either commits before the count (and is counted, keeping the records) or
+   * starts after the deletes have committed. A tab whose own list of the novel's chapters is out of date
+   * therefore can't remove what another tab still uses.
+   */
+  async deleteNovelIfEmpty(slug: string): Promise<boolean> {
+    let deleted = false;
+    await this.write(["chapterMeta", "chapterData", "covers", "novels"], (tx) => {
+      const count = tx.objectStore("chapterMeta").count(novelRange(slug));
+      // Requests made in a success callback keep the transaction open, so the deletes join it.
+      count.onsuccess = () => {
+        if (count.result > 0) return;
+        deleted = true;
+        tx.objectStore("covers").delete(novelRange(slug));
+        tx.objectStore("novels").delete(slug);
+      };
+    });
+    return deleted;
+  }
+
+  async getDenial(): Promise<DenialRecord> {
+    return denialOf(await this.read("state", (s) => s.get(DENIAL_KEY)));
+  }
+
+  /**
+   * Records the denial observation `observation` (`recordDenialIn`) in one readwrite transaction, which
+   * IndexedDB runs atomically against every other tab and the service worker.
+   */
+  async recordDenial(observation: string): Promise<DenialWrite> {
+    let result: DenialWrite = { record: denialOf(undefined), advanced: false };
+    await this.write(["state"], (tx) => {
+      const store = tx.objectStore("state");
+      const read = store.get(DENIAL_KEY);
+      read.onsuccess = () => {
+        result = recordDenialIn(denialOf(read.result), observation);
+        if (result.advanced) store.put({ key: DENIAL_KEY, ...result.record });
+      };
+    });
+    return result;
+  }
+
+  /**
+   * Clears the denial, but only if no denial was recorded since `generation` (the generation a page knew when
+   * it sent the request that was then authorised). The check and the write share one transaction, which
+   * IndexedDB runs atomically against every other tab and the service worker. Returns the record afterwards,
+   * and whether this transaction changed it (it doesn't when the denial was cleared already or moved on).
+   */
+  async clearDenial(generation: number): Promise<DenialClear> {
+    let result: DenialClear = { record: denialOf(undefined), changed: false };
+    await this.write(["state"], (tx) => {
+      const store = tx.objectStore("state");
+      const read = store.get(DENIAL_KEY);
+      read.onsuccess = () => {
+        result = clearDenialIn(denialOf(read.result), generation);
+        if (result.changed) store.put({ key: DENIAL_KEY, ...result.record });
+      };
+    });
+    return result;
+  }
+
+  /** The service worker's cover gate (`CoverGate`), with a legacy "unresolved" mark carried into it. */
+  async getCoverGate(): Promise<CoverGate> {
+    const store = (await this.db()).transaction("state", "readonly").objectStore("state");
+    const [stored, legacy] = await Promise.all([
+      request<unknown>(store.get(COVER_GATE_KEY)),
+      request<unknown>(store.get(LEGACY_UNRESOLVED_KEY)),
+    ]);
+    return coverGateOf(stored, legacy);
+  }
+
+  /**
+   * Applies `change` to the cover gate in one readwrite transaction, which IndexedDB runs atomically against
+   * every other context, and returns the gate it wrote.
+   */
+  private changeCoverGate(change: (gate: CoverGate) => CoverGate): Promise<CoverGate> {
+    let result: CoverGate | null = null;
+    return this.write(["state"], (tx) => {
+      const store = tx.objectStore("state");
+      const gate = store.get(COVER_GATE_KEY);
+      const old = store.get(LEGACY_UNRESOLVED_KEY);
+      // The second request's success comes after the first's, so both results are in by then.
+      old.onsuccess = () => {
+        result = change(coverGateOf(gate.result, old.result));
+        store.put({ key: COVER_GATE_KEY, ...result });
+        if (old.result !== undefined) store.delete(LEGACY_UNRESOLVED_KEY);
+      };
+    }).then(() => {
+      if (result === null) throw new Error("The cover gate wasn't written");
+      return result;
+    });
+  }
+
+  /**
+   * Enters a cover request the run `run` is about to send, ending the open entries of the `abandoned` runs
+   * (`beginCoverIn`); resolves with its generation.
+   */
+  async beginCover(run: string, abandoned: ReadonlySet<string>): Promise<number> {
+    let generation = 0;
+    await this.changeCoverGate((gate) => {
+      const begun = beginCoverIn(gate, run, abandoned);
+      generation = begun.generation;
+      return begun.gate;
+    });
+    return generation;
+  }
+
+  /** Records how the cover request `generation` ended (`settleCoverIn`). */
+  async settleCover(generation: number, outcome: CoverOutcome): Promise<void> {
+    await this.changeCoverGate((gate) => settleCoverIn(gate, generation, outcome));
   }
 
   /** Deletes everything downloaded for a novel: chapters, cover records and its whole-download record. */

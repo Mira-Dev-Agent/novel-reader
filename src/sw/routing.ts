@@ -6,9 +6,9 @@
  * 1. Only same-origin GETs are handled; everything else goes to the network untouched.
  * 2. Cover images under `/api/content/novels/<slug>/covers/<key>.webp` are the one API exception: network
  *    first, falling back to the covers cache that downloads fill, so downloaded novels keep their covers
- *    offline. All other `/api` paths, the Access endpoints under `/cdn-cgi`, the access-denied page and
- *    `/.well-known` are never answered by the worker, so sign-in redirects and API errors reach the page as
- *    the server sent them.
+ *    offline. All other `/api` paths (the Android app downloads under `/api/app` included), the Access
+ *    endpoints under `/cdn-cgi`, the access-denied page and `/.well-known` are never answered by the worker,
+ *    so sign-in redirects and API errors reach the page as the server sent them.
  * 3. Navigations go to the network first and fall back to the cached app shell when the network fails or is
  *    too slow (the app routes on the client, so the shell serves every page).
  * 4. Files of the current build (the precache list) are served from the shell cache.
@@ -24,13 +24,25 @@ export const COVERS_CACHE = `${PREFIX}covers-v1`;
 export const SHELL_URL = "/";
 /** How long a navigation or cover request may take before the cached copy is used instead. */
 export const NETWORK_TIMEOUT_MS = 4_000;
+/**
+ * The build marker vite.config.ts writes into index.html's head: `<meta name="app-build" content="<revision>">`,
+ * where the revision is the one its service worker carries. vite.config.ts writes the same format (it can't
+ * import this module).
+ */
+const BUILD_MARKER = /<meta name="app-build" content="([0-9a-f]+)">/;
+
+/** The build revision an index.html was built with, or null when it has no marker (builds before 1.5.0). */
+export function readBuildMarker(html: string): string | null {
+  return BUILD_MARKER.exec(html)?.[1] ?? null;
+}
+
 /** Message a page sends to a waiting worker to make it take over now. */
 export const SKIP_WAITING = "SKIP_WAITING";
 
 export const shellCacheName = (revision: string): string => SHELL_CACHE_PREFIX + revision;
 
 const SEGMENT = "[a-z0-9]+(?:-[a-z0-9]+)*";
-const COVER_PATH = new RegExp(`^/api/content/novels/${SEGMENT}/covers/${SEGMENT}\\.webp$`);
+const COVER_PATH = new RegExp(`^/api/content/novels/(${SEGMENT})/covers/${SEGMENT}\\.webp$`);
 
 export type RouteKind = "navigate" | "precached" | "cover" | "pass";
 
@@ -56,6 +68,11 @@ export function isNetworkOnly(path: string): boolean {
 
 export function isCoverPath(path: string): boolean {
   return COVER_PATH.test(path);
+}
+
+/** The novel slug of a cover path, or null when the path isn't a cover's. */
+export function coverSlug(path: string): string | null {
+  return COVER_PATH.exec(path)?.[1] ?? null;
 }
 
 /** How the worker answers a request; see the file comment for the rules. */

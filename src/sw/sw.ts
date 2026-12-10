@@ -6,26 +6,25 @@
  *
  * Lifecycle:
  * - install: fetches the app shell (`/`, which is index.html) and every listed file into this build's shell
- *   cache. A file already cached under the same immutable name by an earlier build is copied instead of
- *   downloaded. Any failure (offline, signed out, a server error, HTML where a file was expected) fails the
- *   install; the browser retries on a later visit, and the previous build keeps serving meanwhile.
+ *   cache (`install` in handlers.ts). The shell must carry this build's revision in its build marker. Any
+ *   failure fails the install; the browser retries on a later visit, and the previous build keeps serving
+ *   meanwhile.
  * - waiting: a new build doesn't take over a page that is open. The page shows "Update ready" and, when the
  *   reader chooses Reload, posts SKIP_WAITING; the page reloads once the new worker controls it. The first
  *   install claims open pages at once, since no older build is serving them.
  * - activate: deletes the shell caches of other builds (the covers cache is kept) and claims open pages.
  *
  * Request handling follows `routeRequest` in routing.ts; navigations and covers are answered by handlers.ts.
+ * `__PRECACHE__.revision` is also the revision the build writes into index.html's build marker.
  */
+import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
+import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
+import { webLocks } from "@/src/offline/locks.ts";
 import { createHandlers } from "@/src/sw/handlers.ts";
 import {
   COVERS_CACHE,
   NETWORK_TIMEOUT_MS,
-  SHELL_URL,
-  SKIP_WAITING,
-  installProblem,
-  isImmutable,
   routeRequest,
-  runLimited,
   shellCacheName,
   staleCaches,
 } from "@/src/sw/routing.ts";
@@ -37,18 +36,55 @@ const PRECACHE = __PRECACHE__;
 const worker = self as unknown as ServiceWorkerGlobalScope;
 const SHELL_CACHE = shellCacheName(PRECACHE.revision);
 const PRECACHED = new Set(PRECACHE.urls);
-/** Parallel downloads during install. */
-const INSTALL_CONCURRENCY = 6;
-const { navigation, cover } = createHandlers({
+/** The downloads database, for the shared denial record. */
+const db = new OfflineDb(() => openDatabase(indexedDB));
+const { install, navigation, cover, message } = createHandlers({
   fetch: (input, init) => fetch(input, init),
   openCache: (name) => caches.open(name),
   shellCache: SHELL_CACHE,
+  revision: PRECACHE.revision,
+  precacheUrls: PRECACHE.urls,
+  matchAny: (key) => caches.match(key),
   coversCache: COVERS_CACHE,
   timeoutMs: NETWORK_TIMEOUT_MS,
+  locks: webLocks(),
+  update: () => {
+    worker.registration.update().catch(() => undefined);
+  },
+  denial: {
+    // A failed read rejects, so the handlers treat the record as unknown and serve no cached cover.
+    isDenied: async () => (await db.getDenial()).denied,
+    record: async (observation) => (await db.recordDenial(observation)).advanced,
+    // Pages latch an observation on this message (src/state/denial.ts `handleWorkerMessage`) without waiting
+    // for the worker's own write, and read the record again on a message with no observation.
+    announce: (observation) => {
+      worker.clients
+        .matchAll({ includeUncontrolled: true })
+        .then((clients) => {
+          for (const client of clients)
+            client.postMessage({
+              type: DENIAL_MESSAGE,
+              ...(observation === undefined ? {} : { observation }),
+            });
+        })
+        .catch(() => undefined);
+    },
+    retryMs: 1_000,
+  },
+  gate: {
+    read: () => db.getCoverGate(),
+    begin: (run, abandoned) => db.beginCover(run, abandoned),
+    settle: (generation, outcome) => db.settleCover(generation, outcome),
+  },
+  origin: worker.location.origin,
+  scope: worker.registration.scope,
+  skipWaiting: () => {
+    void worker.skipWaiting();
+  },
 });
 
 worker.addEventListener("install", (event) => {
-  event.waitUntil(precache());
+  event.waitUntil(install());
 });
 
 worker.addEventListener("activate", (event) => {
@@ -61,8 +97,20 @@ worker.addEventListener("activate", (event) => {
   );
 });
 
+// Pages send their denial observations and SKIP_WAITING here; `message` handles them only from the app's own
+// pages. The worker doesn't listen on the pages' BroadcastChannel, so this is the only way in for both.
 worker.addEventListener("message", (event) => {
-  if ((event.data as { type?: unknown } | null)?.type === SKIP_WAITING) void worker.skipWaiting();
+  const source = event.source;
+  message(
+    event.data,
+    (work) => {
+      event.waitUntil(work);
+    },
+    {
+      origin: event.origin,
+      windowUrl: typeof WindowClient !== "undefined" && source instanceof WindowClient ? source.url : null,
+    },
+  );
 });
 
 worker.addEventListener("fetch", (event) => {
@@ -78,27 +126,6 @@ worker.addEventListener("fetch", (event) => {
       }),
     );
 });
-
-async function precache(): Promise<void> {
-  const cache = await caches.open(SHELL_CACHE);
-  await runLimited([SHELL_URL, ...PRECACHE.urls], INSTALL_CONCURRENCY, async (path) => {
-    // Left over from an earlier, interrupted install of this same build.
-    if (await cache.match(path)) return;
-    const earlier = isImmutable(path) ? await caches.match(path) : undefined;
-    // `redirect: "manual"` turns a sign-in redirect into an opaqueredirect, which the check below rejects
-    // instead of caching the sign-in page. index.html bypasses the HTTP cache so the shell is this build's.
-    const response =
-      earlier ??
-      (await fetch(path, {
-        credentials: "same-origin",
-        redirect: "manual",
-        cache: path === SHELL_URL ? "reload" : "no-cache",
-      }));
-    const problem = installProblem(path, response);
-    if (problem) throw new Error(`Precache failed: ${problem}`);
-    await cache.put(path, response);
-  });
-}
 
 /** This build's files from the shell cache; the network if one is missing (an install still in progress). */
 async function precached(request: Request): Promise<Response> {

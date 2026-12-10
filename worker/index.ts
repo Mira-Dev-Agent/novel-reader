@@ -8,14 +8,24 @@
  * API routes, all behind the Access token check in access.ts. A request without a valid token gets 401 (the app
  * asks to sign in again), a valid token for an account that isn't an owner 403 (no access), and a token that
  * couldn't be checked because the signing keys didn't load 503 (the app retries later):
+ * - `GET /api/me`: `{ "ok": true }`, so the app can check that the signed-in account is allowed again after a
+ *   denial without loading content;
+ * - `GET /api/auth/renew`: the sign-in renewal page a hidden iframe loads once the Access token has expired
+ *   (renew.ts, shared/renew.ts). Being under `/api`, it runs Worker-first and no service worker answers it;
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
+ * - `GET /api/app/android/latest` and `GET /api/app/android/apk`: the Android app's update manifest and APK
+ *   from the same bucket (shared/appRoutes.ts, read through app.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
+import { RENEW_PATH } from "@/shared/renew.ts";
 import { verifyAccess } from "@/worker/access.ts";
 import { ASSETLINKS_PATH, serveAssetLinks } from "@/worker/assetlinks.ts";
-import { serveContent } from "@/worker/content.ts";
+import { handleAppRoute } from "@/shared/appRoutes.ts";
+import { s3AppReader } from "@/worker/app.ts";
+import { serveContent, type S3Config } from "@/worker/content.ts";
 import { deniedPage } from "@/worker/denied.ts";
 import { json } from "@/worker/http.ts";
+import { serveRenew } from "@/worker/renew.ts";
 import type { ReadingState } from "@/worker/state.ts";
 import { handleSync, type StateApi } from "@/worker/sync.ts";
 
@@ -43,6 +53,14 @@ export { json };
 
 export const DENIED_PATH = "/access-denied";
 const CONTENT_PREFIX = "/api/content/";
+const ME_PATH = "/api/me";
+
+const s3Config = (env: Env): S3Config => ({
+  accessKeyId: env.S3_ACCESS_KEY_ID,
+  secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+  bucket: env.S3_BUCKET,
+  region: env.S3_REGION,
+});
 
 async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
   const access = await verifyAccess(request, {
@@ -57,6 +75,14 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
   }
 
   const path = url.pathname;
+  if (path === ME_PATH) {
+    if (request.method !== "GET" && request.method !== "HEAD")
+      return json(405, { error: "method_not_allowed" });
+    // `json` sends Cache-Control: no-store, so no cache answers the check in the Worker's place.
+    return json(200, { ok: true });
+  }
+  // Reached only with a valid owner token: the checks above answered every other request.
+  if (path === RENEW_PATH) return serveRenew(request, url);
   if (path.startsWith(CONTENT_PREFIX)) {
     if (request.method !== "GET" && request.method !== "HEAD")
       return json(405, { error: "method_not_allowed" });
@@ -66,13 +92,10 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     } catch {
       return json(404, { error: "not_found" });
     }
-    return serveContent(key, request, {
-      accessKeyId: env.S3_ACCESS_KEY_ID,
-      secretAccessKey: env.S3_SECRET_ACCESS_KEY,
-      bucket: env.S3_BUCKET,
-      region: env.S3_REGION,
-    });
+    return serveContent(key, request, s3Config(env));
   }
+  const app = await handleAppRoute(request.method, path, request.headers, s3AppReader(s3Config(env)));
+  if (app) return app;
 
   // One state object holds the single owner's reading state.
   const state = env.SYNC.get(env.SYNC.idFromName("owner")) as unknown as StateApi;

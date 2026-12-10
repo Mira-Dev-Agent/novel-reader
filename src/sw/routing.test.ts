@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { RENEW_PATH } from "@/shared/renew.ts";
 import {
   SHELL_CACHE_PREFIX,
   COVERS_CACHE,
+  coverSlug,
+  readBuildMarker,
   installProblem,
   isImmutable,
   routeRequest,
@@ -14,6 +17,23 @@ import {
 const ORIGIN = "https://reader.example.test";
 const precached = new Set(["/assets/index-abc.js", "/icons/icon.svg", "/manifest.webmanifest"]);
 const req = (path: string, mode = "cors", method = "GET") => ({ url: ORIGIN + path, method, mode });
+
+describe("readBuildMarker", () => {
+  it("reads the revision from the marker the build writes, and nothing from a page without one", () => {
+    expect(readBuildMarker('<head><meta name="app-build" content="0a1b2c3d4e5f6789"></head>')).toBe(
+      "0a1b2c3d4e5f6789",
+    );
+    expect(readBuildMarker("<head><title>Reader</title></head>")).toBeNull();
+  });
+});
+
+describe("coverSlug", () => {
+  it("reads the novel slug from a cover path only", () => {
+    expect(coverSlug("/api/content/novels/some-novel/covers/vol-1.webp")).toBe("some-novel");
+    expect(coverSlug("/api/content/novels/some-novel/novel.json")).toBeNull();
+    expect(coverSlug("/api/content/novels/a/b/covers/vol1.webp")).toBeNull();
+  });
+});
 
 describe("routeRequest", () => {
   it("serves navigations from the network with the shell as fallback", () => {
@@ -34,6 +54,8 @@ describe("routeRequest", () => {
       "/api/sync",
       "/api/content/library.json",
       "/api/content/novels/a/novel.json",
+      "/api/app/android/latest",
+      "/api/app/android/apk",
       "/cdn-cgi/access/login",
       "/access-denied",
       "/access-denied/x",
@@ -42,6 +64,15 @@ describe("routeRequest", () => {
       expect(routeRequest(req(path), ORIGIN, precached)).toBe("pass");
       expect(routeRequest(req(path, "navigate"), ORIGIN, precached)).toBe("pass");
     }
+  });
+
+  it("passes the sign-in renewal page through, including the iframe navigation that loads it", () => {
+    for (const path of [RENEW_PATH, `${RENEW_PATH}?attempt=attempt-0123456789`]) {
+      expect(routeRequest(req(path, "navigate"), ORIGIN, precached)).toBe("pass");
+      expect(routeRequest(req(path), ORIGIN, precached)).toBe("pass");
+    }
+    // Precaching the path would still not let the worker answer it.
+    expect(routeRequest(req(RENEW_PATH, "navigate"), ORIGIN, new Set([RENEW_PATH]))).toBe("pass");
   });
 
   it("makes covers the one API exception", () => {

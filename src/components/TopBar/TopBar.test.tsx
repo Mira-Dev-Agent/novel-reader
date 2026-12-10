@@ -38,3 +38,30 @@ describe("language toggle", () => {
     expect(onLang).toHaveBeenCalledWith("ja");
   });
 });
+
+describe("settings sheet", () => {
+  it("returns focus to the settings button on Escape", () => {
+    render(<TopBar title="Title" />);
+    const button = screen.getByRole("button", { name: "Reading settings" });
+    fireEvent.click(button);
+    const sheet = screen.getByRole("dialog", { name: "Reading settings" });
+    const slider = sheet.querySelector("input");
+    slider?.focus();
+    expect(document.activeElement).toBe(slider);
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(sheet.getAttribute("aria-hidden")).toBe("true");
+    expect(document.activeElement).toBe(button);
+  });
+
+  it("leaves focus where an outside press put it", () => {
+    render(<TopBar title="Title" />);
+    const button = screen.getByRole("button", { name: "Reading settings" });
+    fireEvent.click(button);
+    const sheet = screen.getByRole("dialog", { name: "Reading settings" });
+    const toggle = screen.getByRole("button", { name: "Language: English, switch to Japanese" });
+    toggle.focus();
+    fireEvent.pointerDown(toggle);
+    expect(sheet.getAttribute("aria-hidden")).toBe("true");
+    expect(document.activeElement).toBe(toggle);
+  });
+});
