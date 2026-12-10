@@ -179,9 +179,11 @@ export class SessionRenewal {
    * it ended; never rejects.
    */
   renew(): Promise<RenewOutcome> {
-    if (this.running) return this.running;
     // Renewal is only asked for when the session has expired (a report, a check, or a caller that knows).
+    // Recorded before joining a running attempt too: an authenticated answer may have cleared it meanwhile,
+    // and the attempt's retry after an interruption reads it.
     this.expired = true;
+    if (this.running) return this.running;
     if (!this.mayStart()) return Promise.resolve("skipped");
     const flags: AttemptFlags = { interrupted: false };
     this.current = flags;

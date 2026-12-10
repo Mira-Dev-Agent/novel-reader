@@ -937,6 +937,38 @@ describe("an interrupted attempt", () => {
     stop();
   });
 
+  it("still tries once more when an authenticated answer and a new expiry came in during the interrupted attempt", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    const window = fakeWindow();
+    let frames = 0;
+    const t = w.tab({
+      onFrame: (_frame, reply) => {
+        if (++frames === 1) {
+          // While the first frame navigates, one request is answered as signed in, a later one reports the
+          // session expired again (joining the running attempt), and the connection drops and returns.
+          reportAuthenticated();
+          reportConnection("session");
+          w.net.online = false;
+          window.dispatchEvent(new Event("offline"));
+          w.net.online = true;
+          window.dispatchEvent(new Event("online"));
+        } else reply();
+      },
+    });
+    let calls = 0;
+    w.setMe(() => (++calls === 1 ? expired() : ok()));
+    const stop = t.session.start(window);
+    reportConnection("session");
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    await vi.waitFor(() => {
+      expect(t.session.renewalCount()).toBe(1);
+    });
+    expect(t.frames).toHaveLength(2);
+    expect(t.session.episodeActive()).toBe(false);
+    stop();
+  });
+
   it("starts no cooldown when the lock request rejects after the connection dropped", async () => {
     vi.useFakeTimers();
     const w = world();
