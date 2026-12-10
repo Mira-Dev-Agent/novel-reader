@@ -1,7 +1,8 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
-import { base64UrlEncode, importChannelKey, signRequest, type SignerOp } from "@/shared/signerChannel.ts";
-import { handle, type FunctionUrlEvent, type SignerDeps } from "@/signer/src/handler.ts";
+import { base64UrlEncode, importChannelKey, signRequest } from "@/shared/signerChannel.ts";
+import { READABLE_PATTERNS, type AssumeRole } from "@/signer/src/credentials.ts";
+import { BUDGET_MS, handle, type FunctionUrlEvent, type SignerDeps } from "@/signer/src/handler.ts";
 import {
   SETTINGS_TTL_MS,
   SettingsCache,
@@ -15,6 +16,13 @@ const AUD = "test-audience";
 const OWNER = "owner@example.test";
 const KEY_A = base64UrlEncode(new Uint8Array(32).fill(7));
 const KEY_B = base64UrlEncode(new Uint8Array(32).fill(9));
+const ROLE = "arn:aws:iam::000000000000:role/test-origin-read";
+// Recognisable dummy values: tests check none of them reach the logs.
+const ISSUED = {
+  accessKeyId: "ASIAISSUEDDUMMYKEY01",
+  secretAccessKey: "issued-secret-DUMMY",
+  sessionToken: "issued-session-token-DUMMY",
+};
 const AWS: AwsEnvironment = {
   accessKeyId: "ASIAEXAMPLE",
   secretAccessKey: "secret",
@@ -67,6 +75,7 @@ let settings: SignerSettings;
 let readSettings: ReturnType<typeof vi.fn<() => Promise<SignerSettings>>>;
 let certs: ReturnType<typeof vi.fn<() => Promise<Response>>>;
 let logs: Record<string, unknown>[];
+let assumeRole: ReturnType<typeof vi.fn<AssumeRole>>;
 let deps: SignerDeps;
 
 beforeEach(() => {
@@ -81,6 +90,7 @@ beforeEach(() => {
   readSettings = vi.fn(() => Promise.resolve(structuredClone(settings)));
   certs = vi.fn(() => Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k1", alg: "RS256" }] })));
   logs = [];
+  assumeRole = vi.fn<AssumeRole>(() => Promise.resolve({ ...ISSUED, expiration: new Date(clock + 900_000) }));
   deps = {
     settings: new SettingsCache(readSettings, () => clock),
     verifier: new AccessJwtVerifier(
@@ -91,6 +101,8 @@ beforeEach(() => {
       () => clock,
     ),
     aws: AWS,
+    roleArn: ROLE,
+    assumeRole,
     now: () => clock,
     log: (entry) => logs.push(entry),
   };
@@ -98,8 +110,6 @@ beforeEach(() => {
 
 async function event(
   options: {
-    key?: string;
-    op?: SignerOp;
     keyId?: string;
     secret?: string;
     assertion?: string;
@@ -111,8 +121,6 @@ async function event(
   const body = await signRequest(
     options.keyId ?? "ka",
     secret,
-    options.op ?? "GET",
-    options.key ?? "library.json",
     options.assertion ?? (await token(goodClaims())),
     options.at ?? clock,
   );
@@ -124,29 +132,33 @@ async function call(e: FunctionUrlEvent) {
   return { status: result.statusCode, body: JSON.parse(result.body) as Record<string, unknown>, result };
 }
 
-describe("signing", () => {
-  it("returns a 60-second presigned URL for the requested key and operation", async () => {
-    const { status, body, result } = await call(
-      await event({ key: "novels/a-b/chapters/1.en.json", op: "HEAD" }),
-    );
+describe("issuing", () => {
+  it("returns 15-minute credentials for the bucket, from one AssumeRole with the session policy", async () => {
+    const { status, body, result } = await call(await event());
     expect(status).toBe(200);
     expect(result.headers["cache-control"]).toBe("no-store");
-    expect(body.expiresAt).toBe(nowSeconds() + 60);
-    const url = new URL(String(body.url));
-    expect(url.origin).toBe("https://test-bucket.s3.ap-southeast-1.amazonaws.com");
-    expect(url.pathname).toBe("/novels/a-b/chapters/1.en.json");
-    expect(url.searchParams.get("X-Amz-Expires")).toBe("60");
-    expect(url.searchParams.get("X-Amz-SignedHeaders")).toBe("host");
-    expect(url.searchParams.get("X-Amz-Security-Token")).toBe("session-token");
-    expect(url.searchParams.get("X-Amz-Date")).toBe("20261211T040000Z");
-    expect(url.searchParams.get("X-Amz-Signature")).toMatch(/^[0-9a-f]{64}$/);
-    expect(logs).toEqual([{ outcome: "signed", status: 200, ms: 0 }]);
-  });
-
-  it("signs different URLs for GET and HEAD", async () => {
-    const get = await call(await event({ op: "GET" }));
-    const head = await call(await event({ op: "HEAD" }));
-    expect(get.body.url).not.toBe(head.body.url);
+    expect(body).toEqual({
+      ...ISSUED,
+      expiresAt: nowSeconds() + 900,
+      bucket: "test-bucket",
+      region: "ap-southeast-1",
+    });
+    expect(assumeRole).toHaveBeenCalledTimes(1);
+    const [aws, request] = assumeRole.mock.calls[0] ?? [];
+    expect(aws).toEqual(AWS);
+    expect(request?.roleArn).toBe(ROLE);
+    expect(request?.timeoutMs).toBe(BUDGET_MS);
+    expect(JSON.parse(request?.policy ?? "")).toEqual({
+      Version: "2012-10-17",
+      Statement: [
+        {
+          Effect: "Allow",
+          Action: "s3:GetObject",
+          Resource: READABLE_PATTERNS.map((p) => `arn:aws:s3:::test-bucket/${p}`),
+        },
+      ],
+    });
+    expect(logs).toEqual([{ outcome: "issued", status: 200, ms: 0 }]);
   });
 
   it("is also reachable with a base64-encoded body", async () => {
@@ -159,14 +171,53 @@ describe("signing", () => {
     expect(status).toBe(200);
   });
 
-  it("never logs the assertion, URL or settings", async () => {
+  it("answers 503 when STS fails, and never logs credentials, the assertion or settings", async () => {
+    assumeRole.mockRejectedValueOnce(new Error(`denied for ${ISSUED.secretAccessKey}`));
+    const failed = await call(await event());
+    expect(failed.status).toBe(503);
+    expect(failed.body).toEqual({ error: "unavailable" });
     await call(await event());
     await call(await event({ keyId: "zz" }));
     const text = JSON.stringify(logs);
-    expect(text).not.toContain("eyJ");
-    expect(text).not.toContain("amazonaws");
-    expect(text).not.toContain(KEY_A);
-    expect(text).not.toContain(OWNER);
+    for (const secret of [
+      "eyJ",
+      ISSUED.accessKeyId,
+      ISSUED.secretAccessKey,
+      ISSUED.sessionToken,
+      KEY_A,
+      OWNER,
+      ROLE,
+    ])
+      expect(text).not.toContain(secret);
+    expect(JSON.stringify(failed.body)).not.toContain(ISSUED.secretAccessKey);
+  });
+
+  it("answers 503 without a role ARN, before STS", async () => {
+    deps.roleArn = null;
+    const { status, body } = await call(await event());
+    expect(status).toBe(503);
+    expect(body).toEqual({ error: "unavailable" });
+    expect(assumeRole).not.toHaveBeenCalled();
+  });
+
+  it("gives STS only what is left of the time budget, and skips it when too little is left", async () => {
+    // Each settings read takes 2 seconds of the budget.
+    readSettings.mockImplementation(() => {
+      clock += 2000;
+      return Promise.resolve(structuredClone(settings));
+    });
+    await call(await event());
+    expect(assumeRole.mock.calls[0]?.[1].timeoutMs).toBe(BUDGET_MS - 2000);
+
+    readSettings.mockImplementation(() => {
+      clock += BUDGET_MS - 100;
+      return Promise.resolve(structuredClone(settings));
+    });
+    clock += SETTINGS_TTL_MS;
+    const late = await call(await event({ at: clock }));
+    expect(late.status).toBe(503);
+    expect(assumeRole).toHaveBeenCalledTimes(1);
+    expect(logs.at(-1)?.outcome).toBe("budget_spent");
   });
 });
 
@@ -188,7 +239,8 @@ describe("channel", () => {
     ];
     const tampered = await event();
     const parsed = JSON.parse(tampered.body ?? "{}") as Record<string, unknown>;
-    cases.push({ ...tampered, body: JSON.stringify({ ...parsed, key: "novels/a/novel.json" }) });
+    cases.push({ ...tampered, body: JSON.stringify({ ...parsed, ts: Number(parsed.ts) - 1 }) });
+    cases.push({ ...tampered, body: JSON.stringify({ ...parsed, key: "library.json", op: "GET" }) });
     for (const e of cases) {
       const { status, body } = await call(e);
       expect(status).toBe(401);
@@ -196,9 +248,24 @@ describe("channel", () => {
     }
   });
 
-  it("rejects stale or malformed requests before reading settings", async () => {
+  it("rejects stale, malformed and v1 requests before reading settings or calling STS", async () => {
     await call(await event({ at: clock - 120_000 }));
+    const v1 = {
+      keyId: "ka",
+      op: "GET",
+      key: "library.json",
+      ts: nowSeconds(),
+      assertion: await token(goodClaims()),
+      mac: "x",
+    };
+    const { status, body } = await call({
+      body: JSON.stringify(v1),
+      requestContext: { http: { method: "POST" } },
+    });
+    expect(status).toBe(401);
+    expect(body).toEqual({ error: "channel" });
     expect(readSettings).not.toHaveBeenCalled();
+    expect(assumeRole).not.toHaveBeenCalled();
   });
 
   it("accepts both keys during a rotation and only the new one after it", async () => {
@@ -394,27 +461,6 @@ describe("assertion", () => {
     const results = await Promise.all(events.map(call));
     expect(results.map((r) => r.status)).toEqual([200, 200, 200]);
     expect(certs).toHaveBeenCalledTimes(1);
-  });
-});
-
-describe("key and operation rules", () => {
-  it("answers 403 for keys and operations it may not sign", async () => {
-    for (const [key, op] of [
-      ["app/android/latest.json", "HEAD"],
-      ["app/android/Library.apk.sha256", "GET"],
-      ["_checks/reader-access.txt", "GET"],
-      ["novels/../library.json", "GET"],
-    ] as const) {
-      const { status, body } = await call(await event({ key, op }));
-      expect(status).toBe(403);
-      expect(body).toEqual({ error: "forbidden" });
-    }
-  });
-
-  it("signs the Android manifest for GET and the APK for GET and HEAD", async () => {
-    expect((await call(await event({ key: "app/android/latest.json", op: "GET" }))).status).toBe(200);
-    expect((await call(await event({ key: "app/android/Library.apk", op: "GET" }))).status).toBe(200);
-    expect((await call(await event({ key: "app/android/Library.apk", op: "HEAD" }))).status).toBe(200);
   });
 });
 

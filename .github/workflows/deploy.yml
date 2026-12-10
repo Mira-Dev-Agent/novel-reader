@@ -22,8 +22,13 @@ concurrency:
 
 jobs:
   deploy:
-    # Manual runs from other branches never deploy.
-    if: vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
+    # Runs after the signer job, so a Worker that depends on new signer code never goes live before it. It
+    # runs when that job succeeded or was skipped (signer deploys disabled), never after a failed or
+    # cancelled one. Manual runs from other branches never deploy.
+    needs: signer
+    if: >-
+      !cancelled() && vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
+      (needs.signer.result == 'success' || needs.signer.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: production
@@ -69,7 +74,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
 
-  # Updates the signer Lambda's code (signer/, bundled by `npm run signer:build`). Off until the repository
+  # Updates the signer Lambda's code (signer/, bundled by `npm run signer:build`), before the Worker job. Off until the repository
   # variable SIGNER_DEPLOY_ENABLED is "true". The "production" environment holds AWS_SIGNER_DEPLOYER_ROLE_ARN as a
   # secret (it contains the account ID, and the runner masks secrets but prints variables) and AWS_REGION as a
   # variable; the credentials action masks the account ID as well. Only this job may request a GitHub OIDC token: the deployer role trusts this
@@ -111,6 +116,10 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run signer:build
+      # Loading the module runs its top-level code, so a bundling mistake (a missing module, a broken require)
+      # stops the deploy here instead of breaking the live function.
+      - name: Check the bundle loads
+        run: node -e 'import("./signer/dist/index.mjs").then((m) => { if (typeof m.handler !== "function") process.exit(1); })'
       - name: Package the bundle
         run: cd signer/dist && zip -X -q ../signer.zip index.mjs
       - name: Assume the signer deployer role

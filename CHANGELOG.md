@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.0 — 2026-12-11
+
+- **Faster, lighter signer:** in `signer` mode the Worker now gets one set of read-only AWS credentials from the signing service about every ten minutes and uses it for every file, instead of asking for a separate link per file. Content loads without waiting on the signing service for each file, and the service is called far less often. The credentials expire after 15 minutes and can read only the reader's own files. This replaces the per-file links, and `CONTENT_SOURCE` takes `signer` or `key` as before.
+
 ## 1.5.1 — 2026-12-11
 
 - **Content without a stored AWS key (behind a switch):** the Worker can now read the bucket through a small signing service (`signer/`, an AWS Lambda) that hands it one short-lived link per file, after checking the owner's sign-in itself. Nothing changes for the reader: content, covers and Android updates load as before. The Worker's `CONTENT_SOURCE` setting picks the new path (`signer`) or the current one (`key`, still the default), and can be switched back without a deploy.

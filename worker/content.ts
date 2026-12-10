@@ -3,18 +3,27 @@
  * keys passing `isContentKey` are requested, so nothing else in the bucket is reachable.
  *
  * The bucket is read in one of two ways (`ContentSource`, chosen by the `CONTENT_SOURCE` setting in index.ts):
- * - `key`: requests signed in the Worker with the read-only IAM key in its secrets;
- * - `signer`: a presigned URL from the signer Lambda (signer.ts), so the Worker holds no AWS credential.
- *   A URL S3 refuses with 403 is dropped and signed once more before the answer counts as "not found",
- *   since an expired or revoked signature also answers 403. A signer failure answers 503, a temporary error.
+ * - `key`: requests signed with the read-only IAM key in the Worker's secrets;
+ * - `signer`: requests signed with short-lived, read-only credentials from the signer Lambda
+ *   (credentials.ts), so the Worker holds no long-lived AWS credential. After a 403, credentials.ts decides
+ *   whether fresh credentials are worth one more attempt, since a missing object also answers 403. A signer
+ *   failure answers 503, a temporary error.
+ *
+ * Every S3 request is sent with `redirect: "manual"`, so a redirect is never followed and counts as an
+ * unexpected answer.
  *
  * Responses are `private, no-cache`: the browser keeps a copy but revalidates it each time, sending the
  * ETag back as `If-None-Match`, which S3 answers with 304 when the file hasn't changed.
  */
 import { AwsClient } from "aws4fetch";
 import { isContentKey } from "@/shared/content.ts";
+import {
+  readCredentials,
+  refreshAfterRefusal,
+  type ReadCredentials,
+  type SignerConfig,
+} from "@/worker/credentials.ts";
 import { json } from "@/worker/http.ts";
-import { forgetSignedUrl, signedUrl, type SignerConfig } from "@/worker/signer.ts";
 
 export interface S3Config {
   accessKeyId: string;
@@ -31,52 +40,51 @@ export type ContentSource =
 
 const PASS_HEADERS = ["etag", "last-modified", "content-length"];
 
+type Fetched = { upstream: Response } | { reply: Response };
+
 /**
  * Sends a signed request for one bucket object. Returns S3's response, or the reply to send instead when the
- * settings are invalid (500), the signer can't sign (503) or S3 can't be reached (502). `method` is the S3
- * operation actually performed, which is also what the signer signs.
+ * settings are invalid (500), the signer can't issue credentials (503) or S3 can't be reached (502).
  */
 export async function fetchS3Object(
   key: string,
   method: "GET" | "HEAD",
   headers: Record<string, string>,
   source: ContentSource,
-): Promise<{ upstream: Response } | { reply: Response }> {
+): Promise<Fetched> {
   if (source.mode === "misconfigured") return { reply: json(500, { error: "misconfigured" }) };
-  if (source.mode === "signer") return fetchSigned(key, method, headers, source.signer, source.assertion);
-  return fetchWithKey(key, method, headers, source.s3);
+  if (source.mode === "signer")
+    return fetchWithCredentials(key, method, headers, source.signer, source.assertion);
+  return signedFetch(key, method, headers, source.s3);
 }
 
-async function fetchSigned(
+async function fetchWithCredentials(
   key: string,
   method: "GET" | "HEAD",
   headers: Record<string, string>,
   signer: SignerConfig,
   assertion: string,
-): Promise<{ upstream: Response } | { reply: Response }> {
-  // Two attempts at most: the second only after S3 refused the first URL with 403.
-  for (let attempt = 1; ; attempt++) {
-    const signed = await signedUrl(signer, key, method, assertion);
-    if (!signed.ok) return { reply: json(503, { error: "upstream_unavailable" }) };
-    let upstream: Response;
-    try {
-      // The URL is used exactly as signed; a redirect is never followed, and counts as an unexpected answer.
-      upstream = await fetch(signed.url, { method, headers, redirect: "manual" });
-    } catch {
-      return { reply: json(502, { error: "upstream_unavailable" }) };
-    }
-    if (upstream.status !== 403 || attempt === 2) return { upstream };
-    await upstream.body?.cancel();
-    forgetSignedUrl(signer, key, method);
-  }
+): Promise<Fetched> {
+  const first = await readCredentials(signer, assertion);
+  if (!first.ok) return { reply: json(503, { error: "upstream_unavailable" }) };
+  const fetched = await signedFetch(key, method, headers, first.entry.credentials);
+  if ("reply" in fetched || fetched.upstream.status !== 403) return fetched;
+
+  const retry = await refreshAfterRefusal(signer, assertion, first.entry);
+  // No retry: the refusal stands, and the caller treats it as "not found".
+  if (!retry) return fetched;
+  await fetched.upstream.body?.cancel();
+  if (!retry.ok) return { reply: json(503, { error: "upstream_unavailable" }) };
+  return signedFetch(key, method, headers, retry.entry.credentials);
 }
 
-async function fetchWithKey(
+/** Signs and sends one S3 request with either the Worker's key or issued credentials (with session token). */
+async function signedFetch(
   key: string,
   method: "GET" | "HEAD",
   headers: Record<string, string>,
-  config: S3Config,
-): Promise<{ upstream: Response } | { reply: Response }> {
+  config: S3Config | ReadCredentials,
+): Promise<Fetched> {
   // Virtual-hosted HTTPS addressing only works for bucket names without dots (S3's certificate is a
   // single-level wildcard), so dotted names are rejected as a configuration error.
   if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(config.bucket) || !/^[a-z0-9-]+$/.test(config.region))
@@ -84,6 +92,7 @@ async function fetchWithKey(
   const client = new AwsClient({
     accessKeyId: config.accessKeyId,
     secretAccessKey: config.secretAccessKey,
+    ...("sessionToken" in config ? { sessionToken: config.sessionToken } : {}),
     service: "s3",
     region: config.region,
   });
@@ -92,6 +101,7 @@ async function fetchWithKey(
       upstream: await client.fetch(`https://${config.bucket}.s3.${config.region}.amazonaws.com/${key}`, {
         method,
         headers,
+        redirect: "manual",
       }),
     };
   } catch {
