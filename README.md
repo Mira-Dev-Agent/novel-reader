@@ -77,6 +77,10 @@ hint:
 - The Custom Tab the app falls back to when the Trusted Web Activity can't be verified still launches with
   `?app=`.
 
+The gate can also miss the app. A link opened in the app starts on that link's own address, without `?app=`, so
+only the referrer marks it. If sign-in is needed first, the redirect through Access replaces the referrer, and
+downloads stay hidden until the app is reopened from its icon.
+
 The service worker answers cover requests on its own, so a browser tab that loaded pages online can still show
 covers from the shared cache after it goes offline.
 
