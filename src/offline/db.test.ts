@@ -220,3 +220,81 @@ describe("isQuotaError", () => {
     expect(isQuotaError("QuotaExceededError")).toBe(false);
   });
 });
+
+describe("upgrading a database written by 1.4.0", () => {
+  /**
+   * Creates a version 1 database exactly as release 1.4.0 did (its schema written out here, not taken from
+   * MIGRATIONS) and fills it with records in the shapes 1.4.0 wrote.
+   */
+  async function seedV1(factory: IDBFactory, name: string): Promise<void> {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = factory.open(name, 1);
+      open.onupgradeneeded = () => {
+        const v1 = open.result;
+        v1.createObjectStore("chapterMeta", { keyPath: ["slug", "id", "lang"] });
+        v1.createObjectStore("chapterData", { keyPath: ["slug", "id", "lang"] });
+        v1.createObjectStore("snapshots", { keyPath: "key" });
+        v1.createObjectStore("novels", { keyPath: "slug" });
+        v1.createObjectStore("covers", { keyPath: ["slug", "key"] });
+      };
+      open.onsuccess = () => {
+        resolve(open.result);
+      };
+      open.onerror = () => {
+        reject(open.error ?? new Error("open failed"));
+      };
+    });
+    const tx = db.transaction(["chapterMeta", "chapterData", "snapshots", "novels", "covers"], "readwrite");
+    const committed = new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => {
+        resolve();
+      };
+      tx.onerror = () => {
+        reject(tx.error ?? new Error("write failed"));
+      };
+    });
+    for (const lang of ["en", "ja"]) {
+      tx.objectStore("chapterMeta").put({ slug: "novel", id: "001", lang, rev: "r1", size: 10, savedAt: 1 });
+      tx.objectStore("chapterData").put({ slug: "novel", id: "001", lang, data: { text: lang } });
+    }
+    tx.objectStore("snapshots").put({
+      key: "novels/novel/novel.json",
+      data: { slug: "novel" },
+      size: 3,
+      savedAt: 1,
+    });
+    tx.objectStore("novels").put({ slug: "novel", wholeNovel: false, wholeParts: ["001"] });
+    tx.objectStore("covers").put({ slug: "novel", key: "vol1", size: 42 });
+    await committed;
+    db.close();
+  }
+
+  it("keeps every record, and starts with epoch 0 and no denial", async () => {
+    const factory = new IDBFactory();
+    await seedV1(factory, "v1");
+    const db = new OfflineDb(() => openDatabase(factory, "v1"));
+
+    expect((await db.listChapterMeta("novel")).map((m) => [m.id, m.lang, m.rev, m.size])).toEqual([
+      ["001", "en", "r1", 10],
+      ["001", "ja", "r1", 10],
+    ]);
+    expect((await db.getChapterData("novel", "001", "ja"))?.data).toEqual({ text: "ja" });
+    expect(await db.getSnapshot("novels/novel/novel.json")).toMatchObject({
+      data: { slug: "novel" },
+      size: 3,
+    });
+    expect(await db.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: false, wholeParts: ["001"] });
+    expect(await db.listCovers("novel")).toEqual([{ slug: "novel", key: "vol1", size: 42 }]);
+    expect(await db.getEpoch("novel")).toBe(0);
+    expect(await db.getDenial()).toEqual({ generation: 0, denied: false });
+
+    // The upgraded database is at the current version, and the stores added since 1.4.0 take writes.
+    const opened = await openDatabase(factory, "v1");
+    expect(opened.version).toBe(MIGRATIONS.length);
+    opened.close();
+    // A download that captured epoch 0 before the upgrade still writes.
+    await db.addWholePart("novel", "002", 0);
+    expect((await db.getNovel("novel"))?.wholeParts).toEqual(["001", "002"]);
+    expect(await db.recordDenial()).toEqual({ generation: 1, denied: true });
+  });
+});
