@@ -1,10 +1,14 @@
 import { createHash } from "node:crypto";
-import { readFile, readdir, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { Readable } from "node:stream";
+import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { build, runnerImport, type Connect } from "vite";
 import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
+import type * as AppRoutes from "@/shared/appRoutes.ts";
 import type * as Content from "@/shared/content.ts";
 
 const here = (p: string) => path.resolve(import.meta.dirname, p);
@@ -21,14 +25,24 @@ const alias = [{ find: /^@\//, replacement: here(".") + "/" }];
  * `NOVEL_READER_SESSION_EXPIRED=1` makes every `/api` request redirect to another origin, as Cloudflare Access
  * does once the sign-in session has expired.
  *
- * The key check is loaded through Vite (`ssrLoadModule` on the dev server, `runnerImport` for preview) rather
- * than imported here: the config file is bundled before any alias exists, so a static import of `shared/`
- * code, which uses `@/` paths, wouldn't resolve. The module is loaded once per server start.
+ * `/api/app/...` runs the Worker's own app download handlers (shared/appRoutes.ts) with a reader for a local
+ * folder laid out like the bucket (`app/android/latest.json`, `app/android/Library.apk`), named by
+ * `NOVEL_READER_APP_DIR`; without it both routes answer 404. The handlers only ever ask for their two fixed
+ * keys, so no request can read another file.
+ *
+ * The key check and the app handlers are loaded through Vite (`ssrLoadModule` on the dev server,
+ * `runnerImport` for preview) rather than imported here: the config file is bundled before any alias exists,
+ * so a static import of `shared/`
+ * code, which uses `@/` paths, wouldn't resolve. The modules are loaded once per server start.
  */
 function localContent(): Plugin {
   const prefix = "/api/content/";
+  interface Modules {
+    isContentKey: (key: string) => boolean;
+    handleAppRoute: typeof AppRoutes.handleAppRoute;
+  }
   const middleware =
-    (loadKeyCheck: () => Promise<(key: string) => boolean>, log: (message: string) => void) =>
+    (loadModules: () => Promise<Modules>, log: (message: string) => void) =>
     (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction) => {
       const root = process.env.NOVEL_READER_CONTENT_DIR;
       const url = req.url ?? "";
@@ -48,14 +62,36 @@ function localContent(): Plugin {
         res.end();
         return;
       }
+      const pathname = url.split("?")[0] ?? "";
+      if (pathname === "/api/app" || pathname.startsWith("/api/app/")) {
+        loadModules()
+          .then((modules) =>
+            modules.handleAppRoute(
+              req.method ?? "GET",
+              pathname,
+              folderReader(process.env.NOVEL_READER_APP_DIR),
+            ),
+          )
+          .then(async (response) => {
+            // handleAppRoute answers every path under /api/app, so a null never happens here.
+            if (!response) throw new Error("app route not handled");
+            await sendResponse(res, response);
+          })
+          .catch((error: unknown) => {
+            log(`local-app: ${String(error)}`);
+            if (!res.headersSent) reply(500, "application/json", '{"error":"internal"}');
+            else res.destroy();
+          });
+        return;
+      }
       let key = "";
       try {
         if (url.startsWith(prefix)) key = decodeURIComponent(url.slice(prefix.length).split("?")[0] ?? "");
       } catch {
         // Malformed percent-encoding names no file.
       }
-      loadKeyCheck().then(
-        (isContentKey) => {
+      loadModules().then(
+        ({ isContentKey }) => {
           if (!root || !isContentKey(key)) {
             reply(404, "application/json", '{"error":"not_found"}');
             return;
@@ -79,8 +115,11 @@ function localContent(): Plugin {
     name: "local-content",
     apply: "serve",
     configureServer(server) {
-      const load = () =>
-        (server.ssrLoadModule("@/shared/content.ts") as Promise<typeof Content>).then((m) => m.isContentKey);
+      const load = async (): Promise<Modules> => {
+        const content = (await server.ssrLoadModule("@/shared/content.ts")) as typeof Content;
+        const app = (await server.ssrLoadModule("@/shared/appRoutes.ts")) as typeof AppRoutes;
+        return { isContentKey: content.isContentKey, handleAppRoute: app.handleAppRoute };
+      };
       server.middlewares.use(
         middleware(load, (m) => {
           server.config.logger.error(m);
@@ -88,13 +127,16 @@ function localContent(): Plugin {
       );
     },
     configurePreviewServer(server) {
-      let loaded: Promise<(key: string) => boolean> | null = null;
+      let loaded: Promise<Modules> | null = null;
+      const options = { configFile: false as const, logLevel: "error" as const, resolve: { alias } };
       const load = () =>
-        (loaded ??= runnerImport<typeof Content>(here("shared/content.ts"), {
-          configFile: false,
-          logLevel: "error",
-          resolve: { alias },
-        }).then((result) => result.module.isContentKey));
+        (loaded ??= Promise.all([
+          runnerImport<typeof Content>(here("shared/content.ts"), options),
+          runnerImport<typeof AppRoutes>(here("shared/appRoutes.ts"), options),
+        ]).then(([content, app]) => ({
+          isContentKey: content.module.isContentKey,
+          handleAppRoute: app.module.handleAppRoute,
+        })));
       server.middlewares.use(
         middleware(load, (m) => {
           server.config.logger.error(m);
@@ -102,6 +144,48 @@ function localContent(): Plugin {
       );
     },
   };
+}
+
+/**
+ * Object reader for the app download routes over a local folder laid out like the bucket: a key's slash
+ * separated parts are joined under `root`. Without a folder every object is missing.
+ */
+function folderReader(root: string | undefined): AppRoutes.ObjectReader {
+  return async (key, method) => {
+    if (!root) return { kind: "missing" };
+    const file = path.join(root, ...key.split("/"));
+    try {
+      const info = await stat(file);
+      if (!info.isFile()) return { kind: "missing" };
+      // Node's web stream type is structurally the DOM one the handlers expect; the libraries name them apart.
+      const body =
+        method === "HEAD"
+          ? null
+          : (Readable.toWeb(createReadStream(file)) as unknown as ReadableStream<Uint8Array>);
+      return { kind: "found", body, size: info.size };
+    } catch {
+      return { kind: "missing" };
+    }
+  };
+}
+
+/** Writes a web `Response` to a Node server response, streaming the body. */
+async function sendResponse(res: ServerResponse, response: Response): Promise<void> {
+  res.statusCode = response.status;
+  response.headers.forEach((value, name) => {
+    res.setHeader(name, value);
+  });
+  if (!response.body) {
+    res.end();
+    return;
+  }
+  const body = Readable.fromWeb(response.body as unknown as NodeReadableStream<Uint8Array>);
+  await new Promise<void>((resolve, reject) => {
+    body.on("error", reject);
+    res.on("finish", resolve);
+    res.on("close", resolve);
+    body.pipe(res);
+  });
 }
 
 /** Every file under `dir`, as paths relative to it with forward slashes. */

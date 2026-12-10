@@ -11,11 +11,15 @@
  * - `GET /api/me`: `{ "ok": true }`, so the app can check that the signed-in account is allowed again after a
  *   denial without loading content;
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
+ * - `GET /api/app/android/latest` and `GET /api/app/android/apk`: the Android app's update manifest and APK
+ *   from the same bucket (shared/appRoutes.ts, read through app.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
 import { verifyAccess } from "@/worker/access.ts";
 import { ASSETLINKS_PATH, serveAssetLinks } from "@/worker/assetlinks.ts";
-import { serveContent } from "@/worker/content.ts";
+import { handleAppRoute } from "@/shared/appRoutes.ts";
+import { s3AppReader } from "@/worker/app.ts";
+import { serveContent, type S3Config } from "@/worker/content.ts";
 import { deniedPage } from "@/worker/denied.ts";
 import { json } from "@/worker/http.ts";
 import type { ReadingState } from "@/worker/state.ts";
@@ -47,6 +51,13 @@ export const DENIED_PATH = "/access-denied";
 const CONTENT_PREFIX = "/api/content/";
 const ME_PATH = "/api/me";
 
+const s3Config = (env: Env): S3Config => ({
+  accessKeyId: env.S3_ACCESS_KEY_ID,
+  secretAccessKey: env.S3_SECRET_ACCESS_KEY,
+  bucket: env.S3_BUCKET,
+  region: env.S3_REGION,
+});
+
 async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
   const access = await verifyAccess(request, {
     teamDomain: env.ACCESS_TEAM_DOMAIN,
@@ -75,13 +86,10 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     } catch {
       return json(404, { error: "not_found" });
     }
-    return serveContent(key, request, {
-      accessKeyId: env.S3_ACCESS_KEY_ID,
-      secretAccessKey: env.S3_SECRET_ACCESS_KEY,
-      bucket: env.S3_BUCKET,
-      region: env.S3_REGION,
-    });
+    return serveContent(key, request, s3Config(env));
   }
+  const app = await handleAppRoute(request.method, path, s3AppReader(s3Config(env)));
+  if (app) return app;
 
   // One state object holds the single owner's reading state.
   const state = env.SYNC.get(env.SYNC.idFromName("owner")) as unknown as StateApi;

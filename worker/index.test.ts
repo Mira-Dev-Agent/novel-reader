@@ -425,3 +425,118 @@ describe("sync API", () => {
     ).toBe(404);
   });
 });
+
+describe("Android app download routes", () => {
+  const BUCKET_URL = "https://test-bucket.s3.ap-southeast-1.amazonaws.com";
+  const manifest = {
+    version: "1.1.0",
+    versionCode: 10100,
+    url: "/api/app/android/apk",
+    sha256: "ab".repeat(32),
+    size: 4,
+  };
+  const serveBucket = (latest: string | null, apk: Uint8Array | null = new Uint8Array([1, 2, 3, 4])) => {
+    s3 = (url) => {
+      if (url === `${BUCKET_URL}/app/android/latest.json` && latest !== null)
+        return new Response(latest, { status: 200 });
+      if (url === `${BUCKET_URL}/app/android/Library.apk` && apk !== null)
+        return new Response(apk, { status: 200, headers: { "content-length": String(apk.byteLength) } });
+      return new Response("<Error/>", { status: 403 });
+    };
+  };
+
+  it("serves the checked manifest from its fixed key with no caching", async () => {
+    serveBucket(JSON.stringify({ ...manifest, notes: "extra fields are dropped" }));
+    const res = await call("/api/app/android/latest");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await res.json()).toEqual(manifest);
+    expect(s3Requests.map((r) => r.url)).toEqual([`${BUCKET_URL}/app/android/latest.json`]);
+    expect(s3Requests[0]?.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
+  });
+
+  it("serves the APK as an Android package with its size, and HEAD without a body", async () => {
+    serveBucket(null);
+    const res = await call("/api/app/android/apk");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/vnd.android.package-archive");
+    expect(res.headers.get("content-length")).toBe("4");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(new Uint8Array(await res.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+
+    const head = await call("/api/app/android/apk", { method: "HEAD" });
+    expect(head.status).toBe(200);
+    expect(head.headers.get("content-length")).toBe("4");
+    expect(await head.text()).toBe("");
+    expect(s3Requests[1]?.method).toBe("HEAD");
+  });
+
+  it("answers other paths under /api/app with 404 and never asks the bucket", async () => {
+    serveBucket(JSON.stringify(manifest));
+    for (const path of [
+      "/api/app",
+      "/api/app/",
+      "/api/app/android",
+      "/api/app/android/",
+      "/api/app/android/latest.json",
+      "/api/app/android/Library.apk",
+      "/api/app/android/apk/",
+      "/api/app/android/apk/x",
+      "/api/app/android/%61pk",
+      "/api/app/ios/latest",
+    ]) {
+      const res = await call(path);
+      expect(res.status, path).toBe(404);
+    }
+    expect(s3Requests).toHaveLength(0);
+  });
+
+  it("allows only GET and HEAD", async () => {
+    serveBucket(JSON.stringify(manifest));
+    for (const method of ["POST", "PUT", "DELETE", "PATCH"]) {
+      expect((await call("/api/app/android/latest", { method })).status).toBe(405);
+      expect((await call("/api/app/android/apk", { method })).status).toBe(405);
+    }
+    expect(s3Requests).toHaveLength(0);
+  });
+
+  it("refuses missing tokens and other accounts before reading the bucket", async () => {
+    serveBucket(JSON.stringify(manifest));
+    for (const path of ["/api/app/android/latest", "/api/app/android/apk"]) {
+      expect((await call(path, { claims: null })).status).toBe(401);
+      const denied = await call(path, { claims: { ...goodClaims(), email: "someone@example.test" } });
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({ error: "forbidden" });
+    }
+    expect(s3Requests).toHaveLength(0);
+  });
+
+  it("answers 404 for a missing object and 502 when S3 refuses the read", async () => {
+    serveBucket(null, null);
+    expect((await call("/api/app/android/latest")).status).toBe(404);
+    expect((await call("/api/app/android/apk")).status).toBe(404);
+    // A 4xx other than 403/404 (aws4fetch retries 5xx answers with backoff).
+    s3 = () => new Response("<Error/>", { status: 400 });
+    expect((await call("/api/app/android/latest")).status).toBe(502);
+    expect((await call("/api/app/android/apk")).status).toBe(502);
+  });
+
+  it.each([
+    ["not JSON", "{"],
+    ["a different url", JSON.stringify({ ...manifest, url: "https://elsewhere.example.test/app.apk" })],
+    ["an upper-case checksum", JSON.stringify({ ...manifest, sha256: "AB".repeat(32) })],
+    ["a short checksum", JSON.stringify({ ...manifest, sha256: "ab".repeat(31) })],
+    ["a size over 64 MiB", JSON.stringify({ ...manifest, size: 64 * 1024 * 1024 + 1 })],
+    ["a zero size", JSON.stringify({ ...manifest, size: 0 })],
+    ["a fractional size", JSON.stringify({ ...manifest, size: 1.5 })],
+    ["a mismatched versionCode", JSON.stringify({ ...manifest, versionCode: 10000 })],
+    ["a patch over 99", JSON.stringify({ ...manifest, version: "1.0.100", versionCode: 10100 })],
+    ["a missing field", JSON.stringify({ ...manifest, size: undefined })],
+    ["an oversized file", JSON.stringify({ ...manifest, padding: "x".repeat(20_000) })],
+  ])("refuses a manifest with %s", async (_name, body) => {
+    serveBucket(body);
+    const res = await call("/api/app/android/latest");
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "invalid_manifest" });
+  });
+});

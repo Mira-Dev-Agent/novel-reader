@@ -1,0 +1,129 @@
+/**
+ * The Android app's download routes, written against an object reader so the same handlers run in the Worker
+ * (which reads the private S3 bucket) and in the local preview server (which reads a folder laid out like the
+ * bucket). Uses only standard web APIs (`Request`, `Response`, streams), which both runtimes provide.
+ *
+ * Two literal routes, each mapped to one constant bucket key, so no request can name another object:
+ * - `GET /api/app/android/latest`: `app/android/latest.json`, checked with `parseAppManifest` before it is
+ *   served; a manifest that fails the check answers 502 instead of reaching the app.
+ * - `GET /api/app/android/apk`: `app/android/Library.apk`, as an Android package with its size.
+ * Both accept GET and HEAD only and send `Cache-Control: no-store`, so a replaced APK or manifest is never
+ * answered from a cache. Any other path under `/api/app` answers 404. Callers run their own sign-in check
+ * before handing a request here.
+ */
+import {
+  APP_APK_KEY,
+  APP_APK_PATH,
+  APP_LATEST_KEY,
+  APP_LATEST_PATH,
+  parseAppManifest,
+} from "@/shared/appUpdate.ts";
+
+/** Prefix of every app download route. */
+export const APP_ROUTE_PREFIX = "/api/app/";
+/** Largest manifest read; the real one is about 200 bytes. */
+const MAX_MANIFEST_BYTES = 16 * 1024;
+
+/** What an object reader found under a key. */
+export type ReadResult =
+  | {
+      kind: "found";
+      /** The object's bytes; null when the read was a HEAD. */
+      body: ReadableStream<Uint8Array> | null;
+      /** The object's size in bytes, when the store reports it. */
+      size: number | null;
+    }
+  | { kind: "missing" }
+  | { kind: "error"; status: number; error: string };
+
+/** Reads one object; HEAD asks for its size without its bytes. */
+export type ObjectReader = (key: string, method: "GET" | "HEAD") => Promise<ReadResult>;
+
+function json(status: number, body: unknown, head = false): Response {
+  return new Response(head ? null : JSON.stringify(body), {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+    },
+  });
+}
+
+/** Reads a stream as text, or returns null once it passes `limit` bytes (the rest is cancelled, not read). */
+async function readCapped(stream: ReadableStream<Uint8Array>, limit: number): Promise<string | null> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function serveLatest(head: boolean, read: ObjectReader): Promise<Response> {
+  // Always a GET, even for HEAD, because the manifest is checked before anything is answered.
+  const found = await read(APP_LATEST_KEY, "GET");
+  if (found.kind === "missing") return json(404, { error: "not_found" }, head);
+  if (found.kind === "error") return json(found.status, { error: found.error }, head);
+  const text = found.body ? await readCapped(found.body, MAX_MANIFEST_BYTES) : null;
+  if (text === null) return json(502, { error: "invalid_manifest" }, head);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return json(502, { error: "invalid_manifest" }, head);
+  }
+  const manifest = parseAppManifest(data);
+  if (!manifest.ok) return json(502, { error: "invalid_manifest" }, head);
+  // The checked value is served, so fields the app doesn't know are dropped here as well.
+  return json(200, manifest.value, head);
+}
+
+async function serveApk(head: boolean, read: ObjectReader): Promise<Response> {
+  const found = await read(APP_APK_KEY, head ? "HEAD" : "GET");
+  if (found.kind === "missing") return json(404, { error: "not_found" }, head);
+  if (found.kind === "error") return json(found.status, { error: found.error }, head);
+  const headers = new Headers({
+    "content-type": "application/vnd.android.package-archive",
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    // Opening the route directly saves the file instead of showing it.
+    "content-disposition": 'attachment; filename="Library.apk"',
+  });
+  if (found.size !== null) headers.set("content-length", String(found.size));
+  return new Response(head ? null : found.body, { status: 200, headers });
+}
+
+/**
+ * Answers an app download route, or returns null when `path` isn't under `/api/app/`, so the caller can try
+ * its other routes. A reader that throws answers 502, as an unreachable store would.
+ */
+export async function handleAppRoute(
+  method: string,
+  path: string,
+  read: ObjectReader,
+): Promise<Response | null> {
+  if (path !== "/api/app" && !path.startsWith(APP_ROUTE_PREFIX)) return null;
+  if (path !== APP_LATEST_PATH && path !== APP_APK_PATH) return json(404, { error: "not_found" });
+  if (method !== "GET" && method !== "HEAD") return json(405, { error: "method_not_allowed" });
+  const head = method === "HEAD";
+  try {
+    return path === APP_LATEST_PATH ? await serveLatest(head, read) : await serveApk(head, read);
+  } catch {
+    return json(502, { error: "upstream_unavailable" }, head);
+  }
+}
