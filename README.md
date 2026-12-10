@@ -89,10 +89,15 @@ are set.
 The same bucket holds the Android app's newest release under fixed keys: `app/android/Library.apk`, its
 `Library.apk.sha256` and `app/android/latest.json`, `{ version, versionCode, url, sha256, size }`. The
 Worker serves the manifest at `/api/app/android/latest` and the APK at `/api/app/android/apk`, behind the
-same sign-in and owner check as the rest of the API. Settings always offers the newest APK. When the page runs
-inside the Android app (a `?app=<version>` launch parameter, or the app's referrer for 1.0.0), the app also
-checks for an update once a day. Every download is checked against the manifest's size and SHA-256 before
-it is saved, and Android installs it only over an app signed with the same key.
+same sign-in and owner check as the rest of the API.
+
+Settings always offers the newest APK. Inside the Android app the reader also checks for an update once a day
+and on request. It recognises the app by a `?app=<version>` launch parameter (app 1.1.0 and later) or, for
+app 1.0.0, by the app's `android-app://<package>/` referrer. The referrer is only recognised when the build
+sets `VITE_ANDROID_PACKAGE` to the app's package name; the deploy takes it from the `ANDROID_PACKAGE` variable
+of the `production` environment, so it stays out of the repository. Every download is checked against the
+manifest's size and SHA-256 before it is saved, and Android installs it only over an app signed with the same
+key.
 
 ## Versioning
 

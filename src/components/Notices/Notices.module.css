@@ -35,3 +35,19 @@
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+.actions {
+  display: flex;
+  gap: 8px;
+}
+/* The update prompt's title on its own line above the question. */
+.title {
+  display: block;
+}
+.notice button.secondary {
+  background: transparent;
+  color: var(--accent);
+}
+.notice button.secondary:active {
+  background: transparent;
+  color: var(--press-ink);
+}

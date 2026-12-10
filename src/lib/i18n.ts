@@ -141,6 +141,33 @@ const en = {
   clearUnusedCoversNote: "Removes saved covers of novels with no chapters downloaded.",
   siteDataNote:
     "Downloads are kept in this browser's storage for this site. Clearing the browser's data for the site, or uninstalling the app, removes them.",
+  androidApp: "Android app",
+  appVersion: (v: string) => `App version ${v} (Android)`,
+  checkForAppUpdate: "Check for app update",
+  downloadApp: (v: string) => `Download Library ${v}`,
+  appLatestLoading: "Looking up the latest version…",
+  appLatestUnavailable: "Couldn't look up the latest version.",
+  appUpdatePhases: {
+    checking: "Checking for updates…",
+    downloading: "Downloading update…",
+    verifying: "Verifying downloaded update…",
+  },
+  appUpdateAvailable: (v: string) => `App update ${v} available`,
+  appUpdateTitle: (v: string) => `Library ${v}`,
+  appUpdateConfirm: "Download this update? Android will ask you to confirm installation.",
+  later: "Later",
+  appUpToDate: "The app is up to date.",
+  appUpdateSaved: (v: string) =>
+    `Library ${v} was downloaded. Open it from the download notification to install it.`,
+  appUpdateErrors: {
+    session: "The update stopped because your sign-in has expired.",
+    denied: "The update stopped because this account doesn't have access.",
+    offline: "The update stopped because the app is offline. Try again later.",
+    missing: "No app update is published yet.",
+    invalid: "The update information is invalid, so nothing was downloaded.",
+    mismatch: "The downloaded update didn't match its checksum, so it wasn't saved.",
+    failed: "The update couldn't be loaded. Try again later.",
+  },
 };
 
 export type Strings = typeof en;
@@ -274,6 +301,33 @@ const ja: Strings = {
   clearUnusedCoversNote: "ダウンロードした話がない小説の保存済み表紙を削除します。",
   siteDataNote:
     "ダウンロードはこのブラウザのサイト用ストレージに保存されます。サイトのデータを消去するか、アプリをアンインストールすると削除されます。",
+  androidApp: "Androidアプリ",
+  appVersion: (v: string) => `アプリのバージョン ${v}（Android）`,
+  checkForAppUpdate: "アプリの更新を確認",
+  downloadApp: (v: string) => `Library ${v}をダウンロード`,
+  appLatestLoading: "最新バージョンを確認中…",
+  appLatestUnavailable: "最新バージョンを確認できませんでした。",
+  appUpdatePhases: {
+    checking: "更新を確認中…",
+    downloading: "更新をダウンロード中…",
+    verifying: "ダウンロードした更新を検証中…",
+  },
+  appUpdateAvailable: (v: string) => `アプリの更新 ${v} があります`,
+  appUpdateTitle: (v: string) => `Library ${v}`,
+  appUpdateConfirm: "この更新をダウンロードしますか？インストールはAndroidが確認します。",
+  later: "後で",
+  appUpToDate: "アプリは最新です。",
+  appUpdateSaved: (v: string) =>
+    `Library ${v}をダウンロードしました。ダウンロードの通知から開いてインストールしてください。`,
+  appUpdateErrors: {
+    session: "ログインの有効期限が切れたため、更新が止まりました。",
+    denied: "このアカウントにはアクセス権がないため、更新が止まりました。",
+    offline: "オフラインのため更新が止まりました。後でもう一度お試しください。",
+    missing: "公開されているアプリの更新はまだありません。",
+    invalid: "更新情報が正しくないため、何もダウンロードしませんでした。",
+    mismatch: "ダウンロードした更新がチェックサムと一致しないため、保存しませんでした。",
+    failed: "更新を読み込めませんでした。後でもう一度お試しください。",
+  },
 };
 
 export const strings = (lang: Lang): Strings => (lang === "ja" ? ja : en);

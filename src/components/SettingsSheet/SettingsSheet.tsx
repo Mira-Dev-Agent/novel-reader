@@ -5,9 +5,13 @@ import { strings } from "@/src/lib/i18n.ts";
 import { APP_VERSION } from "@/src/lib/version.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { Segmented } from "@/src/components/Segmented/Segmented.tsx";
+import { AppRow } from "@/src/components/SettingsSheet/AppRow.tsx";
 import styles from "@/src/components/SettingsSheet/SettingsSheet.module.css";
 
-/** Reading settings: a bottom sheet on phones and a popover under the bar on wider screens. */
+/**
+ * Reading settings, a bottom sheet on phones and a popover under the bar on wider screens, plus the Android
+ * app download and update check (AppRow).
+ */
 export function SettingsSheet({
   open,
   toggle,
@@ -102,6 +106,7 @@ export function SettingsSheet({
           }}
         />
       </div>
+      <AppRow open={open} t={t} />
       <p className={styles.version}>{t.version(APP_VERSION)}</p>
     </div>
   );

@@ -7,12 +7,16 @@ import "@/src/styles/tokens.css";
 import "@/src/styles/base.css";
 import "@/src/styles/utilities.css";
 import { App } from "@/src/app/App.tsx";
+import { initAppHint } from "@/src/appUpdate/hint.ts";
 import { startServiceWorker } from "@/src/offline/updates.ts";
 import { getDenial, watchServiceWorker } from "@/src/state/denial.ts";
 
 // Safari on iOS applies :active to a tapped element only when the page listens for touches; an empty passive
 // listener is enough, and it doesn't delay scrolling.
 document.addEventListener("touchstart", () => undefined, { passive: true });
+
+// The Android app's launch hint is read, and its query parameter removed, before the router reads the address.
+initAppHint();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");

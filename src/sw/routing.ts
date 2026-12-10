@@ -6,9 +6,9 @@
  * 1. Only same-origin GETs are handled; everything else goes to the network untouched.
  * 2. Cover images under `/api/content/novels/<slug>/covers/<key>.webp` are the one API exception: network
  *    first, falling back to the covers cache that downloads fill, so downloaded novels keep their covers
- *    offline. All other `/api` paths, the Access endpoints under `/cdn-cgi`, the access-denied page and
- *    `/.well-known` are never answered by the worker, so sign-in redirects and API errors reach the page as
- *    the server sent them.
+ *    offline. All other `/api` paths (the Android app downloads under `/api/app` included), the Access
+ *    endpoints under `/cdn-cgi`, the access-denied page and `/.well-known` are never answered by the worker,
+ *    so sign-in redirects and API errors reach the page as the server sent them.
  * 3. Navigations go to the network first and fall back to the cached app shell when the network fails or is
  *    too slow (the app routes on the client, so the shell serves every page).
  * 4. Files of the current build (the precache list) are served from the shell cache.

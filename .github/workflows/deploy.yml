@@ -42,7 +42,11 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      # The Android app's package name lets the app recognise launches from app 1.0.0 by their referrer; it
+      # is kept out of the repository, like the Worker's ASSETLINKS_PACKAGE.
       - run: npm run build
+        env:
+          VITE_ANDROID_PACKAGE: ${{ vars.ANDROID_PACKAGE }}
       - name: Deploy the Worker
         run: npx wrangler deploy
         env:

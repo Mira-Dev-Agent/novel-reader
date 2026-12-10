@@ -53,6 +53,8 @@ describe("routeRequest", () => {
       "/api/sync",
       "/api/content/library.json",
       "/api/content/novels/a/novel.json",
+      "/api/app/android/latest",
+      "/api/app/android/apk",
       "/cdn-cgi/access/login",
       "/access-denied",
       "/access-denied/x",
