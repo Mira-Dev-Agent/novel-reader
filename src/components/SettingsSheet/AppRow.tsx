@@ -2,16 +2,18 @@ import { useEffect } from "react";
 import { getAppHint } from "@/src/appUpdate/hint.ts";
 import { canDownload, checkNow, downloadLatest, loadLatest, useAppUpdate } from "@/src/appUpdate/state.ts";
 import type { Strings } from "@/src/lib/i18n.ts";
+import { AppUpdateNotices, hasAppUpdateNotice } from "@/src/components/Notices/Notices.tsx";
 import styles from "@/src/components/SettingsSheet/SettingsSheet.module.css";
 
 /**
  * The Android app row in Settings. It offers the newest published APK, loaded when the sheet first opens,
  * unless the launch hint shows an installed version newer than it. Inside the app (a launch hint) it also shows the installed version and Check for app update.
- * Progress and results appear in the notices under the top bar (src/components/Notices), which stay
- * visible after the sheet closes.
+ * Progress, the update prompt and results show in this row while the sheet is open, and in the notices under
+ * the top bar (src/components/Notices) once it closes, so they stay visible either way.
  */
 export function AppRow({ open, t }: { open: boolean; t: Strings }) {
-  const { phase, latest } = useAppUpdate();
+  const appUpdate = useAppUpdate();
+  const { phase, latest } = appUpdate;
   const hint = getAppHint();
   const busy = phase !== null;
 
@@ -69,6 +71,7 @@ export function AppRow({ open, t }: { open: boolean; t: Strings }) {
           <span>{t.appLatestLoading}</span>
         )}
       </div>
+      {open && hasAppUpdateNotice(appUpdate) && <AppUpdateNotices t={t} inSheet />}
     </div>
   );
 }

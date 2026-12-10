@@ -318,6 +318,29 @@ describe("Settings app row", () => {
     expect(screen.queryByText(t.appUpdateTitle("1.1.0"))).toBeNull();
   });
 
+  it("shows the update prompt inside the open sheet, and under the top bar once it closes", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    const sheet = (open: boolean) => (
+      <>
+        <Notices />
+        <SettingsSheet open={open} toggle={{ current: null }} onClose={() => undefined} />
+      </>
+    );
+    const { rerender } = render(sheet(true));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: t.checkForAppUpdate }));
+    await flush();
+    // One prompt, inside the sheet, since the open sheet covers the bar under the top bar.
+    const title = screen.getByText(t.appUpdateTitle("1.1.0"));
+    expect(screen.getByRole("dialog", { name: t.settings }).contains(title)).toBe(true);
+    rerender(sheet(false));
+    const moved = screen.getByText(t.appUpdateTitle("1.1.0"));
+    expect(document.querySelector("[role=dialog]")?.contains(moved)).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: t.update }));
+    await flush();
+    expect(saved).toEqual(["library-1.1.0.apk"]);
+  });
+
   it("says the app is up to date when nothing newer is published", async () => {
     setAppHint({ version: "1.1.0", code: 10100 });
     renderApp();
