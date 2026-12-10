@@ -414,6 +414,17 @@ describe("signer mode", () => {
       });
     }
 
+    it("never send a request whose deadline passed while it was being signed", async () => {
+      stalledSigner(0);
+      const sign = crypto.subtle.sign.bind(crypto.subtle);
+      vi.spyOn(crypto.subtle, "sign").mockImplementation((...args: Parameters<typeof sign>) => {
+        vi.setSystemTime(Date.now() + SIGNER_TIMEOUT_MS);
+        return sign(...args);
+      });
+      expect((await readCredentials(config, assertion)).ok).toBe(false);
+      expect(signerCalls).toHaveLength(0);
+    });
+
     it("let a request after a dead replacement start a fresh call without waiting", async () => {
       const reached = stalledSigner(2);
       void readCredentials(config, assertion);

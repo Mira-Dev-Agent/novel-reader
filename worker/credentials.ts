@@ -180,13 +180,19 @@ async function requestCredentials(
   let response: Response;
   try {
     const body = await signRequest(config.keyId, secret, assertion, Date.now());
+    // Signing can use up the rest of the deadline; an expired call never sends its request.
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) {
+      console.error("Signer: request failed", "TimeoutError");
+      return { ok: false };
+    }
     response = await fetch(config.url, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
       redirect: "manual",
       // Ends with the call's deadline, which already started before signing.
-      signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+      signal: AbortSignal.timeout(remaining),
     });
   } catch (error) {
     console.error("Signer: request failed", error instanceof Error ? error.name : "error");
