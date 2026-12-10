@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { RENEW_PATH } from "@/shared/renew.ts";
 import {
   SHELL_CACHE_PREFIX,
   COVERS_CACHE,
@@ -63,6 +64,15 @@ describe("routeRequest", () => {
       expect(routeRequest(req(path), ORIGIN, precached)).toBe("pass");
       expect(routeRequest(req(path, "navigate"), ORIGIN, precached)).toBe("pass");
     }
+  });
+
+  it("passes the sign-in renewal page through, including the iframe navigation that loads it", () => {
+    for (const path of [RENEW_PATH, `${RENEW_PATH}?attempt=attempt-0123456789`]) {
+      expect(routeRequest(req(path, "navigate"), ORIGIN, precached)).toBe("pass");
+      expect(routeRequest(req(path), ORIGIN, precached)).toBe("pass");
+    }
+    // Precaching the path would still not let the worker answer it.
+    expect(routeRequest(req(RENEW_PATH, "navigate"), ORIGIN, new Set([RENEW_PATH]))).toBe("pass");
   });
 
   it("makes covers the one API exception", () => {

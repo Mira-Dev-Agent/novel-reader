@@ -8,6 +8,8 @@ import react from "@vitejs/plugin-react";
 import type * as AppRoutes from "@/shared/appRoutes.ts";
 import type * as Content from "@/shared/content.ts";
 import { folderReader, sendResponse, webHeaders } from "./scripts/preview-app.ts";
+import { ATTEMPT_PATTERN, RENEW_PATH, renewHeaders, renewHtml } from "./shared/renew.ts";
+import { TEAM_ORIGIN_SETTING, teamOrigin, withFrameSrc } from "./scripts/frame-src.ts";
 
 const here = (p: string) => path.resolve(import.meta.dirname, p);
 /** Project imports use `@/` (the repository root) instead of relative paths; mirrors `paths` in tsconfig.base.json. */
@@ -17,11 +19,15 @@ const alias = [{ find: /^@\//, replacement: here(".") + "/" }];
  * Local servers only (`vite` and `vite preview`): serves `/api/content/<key>` from a local folder laid out like
  * the bucket, so the app can be run against built content without the Worker. The folder comes from
  * `NOVEL_READER_CONTENT_DIR`; without it the content API answers 404 as it would for missing files. Only valid
- * content keys are served, so a request can't read files outside the folder. Other `/api` paths answer 404.
+ * content keys are served, so a request can't read files outside the folder. `/api/me` answers `{ "ok": true }`
+ * and `/api/auth/renew` serves the Worker's renewal page (shared/renew.ts), with its headers, for a valid
+ * attempt id. Other `/api` paths answer 404.
  *
  * Under `vite preview` the built app runs with its service worker, so offline behaviour can be tried locally.
  * `NOVEL_READER_SESSION_EXPIRED=1` makes every `/api` request redirect to another origin, as Cloudflare Access
- * does once the sign-in session has expired.
+ * does once the sign-in session has expired. With `NOVEL_READER_SESSION_RENEWABLE=1` as well, the renewal page
+ * is still served while expired, and serving it ends the expiry for the rest of the server's run, standing in
+ * for Access issuing a fresh token at the end of the renewal frame's redirect chain.
  *
  * `/api/app/...` runs the Worker's own app download handlers (shared/appRoutes.ts) with a reader for a local
  * folder laid out like the bucket (`app/android/latest.json`, `app/android/Library.apk`), named by
@@ -32,7 +38,8 @@ const alias = [{ find: /^@\//, replacement: here(".") + "/" }];
  * The key check and the app handlers are loaded through Vite (`ssrLoadModule` on the dev server,
  * `runnerImport` for preview) rather than imported here: the config file is bundled before any alias exists,
  * so a static import of `shared/`
- * code, which uses `@/` paths, wouldn't resolve. The modules are loaded once per server start.
+ * code, which uses `@/` paths, wouldn't resolve. The modules are loaded once per server start. shared/renew.ts
+ * has no such imports, so it is imported directly.
  */
 function localContent(): Plugin {
   const prefix = "/api/content/";
@@ -40,9 +47,10 @@ function localContent(): Plugin {
     isContentKey: (key: string) => boolean;
     handleAppRoute: typeof AppRoutes.handleAppRoute;
   }
-  const middleware =
-    (loadModules: () => Promise<Modules>, log: (message: string) => void) =>
-    (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction) => {
+  const middleware = (loadModules: () => Promise<Modules>, log: (message: string) => void) => {
+    // Set once the renewal page was served during a renewable expiry; one per server, like the token it stands for.
+    let renewed = false;
+    return (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction) => {
       const root = process.env.NOVEL_READER_CONTENT_DIR;
       const url = req.url ?? "";
       if (url !== "/api" && !url.startsWith("/api/")) {
@@ -55,13 +63,15 @@ function localContent(): Plugin {
         res.setHeader("cache-control", "no-store");
         res.end(body);
       };
-      if (process.env.NOVEL_READER_SESSION_EXPIRED === "1") {
+      const pathname = url.split("?")[0] ?? "";
+      const renewable = process.env.NOVEL_READER_SESSION_RENEWABLE === "1";
+      const expired = process.env.NOVEL_READER_SESSION_EXPIRED === "1" && !renewed;
+      if (expired && !(renewable && pathname === RENEW_PATH)) {
         res.statusCode = 302;
         res.setHeader("location", "https://sign-in.invalid/");
         res.end();
         return;
       }
-      const pathname = url.split("?")[0] ?? "";
       if (pathname === "/api/app" || pathname.startsWith("/api/app/")) {
         loadModules()
           .then((modules) =>
@@ -82,6 +92,34 @@ function localContent(): Plugin {
             if (!res.headersSent) reply(500, "application/json", '{"error":"internal"}');
             else res.destroy();
           });
+        return;
+      }
+      if (pathname === "/api/me") {
+        reply(200, "application/json; charset=utf-8", '{"ok":true}');
+        return;
+      }
+      if (pathname === RENEW_PATH) {
+        if (req.method !== "GET") {
+          reply(405, "application/json", '{"error":"method_not_allowed"}');
+          return;
+        }
+        const attempt = new URL(url, "http://localhost").searchParams.get("attempt");
+        if (attempt === null || !ATTEMPT_PATTERN.test(attempt)) {
+          reply(400, "application/json", '{"error":"bad_attempt"}');
+          return;
+        }
+        renewHeaders().then(
+          (headers) => {
+            if (expired) renewed = true;
+            res.statusCode = 200;
+            for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
+            res.end(renewHtml(attempt));
+          },
+          (error: unknown) => {
+            log(`local-content: ${String(error)}`);
+            reply(500, "application/json", '{"error":"internal"}');
+          },
+        );
         return;
       }
       let key = "";
@@ -111,6 +149,7 @@ function localContent(): Plugin {
         },
       );
     };
+  };
   return {
     name: "local-content",
     apply: "serve",
@@ -231,8 +270,29 @@ function serviceWorker(): Plugin {
   };
 }
 
+/**
+ * Production builds only: completes the shell policy's `frame-src` in the built `_headers` with the Access team
+ * origin from `ACCESS_TEAM_ORIGIN` (scripts/frame-src.ts). The committed file keeps `frame-src 'self'`, which is
+ * also what a build without the setting ships.
+ */
+function frameSrc(): Plugin {
+  let outDir = "";
+  return {
+    name: "frame-src",
+    apply: "build",
+    configResolved(config) {
+      outDir = path.resolve(config.root, config.build.outDir);
+    },
+    async closeBundle() {
+      const file = path.join(outDir, "_headers");
+      const origin = teamOrigin(process.env[TEAM_ORIGIN_SETTING]);
+      await writeFile(file, withFrameSrc(await readFile(file, "utf8"), origin));
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), localContent(), serviceWorker()],
+  plugins: [react(), localContent(), serviceWorker(), frameSrc()],
   resolve: { alias },
   build: {
     outDir: "dist",
