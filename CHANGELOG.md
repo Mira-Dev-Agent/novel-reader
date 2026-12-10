@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0 — 2026-12-11
+
+- **Android app updates:** when you open or return to the Android app, it checks for a newer version if a check is due; automatic checks are spaced 24 hours apart, and Settings has Check for app update. A newer version shows "App update <version> available" with Update and Later. Update downloads the APK and checks its size and SHA-256 against the published release before saving it; open the download notification to start the install, and confirm it in Android. In a browser, Settings offers the published APK. Inside the app, Settings shows the installed version and offers it again or a newer one. Older versions are never offered once the installed version is known.
+- **Staying signed in:** when the sign-in expires while the reader is open, or when you come back to it after a while, the reader renews the sign-in quietly in the background and carries on with what it was doing (the page on screen, syncing read marks, downloads). If that isn't possible, Sign in again is shown as before.
+- **An account without access sees nothing:** once the server refuses the signed-in account, the reader also blocks downloaded chapters and covers, and shows a screen with Try again and Use another account. A recorded refusal applies across tabs, after a reload and offline, until the server confirms access again.
+- **Downloads across tabs:** deleting the last downloaded chapter of a novel in one tab no longer removes downloads made in another tab. Downloads, deletes and covers are coordinated between tabs. The Downloads page has Clear unused covers, and Delete all downloads also removes the novel's covers.
+- **Offline after an update:** when the server has a newer build, the reader keeps serving the page that matches its saved files while it checks the update, as long as that page is still cached, so going offline mid-update no longer leaves a page without its scripts or styles.
+- **Stalled connections:** library, contents and chapter requests give up after 10 seconds and can use a saved copy when access permits; read-mark syncing gives up after 15 seconds and retries later, instead of waiting indefinitely.
+- **Settings:** pressing Escape closes Settings and returns focus to the Settings button. Clicking outside closes it without moving focus.
+- **App icon:** a new icon, a sepia book with a terracotta bookmark on a forest-green background.
+
 ## 1.4.0 — 2026-12-10
 
 - **Install as an app:** the reader can be installed from the browser (and is ready for the Android app) with its own icon, and opens without a connection once it has been loaded. When a new version is ready, a notice under the top bar offers Reload; nothing changes underneath you until you choose it.
