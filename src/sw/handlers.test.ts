@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
+import { OfflineDb, clearDenialIn, denialOf, openDatabase, recordDenialIn } from "@/src/offline/db.ts";
 import { coverLockName, memoryLocks } from "@/src/offline/locks.ts";
 import { createHandlers, type CacheLike, type HandlerEnv } from "@/src/sw/handlers.ts";
 import { SHELL_URL } from "@/src/sw/routing.ts";
@@ -41,7 +41,7 @@ const page = (body: string, revision?: string, init: ResponseInit = {}) =>
 /** The worker's denial hooks, allowed and writable unless overridden. */
 const denialEnv = (overrides: Partial<HandlerEnv["denial"]> = {}): HandlerEnv["denial"] => ({
   isDenied: () => Promise.resolve(false),
-  record: () => Promise.resolve(),
+  record: () => Promise.resolve(true),
   announce: () => undefined,
   retryMs: 10,
   ...overrides,
@@ -347,7 +347,7 @@ describe("cover while the account is refused", () => {
   const offline = () => Promise.reject(new TypeError("offline"));
 
   it("passes the Worker's 403 straight through, without the stored copy, and records the denial", async () => {
-    const record = vi.fn(() => Promise.resolve());
+    const record = vi.fn<(observation: string) => Promise<boolean>>(() => Promise.resolve(true));
     const announce = vi.fn();
     const covers = memoryCache({ [COVER]: image("stored") });
     const work: Promise<unknown>[] = [];
@@ -359,12 +359,57 @@ describe("cover while the account is refused", () => {
     ).cover(coverRequest(), (w) => work.push(w));
     expect(response.status).toBe(403);
     await Promise.all(work);
-    expect(announce).toHaveBeenCalledTimes(1);
+    // The observation itself at once, then "changed" once its write added a generation.
+    const observation = record.mock.calls[0]?.[0];
+    expect(typeof observation).toBe("string");
+    expect(announce.mock.calls).toEqual([[observation], []]);
     expect(record).toHaveBeenCalledTimes(1);
   });
 
+  it("doesn't bring a denial back when its write is retried after a page recorded and cleared it", async () => {
+    vi.useFakeTimers();
+    // The shared record, with the same rules as the database's.
+    let shared = denialOf(undefined);
+    let failing = true;
+    const announce = vi.fn((observation?: string) => {
+      // An open page hears the observation and records it itself (src/state/denial.ts).
+      if (observation !== undefined) shared = recordDenialIn(shared, observation).record;
+    });
+    let answer: () => Promise<Response> = () => Promise.resolve(forbidden());
+    const { cover } = setup(
+      () => answer(),
+      { covers: memoryCache({ [COVER]: image("stored") }) },
+      memoryLocks(),
+      denialEnv({
+        announce,
+        retryMs: 1_000,
+        isDenied: () => Promise.resolve(shared.denied),
+        record: (observation) => {
+          if (failing) return Promise.reject(new Error("unavailable"));
+          const write = recordDenialIn(shared, observation);
+          shared = write.record;
+          return Promise.resolve(write.advanced);
+        },
+      }),
+    );
+    await cover(coverRequest(), () => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shared).toMatchObject({ generation: 1, denied: true });
+    // The page's probe, sent after it heard of the denial, succeeds: the record is cleared.
+    shared = clearDenialIn(shared, 1);
+    // The worker's write now succeeds on its retry: same observation, so nothing changes, and no
+    // "changed" goes out.
+    failing = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(shared).toMatchObject({ generation: 1, denied: false });
+    expect(announce.mock.calls.filter((call) => call[0] === undefined)).toEqual([]);
+    // With the observation written, the record alone decides: the cached cover is served again.
+    answer = offline;
+    expect(await (await cover(coverRequest(), () => undefined)).text()).toBe("stored");
+  });
+
   it("passes another 403 through without recording a denial", async () => {
-    const record = vi.fn(() => Promise.resolve());
+    const record = vi.fn<(observation: string) => Promise<boolean>>(() => Promise.resolve(true));
     const work: Promise<unknown>[] = [];
     const response = await setup(
       () => Promise.resolve(Response.json({ error: "cross_origin" }, { status: 403 })),
@@ -397,15 +442,13 @@ describe("cover while the account is refused", () => {
       memoryLocks(),
       denialEnv({
         isDenied: async () => (await db.getDenial()).denied,
-        record: async () => {
-          await db.recordDenial();
-        },
+        record: async (observation) => (await db.recordDenial(observation)).advanced,
       }),
     ).cover(coverRequest(), (w) => work.push(w));
     await Promise.all(work);
     // A page opened afterwards reads the same record before rendering (src/state/denial.ts).
     const page = new OfflineDb(() => openDatabase(factory, "shared"));
-    expect(await page.getDenial()).toEqual({ generation: 1, denied: true });
+    expect(await page.getDenial()).toMatchObject({ generation: 1, denied: true });
   });
 
   it("records an owner denial that arrives after the cached copy was served, for a page to read", async () => {
@@ -422,9 +465,7 @@ describe("cover while the account is refused", () => {
       memoryLocks(),
       denialEnv({
         isDenied: async () => (await db.getDenial()).denied,
-        record: async () => {
-          await db.recordDenial();
-        },
+        record: async (observation) => (await db.recordDenial(observation)).advanced,
       }),
     ).cover(coverRequest(), (w) => work.push(w));
     // The deadline passed: the cached copy was served while the record still said allowed.
@@ -432,7 +473,7 @@ describe("cover while the account is refused", () => {
     respond(forbidden());
     await Promise.all(work);
     const page = new OfflineDb(() => openDatabase(factory, "late"));
-    expect(await page.getDenial()).toEqual({ generation: 1, denied: true });
+    expect(await page.getDenial()).toMatchObject({ generation: 1, denied: true });
   });
 
   it("refreshes a downloaded cover with a fresh copy that arrives after the deadline", async () => {
@@ -471,7 +512,7 @@ describe("cover while the account is refused", () => {
 
   it("keeps a denial it couldn't write in memory, tells the pages at once, and writes it later", async () => {
     vi.useFakeTimers();
-    const record = vi.fn().mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue(undefined);
+    const record = vi.fn().mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue(true);
     const announce = vi.fn();
     const covers = memoryCache({ [COVER]: image("stored") });
     let answer: () => Promise<Response> = () => Promise.resolve(forbidden());

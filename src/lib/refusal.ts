@@ -4,9 +4,9 @@
  */
 
 /**
- * Message about the shared denial record (see src/state/denial.ts). The service worker posts it with
- * `denied: true` as soon as it observes an owner denial; pages post it, without `denied`, to each other on the
- * `novel-reader-state` channel after changing the record.
+ * Message about the shared denial record (see src/state/denial.ts), sent by the service worker to pages and by
+ * pages to each other on the `novel-reader-state` channel. With an `observation` id it reports an owner denial
+ * as soon as it was classified; without one it says a write changed the record.
  */
 export const DENIAL_MESSAGE = "denial-changed";
 

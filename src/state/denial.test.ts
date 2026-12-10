@@ -17,12 +17,16 @@ import { reportConnection } from "@/src/state/connection.ts";
 /** Tabs of the app over one database, with a stand-in for the BroadcastChannel between them. */
 function tabs() {
   const factory = new IDBFactory();
-  const handlers = new Set<() => void>();
+  const handlers = new Set<(observation: string | undefined) => void>();
   const channel = (): DenialChannel => {
-    let own: (() => void) | null = null;
+    let own: ((observation: string | undefined) => void) | null = null;
     return {
-      post: () => {
-        for (const handler of handlers) if (handler !== own) queueMicrotask(handler);
+      post: (observation) => {
+        for (const handler of handlers)
+          if (handler !== own)
+            queueMicrotask(() => {
+              handler(observation);
+            });
       },
       listen: (handler) => {
         own = handler;
@@ -53,7 +57,7 @@ describe("denial flag", () => {
   it("starts denied after a reload, and on a page load after only the service worker saw the denial", async () => {
     const { db, tab } = tabs();
     // The worker writes the record directly (sw.ts), with no page open.
-    await db().recordDenial();
+    await db().recordDenial(crypto.randomUUID());
     expect((await tab()).isDenied()).toBe(true);
     const first = await tab();
     await first.reportDenied();
@@ -145,7 +149,7 @@ function flaky(start: { generation: number; denied: boolean }) {
   const broken = () => Promise.reject(new DOMException("unavailable", "UnknownError"));
   const backend: DenialBackend = {
     getDenial: () => (fail.get-- > 0 ? broken() : inner.getDenial()),
-    recordDenial: () => (fail.record-- > 0 ? broken() : inner.recordDenial()),
+    recordDenial: (id) => (fail.record-- > 0 ? broken() : inner.recordDenial(id)),
     clearDenial: (generation) => (fail.clear-- > 0 ? broken() : inner.clearDenial(generation)),
   };
   return { backend, inner, fail };
@@ -219,7 +223,7 @@ describe("denial record that can't be read or written", () => {
     expect(await denial.probe()).toBe("ok");
     expect(denial.isDenied()).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(await inner.getDenial()).toEqual({ generation: 3, denied: false });
+    expect(await inner.getDenial()).toMatchObject({ generation: 3, denied: false });
     expect(denial.isDenied()).toBe(false);
   });
 
@@ -233,7 +237,7 @@ describe("denial record that can't be read or written", () => {
     await denial.reportDenied();
     // The denial reaches the shared record on the retry, so other tabs and the worker see it.
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(await inner.getDenial()).toEqual({ generation: 4, denied: true });
+    expect(await inner.getDenial()).toMatchObject({ generation: 4, denied: true });
     expect(denial.isDenied()).toBe(true);
     // An answer to a request sent before the denial can't clear it.
     await denial.confirmAuthorised(before);
@@ -241,7 +245,7 @@ describe("denial record that can't be read or written", () => {
     vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ ok: true })));
     expect(await denial.probe()).toBe("ok");
     expect(denial.isDenied()).toBe(false);
-    expect(await inner.getDenial()).toEqual({ generation: 4, denied: false });
+    expect(await inner.getDenial()).toMatchObject({ generation: 4, denied: false });
   });
 
   it("keeps a clear it couldn't write for this page, and writes it once storage returns", async () => {
@@ -254,7 +258,7 @@ describe("denial record that can't be read or written", () => {
     expect(await denial.probe()).toBe("ok");
     expect(denial.isDenied()).toBe(false);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(await inner.getDenial()).toEqual({ generation: 5, denied: false });
+    expect(await inner.getDenial()).toMatchObject({ generation: 5, denied: false });
   });
 });
 
@@ -300,7 +304,7 @@ function controlled(inner: DenialBackend) {
   };
   const backend: DenialBackend = {
     getDenial: () => (fail.get-- > 0 ? broken() : held(() => inner.getDenial())),
-    recordDenial: () => (fail.record-- > 0 ? broken() : held(() => inner.recordDenial())),
+    recordDenial: (id) => (fail.record-- > 0 ? broken() : held(() => inner.recordDenial(id))),
     clearDenial: (generation) => (fail.clear-- > 0 ? broken() : held(() => inner.clearDenial(generation))),
   };
   /** Holds every following call until the returned function is called. */
@@ -320,10 +324,14 @@ function controlled(inner: DenialBackend) {
 /** Two tabs over one in-memory record, with a stand-in BroadcastChannel; tab A's database calls can fail. */
 function pair() {
   const record = memoryDenialBackend();
-  const handlers = new Map<string, () => void>();
+  const handlers = new Map<string, (observation: string | undefined) => void>();
   const channel = (name: string): DenialChannel => ({
-    post: () => {
-      for (const [other, handler] of handlers) if (other !== name) queueMicrotask(handler);
+    post: (observation) => {
+      for (const [other, handler] of handlers)
+        if (other !== name)
+          queueMicrotask(() => {
+            handler(observation);
+          });
     },
     listen: (handler) => {
       handlers.set(name, handler);
@@ -339,17 +347,17 @@ function pair() {
 }
 
 describe("announced changes and the denial state", () => {
-  it("holds stored content back when another tab's denial is announced and reading it fails", async () => {
+  it("holds stored content back when a change is announced and reading the record fails", async () => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const { a, b, control } = pair();
+    const { a, control, record } = pair();
     await a.ready();
-    await b.ready();
     expect(a.isBlocked()).toBe(false);
     control.fail.get = 1;
-    await b.reportDenied();
-    // The announcement arrives and A's read of the record fails: A can't know the denial yet, but it no
-    // longer counts its old "allowed" either.
+    // Another context records a denial and announces only that the record changed.
+    await record.recordDenial("elsewhere");
+    void a.changed();
+    // A's read of the record fails: A can't know the denial yet, but it no longer counts its old "allowed".
     await vi.advanceTimersByTimeAsync(0);
     expect(a.isDenied()).toBe(false);
     expect(a.isBlocked()).toBe(true);
@@ -380,7 +388,7 @@ describe("announced changes and the denial state", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { a, b, control, record } = pair();
-    await record.recordDenial();
+    await record.recordDenial(crypto.randomUUID());
     await a.ready();
     await b.ready();
     control.fail.clear = 1;
@@ -395,7 +403,7 @@ describe("announced changes and the denial state", () => {
     expect(a.isBlocked()).toBe(true);
     await vi.advanceTimersByTimeAsync(2_000);
     expect(a.isDenied()).toBe(true);
-    expect(await record.getDenial()).toEqual({ generation: 2, denied: true });
+    expect(await record.getDenial()).toMatchObject({ generation: 2, denied: true });
   });
 });
 
@@ -437,7 +445,7 @@ describe("a denial and the write that records it", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(denial.isDenied()).toBe(false);
     expect(changes).not.toHaveBeenCalled();
-    expect(await inner.getDenial()).toEqual({ generation: 4, denied: false });
+    expect(await inner.getDenial()).toMatchObject({ generation: 4, denied: false });
   });
 
   it("doesn't carry a success over a denial another tab recorded before this page's write", async () => {
@@ -451,11 +459,11 @@ describe("a denial and the write that records it", () => {
     void denial.confirmAuthorised(denial.stamp());
     expect(denial.isDenied()).toBe(false);
     // Another tab's denial lands first (its announcement hasn't arrived yet); this page's write is 5.
-    await inner.recordDenial();
+    await inner.recordDenial(crypto.randomUUID());
     open();
     await writing;
     expect(denial.isDenied()).toBe(true);
-    expect(await inner.getDenial()).toEqual({ generation: 5, denied: true });
+    expect(await inner.getDenial()).toMatchObject({ generation: 5, denied: true });
   });
 });
 
@@ -465,10 +473,28 @@ describe("worker messages", () => {
     const denial = new Denial(inner, null, () => false);
     await denial.ready();
     setDenial(denial);
-    handleWorkerMessage({ type: DENIAL_MESSAGE, denied: true });
+    handleWorkerMessage({ type: DENIAL_MESSAGE, observation: "cover-403" });
     expect(denial.isDenied()).toBe(true);
     await vi.waitFor(async () => {
-      expect(await inner.getDenial()).toEqual({ generation: 1, denied: true });
+      expect(await inner.getDenial()).toMatchObject({ generation: 1, denied: true });
+    });
+    // The worker's own write of the same observation adds nothing.
+    expect((await inner.recordDenial("cover-403")).advanced).toBe(false);
+    // Hearing it again changes nothing either.
+    handleWorkerMessage({ type: DENIAL_MESSAGE, observation: "cover-403" });
+    expect(inner.record().generation).toBe(1);
+  });
+
+  it("re-reads the record when the worker says a write changed it", async () => {
+    const inner = memoryDenialBackend();
+    const denial = new Denial(inner, null, () => false);
+    await denial.ready();
+    setDenial(denial);
+    await inner.recordDenial("worker");
+    handleWorkerMessage({ type: DENIAL_MESSAGE });
+    expect(denial.isBlocked()).toBe(true);
+    await vi.waitFor(() => {
+      expect(denial.isDenied()).toBe(true);
     });
   });
 });
@@ -482,5 +508,65 @@ describe("probe sharing", () => {
     const results = await Promise.all([denial.probe(), denial.probe()]);
     expect(results).toEqual(["ok", "ok"]);
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("observations between tabs", () => {
+  /** Tabs over one in-memory record whose channel stand-in logs every message. */
+  function logged() {
+    const record = memoryDenialBackend();
+    const handlers = new Map<string, (observation: string | undefined) => void>();
+    const sent: { from: string; observation: string | undefined }[] = [];
+    const channel = (name: string): DenialChannel => ({
+      post: (observation) => {
+        sent.push({ from: name, observation });
+        for (const [other, handler] of handlers)
+          if (other !== name)
+            queueMicrotask(() => {
+              handler(observation);
+            });
+      },
+      listen: (handler) => {
+        handlers.set(name, handler);
+      },
+    });
+    return { record, sent, channel };
+  }
+
+  it("denies the other tabs at once when the write of a denial stalls, without echoing it", async () => {
+    const { record, sent, channel } = logged();
+    const slow = controlled(record);
+    const a = new Denial(record, channel("a"), () => false);
+    const b = new Denial(slow.backend, channel("b"), () => false);
+    await a.ready();
+    await b.ready();
+    // B's database write never finishes.
+    slow.holdNext();
+    void b.reportDenied("b-403");
+    await vi.waitFor(() => {
+      expect(a.isDenied()).toBe(true);
+    });
+    // A writes the observation itself; it is recorded once and A doesn't send it on.
+    await vi.waitFor(() => {
+      expect(record.record()).toMatchObject({ generation: 1, denied: true, observations: ["b-403"] });
+    });
+    expect(sent.filter((m) => m.observation === "b-403")).toEqual([{ from: "b", observation: "b-403" }]);
+  });
+
+  it("clears a denial another tab recorded first for a request sent after hearing of it", async () => {
+    const { record, channel } = logged();
+    const a = new Denial(record, channel("a"), () => false);
+    const b = new Denial(record, channel("b"), () => false);
+    await a.ready();
+    await b.ready();
+    await b.reportDenied("b-403");
+    await vi.waitFor(() => {
+      expect(a.isDenied()).toBe(true);
+    });
+    // A request A sent after hearing of the denial, but stamped before A saw its generation.
+    const stamp = { ...a.stamp(), generation: 0 };
+    await a.confirmAuthorised(stamp);
+    expect(a.isDenied()).toBe(false);
+    expect(record.record()).toMatchObject({ generation: 1, denied: false });
   });
 });

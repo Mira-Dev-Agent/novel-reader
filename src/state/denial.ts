@@ -3,13 +3,23 @@
  * a 403 whose body is `{ "error": "forbidden" }`), the app stops showing anything, downloaded copies
  * included, until the server confirms the account is allowed again.
  *
- * One authoritative record, `{ generation, denied }` in the downloads database's `state` store, is shared by
- * every tab and the service worker:
- * - every owner denial runs one transaction that moves `generation` on and sets `denied`, even when it was set
- *   already (`OfflineDb.recordDenial`);
+ * Each owner 403 is an observation with an id (a random UUID made where the 403 was classified). Every context
+ * that hears of an observation, a page or the service worker, latches it in memory at once and writes it.
+ *
+ * One authoritative record, `{ generation, denied, observations }` in the downloads database's `state` store,
+ * is shared by every tab and the service worker:
+ * - recording an observation runs one transaction that moves `generation` on and sets `denied`, unless the
+ *   record already lists that observation's id, in which case nothing changes (`recordDenialIn` in db.ts). So
+ *   writing the same observation from several contexts, or retrying it after a recovery cleared it, never
+ *   makes a second generation;
  * - a clear runs one transaction that unsets `denied` only if `generation` is still the one the clearing page
  *   names (`OfflineDb.clearDenial`), so a denial recorded meanwhile by any tab or the worker wins.
  * IndexedDB runs those transactions atomically across tabs and the worker. The generation is never reset.
+ *
+ * Messages between contexts (BroadcastChannel `novel-reader-state` between pages, DENIAL_MESSAGE from the worker):
+ * - an observation, sent as soon as it is classified, before any write. Receivers latch it; one already
+ *   latched, or already in the record, is ignored, so it is never counted twice or sent on again;
+ * - "changed", sent after a write that changed the record (a new generation, or a clear). Receivers re-read.
  *
  * Each page keeps a mirror of the record and a little state of its own, all changed synchronously:
  * - `record`: the newest record this page has read or written. A record read back never replaces a newer one
@@ -18,27 +28,28 @@
  *   again the moment another tab or the worker announces a change (BroadcastChannel `novel-reader-state`, or
  *   the worker's DENIAL_MESSAGE). The generation is kept for ordering, but nothing stored is served on it
  *   until a fresh read or write of the record makes it current again.
- * - `epoch`: a counter that moves on with every announced change and every denial this page observes.
+ * - `epoch`: a counter that moves on with every announced change and every observation this page latches.
  *   Requests take a `DenialStamp` (the epoch and the record's generation) when sent. Only an authorised
  *   answer whose stamp has the current epoch counts: nothing this page heard of happened after that request
  *   was sent, so the server accepted the account after every denial the page knows about.
- * - `latched`: a denial this page observed that isn't in the record yet. It is set synchronously when the
- *   denial is classified, before anything is awaited, so no stored copy can be served while the database
- *   write is still pending or keeps failing.
+ * - `latched`: observations this page heard of that it hasn't seen in the record yet, each with the epoch it
+ *   was latched at. One is added synchronously when it is heard of, before anything is awaited, so no stored
+ *   copy is served while its write is pending or keeps failing. It leaves once a read or write of the record
+ *   lists its id (the record then decides), or once an authorised answer supersedes it.
  * - `cleared`: a record generation whose denial an authorised answer superseded; the page treats it as clear
  *   while the clearing write is pending or failing. A newer record ends it.
  *
- * Denied (the denial screen) is a latched denial, or a record denial that isn't cleared. Blocked (no stored
+ * Denied (the denial screen) is a latched observation, or a record denial that isn't cleared. Blocked (no stored
  * content, no sync) is denied, or the record not verified, unless an authorised answer arrived for the
  * current epoch: the server has just accepted the account after everything this page heard of, so the
  * possibly stale mirror doesn't matter. Network loads still go ahead while only blocked; the server decides
  * those itself.
  *
- * All database work runs in one serialised loop (`reconcile`): write a latched denial, write a superseded
- * denial's clear, and read the record while it isn't verified. Each step re-checks the state when its write
- * returns, so an authorised answer that arrives while a latched denial is being written is carried over to
- * exactly the generation that write produced (`supersedes`). A failure leaves the state as it is (fail
- * closed) and retries with a growing delay.
+ * All database work runs in one serialised loop (`reconcile`): write the latched observations, write a
+ * superseded denial's clear, and read the record while it isn't verified. Each step re-checks the state when
+ * its write returns, so an authorised answer that arrives while an observation is being written (here or in
+ * any other context) is carried over to exactly the generation that observation produced (`supersedes`). A
+ * failure leaves the state as it is (fail closed) and retries with a growing delay.
  *
  * Only a 2xx from `/api` clears anything; 503s, expired sessions, timeouts and network errors don't. While
  * denied the app sends no content or sync requests, so recovery comes from `probe` (`GET /api/me`), which runs
@@ -48,7 +59,14 @@
 import { useSyncExternalStore } from "react";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { DENIAL_MESSAGE, refusalOf } from "@/src/lib/refusal.ts";
-import { offlineDb, type DenialRecord } from "@/src/offline/db.ts";
+import {
+  OBSERVATIONS_KEPT,
+  clearDenialIn,
+  offlineDb,
+  recordDenialIn,
+  type DenialRecord,
+  type DenialWrite,
+} from "@/src/offline/db.ts";
 import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
 
 /** The network-only check that the signed-in account is allowed; the Worker answers `{ "ok": true }`. */
@@ -62,14 +80,17 @@ const RETRY_MAX_MS = 30_000;
 /** Where the authoritative record lives (the downloads database). */
 export interface DenialBackend {
   getDenial: () => Promise<DenialRecord>;
-  recordDenial: () => Promise<DenialRecord>;
+  recordDenial: (observation: string) => Promise<DenialWrite>;
   clearDenial: (generation: number) => Promise<DenialRecord>;
 }
 
-/** A channel to the app's other tabs: `post` reaches every other tab, never this one. */
+/**
+ * A channel to the app's other tabs: `post` reaches every other tab, never this one. A message carries an
+ * observation id, or none for "changed".
+ */
 export interface DenialChannel {
-  post: () => void;
-  listen: (handler: () => void) => void;
+  post: (observation?: string) => void;
+  listen: (handler: (observation: string | undefined) => void) => void;
 }
 
 /**
@@ -91,12 +112,12 @@ export class Denial {
   private record: DenialRecord | null = null;
   /** Whether `record` was read or written since the last announced change. */
   private verified = false;
-  /** Moves on with every announced change and every denial this page observes. */
+  /** Moves on with every announced change and every observation this page latches. */
   private epoch = 0;
-  /** The epoch at which this page observed a denial that isn't in the record yet; null when there is none. */
-  private latched: number | null = null;
-  /** The generation this page's last latched-denial write produced, and the epoch that denial was latched at. */
-  private own: { generation: number; latched: number } | null = null;
+  /** Observations not yet seen in the record, by id, with the epoch each was latched at. */
+  private readonly latched = new Map<string, number>();
+  /** The epoch each recent observation was latched at here, kept after it leaves `latched` (`supersedes`). */
+  private readonly heardAt = new Map<string, number>();
   /** A record generation whose denial an authorised answer superseded, until the record is cleared or moves on. */
   private cleared: number | null = null;
   /** The stamp of the newest authorised answer that counted (its epoch was current when it arrived). */
@@ -116,7 +137,10 @@ export class Denial {
     private readonly channel: DenialChannel | null = null,
     private readonly online: () => boolean = browserOnline,
   ) {
-    channel?.listen(() => void this.changed());
+    channel?.listen((observation) => {
+      if (observation === undefined) void this.changed();
+      else void this.heard(observation);
+    });
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -126,7 +150,7 @@ export class Denial {
 
   /** Whether this page knows the account is refused; the denial screen shows while it is. */
   isDenied = (): boolean => {
-    if (this.latched !== null) return true;
+    if (this.latched.size > 0) return true;
     const record = this.record;
     return record !== null && record.denied && record.generation !== this.cleared;
   };
@@ -169,30 +193,45 @@ export class Denial {
   }
 
   /**
-   * An owner denial this page (or the worker, through its message) observed. It is latched synchronously,
-   * before this returns, so the page is denied from that moment; the returned promise settles once the
-   * database work that follows has run (written, or left for a retry). Callers that must not wait on the
-   * database don't await it.
+   * An owner denial this page classified. It becomes a new observation, latched synchronously (the page is
+   * denied from that moment) and sent to the other tabs at once, before any database write; the returned
+   * promise settles once the database work that follows has run (written, or left for a retry). Callers that
+   * must not wait on the database don't await it.
    */
-  reportDenied(): Promise<void> {
+  reportDenied(observation: string = crypto.randomUUID()): Promise<void> {
+    const done = this.heard(observation);
+    this.post(observation);
+    return done;
+  }
+
+  /**
+   * An observation heard of from another tab or the worker (or made here by `reportDenied`). Latched
+   * synchronously and written; one already latched, or already in the record, changes nothing.
+   */
+  heard(observation: string): Promise<void> {
+    if (this.latched.has(observation) || this.record?.observations.includes(observation) === true)
+      return Promise.resolve();
     this.change(() => {
       this.epoch += 1;
-      this.latched = this.epoch;
+      this.latched.set(observation, this.epoch);
+      this.heardAt.set(observation, this.epoch);
+      if (this.heardAt.size > OBSERVATIONS_KEPT)
+        this.heardAt.delete(this.heardAt.keys().next().value as string);
     });
     return this.reconcile();
   }
 
   /**
    * An authorised answer (a 2xx from `/api`) to a request sent with `stamp`. It counts only if the epoch hasn't
-   * moved since the request was sent. Then, synchronously: a latched denial is dropped (it was observed
-   * before the request was sent), the page is unblocked even if the record isn't verified, and the record's
+   * moved since the request was sent. Then, synchronously: latched observations are dropped (each was
+   * latched before the request was sent), the page is unblocked even if the record isn't verified, and the record's
    * denial is treated as clear if the answer supersedes it; the database clear follows in `reconcile`.
    */
   confirmAuthorised(stamp: DenialStamp): Promise<void> {
     if (stamp.epoch !== this.epoch) return Promise.resolve();
     this.change(() => {
       this.authorised = stamp;
-      this.latched = null;
+      this.latched.clear();
       this.settleAuthorised();
     });
     return this.reconcile();
@@ -257,7 +296,7 @@ export class Denial {
 
   /**
    * Runs the database work one pass at a time; a call while a pass runs makes it run another pass afterwards.
-   * Each pass: (1) writes a latched denial, (2) writes the clear of a superseded denial, (3) reads the record
+   * Each pass: (1) writes the latched observations, (2) writes the clear of a superseded denial, (3) reads the record
    * if it isn't verified. A failure stops the loop, keeps the state (fail closed), and retries later.
    */
   private reconcile(): Promise<void> {
@@ -290,22 +329,19 @@ export class Denial {
   }
 
   private async pass(): Promise<void> {
-    const latch = this.latched;
-    if (latch !== null) {
+    for (const observation of [...this.latched.keys()]) {
       const start = this.epoch;
-      const next = await this.backend.recordDenial();
-      this.own = { generation: next.generation, latched: latch };
+      const { record: next, advanced } = await this.backend.recordDenial(observation);
       this.change(() => {
+        // The observation is in the record now (`take` drops it from `latched`). If an authorised answer
+        // dropped it while this write ran, `settleAuthorised` carries that answer to the generation just
+        // written. A write that found the id recorded already changes nothing: the record decides.
         this.take(next, start);
-        // The latched denial is in the record now. If the latch was dropped meanwhile, an authorised answer
-        // superseded it while this write ran; `settleAuthorised` carries that to the generation just written.
-        // A newer latch still needs a write of its own.
-        if (this.latched === latch) this.latched = null;
-        else if (this.latched !== null) this.again = true;
         this.settleAuthorised();
       });
-      this.post();
+      if (advanced) this.post();
     }
+    if (this.latched.size > 0) this.again = true;
     const cleared = this.cleared;
     if (cleared !== null && this.record?.denied === true && this.record.generation === cleared) {
       const start = this.epoch;
@@ -327,35 +363,35 @@ export class Denial {
 
   /**
    * Applies the newest authorised answer to the record's denial, if it shows one. The answer supersedes it if
-   * the request knew that generation, or if the generation is this page's own write of a denial latched
-   * before the request was sent and nothing else was recorded in between (`supersedes`). Otherwise the
+   * the request knew that generation, or if that generation was made by an observation latched here before
+   * the request was sent and nothing else was recorded in between (`supersedes`). Otherwise the
    * denial may be newer than the answer, so it shows; if the answer counted for the current epoch, the
    * server is asked once more (at most once per epoch) with a stamp that knows the generation.
    */
   private settleAuthorised(): void {
     const stamp = this.authorised;
     const record = this.record;
-    if (stamp === null || this.latched !== null || record === null || !record.denied) return;
+    if (stamp === null || this.latched.size > 0 || record === null || !record.denied) return;
     if (record.generation === this.cleared) return;
-    if (this.supersedes(stamp, record.generation)) {
+    if (this.supersedes(stamp, record)) {
       this.cleared = record.generation;
       this.again = true;
     } else if (stamp.epoch === this.epoch) this.recheck();
   }
 
-  /** Whether an authorised answer to a request sent with `stamp` came after the denial at `generation`. */
-  private supersedes(stamp: DenialStamp, generation: number): boolean {
-    if (generation === stamp.generation) return true;
-    // This page's own write, of a denial latched no later than the request was sent, and the only
-    // generation recorded since the request's (so no other tab's denial is folded in).
-    const own = this.own;
-    return (
-      own !== null &&
-      own.generation === generation &&
-      own.latched <= stamp.epoch &&
-      stamp.generation !== null &&
-      generation === stamp.generation + 1
-    );
+  /**
+   * Whether an authorised answer to a request sent with `stamp` came after the denial `record` shows: the
+   * request knew that generation, or the generation is the only one recorded since the request's and the
+   * observation that made it (the record's last id, since each new generation appends exactly one) was
+   * latched here no later than the request was sent. That second case covers a denial whose write, by this
+   * page or any other context, landed after the request went out.
+   */
+  private supersedes(stamp: DenialStamp, record: DenialRecord): boolean {
+    if (record.generation === stamp.generation) return true;
+    if (stamp.generation === null || record.generation !== stamp.generation + 1) return false;
+    const last = record.observations.at(-1);
+    const heard = last === undefined ? undefined : this.heardAt.get(last);
+    return heard !== undefined && heard <= stamp.epoch;
   }
 
   /**
@@ -372,9 +408,11 @@ export class Denial {
    * Takes a record read or written just now, unless the mirror already knows a newer state. A denial always
    * moves the generation on and a clear keeps it, so a record is newer when its generation is higher, or
    * equal and cleared. The answer reflects the database as of its transaction, so it verifies the mirror
-   * unless a change was announced (or a denial latched) after it started.
+   * unless a change was announced (or an observation latched) after it started. Latched observations the
+   * answer lists are in the record, so they leave `latched` whichever record is newer.
    */
   private take(next: DenialRecord, start: number): void {
+    for (const observation of next.observations) this.latched.delete(observation);
     const current = this.record;
     const newer =
       current === null ||
@@ -406,9 +444,9 @@ export class Denial {
     }, delay);
   }
 
-  private post(): void {
+  private post(observation?: string): void {
     try {
-      this.channel?.post();
+      this.channel?.post(observation);
     } catch {
       // A closed channel: other tabs read the record on their next load.
     }
@@ -421,16 +459,20 @@ function isConfirmation(body: unknown): boolean {
 }
 
 /** A record kept in memory with the same rules as the database's; for tests. */
-export function memoryDenialBackend(start: DenialRecord = { generation: 0, denied: false }): DenialBackend {
-  let record = { ...start };
+export function memoryDenialBackend(
+  start: Partial<DenialRecord> = {},
+): DenialBackend & { record: () => DenialRecord } {
+  let record: DenialRecord = { generation: 0, denied: false, observations: [], ...start };
   return {
+    record: () => ({ ...record }),
     getDenial: () => Promise.resolve({ ...record }),
-    recordDenial: () => {
-      record = { generation: record.generation + 1, denied: true };
-      return Promise.resolve({ ...record });
+    recordDenial: (observation) => {
+      const write = recordDenialIn(record, observation);
+      record = write.record;
+      return Promise.resolve({ record: { ...record }, advanced: write.advanced });
     },
     clearDenial: (generation) => {
-      if (record.denied && record.generation === generation) record = { generation, denied: false };
+      record = clearDenialIn(record, generation);
       return Promise.resolve({ ...record });
     },
   };
@@ -441,11 +483,14 @@ function broadcastChannel(): DenialChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
   const channel = new BroadcastChannel(CHANNEL_NAME);
   return {
-    post: () => {
-      channel.postMessage({ type: DENIAL_MESSAGE });
+    post: (observation) => {
+      channel.postMessage({ type: DENIAL_MESSAGE, ...(observation === undefined ? {} : { observation }) });
     },
     listen: (handler) => {
-      channel.addEventListener("message", handler);
+      channel.addEventListener("message", (event: MessageEvent<unknown>) => {
+        const observation = observationOf(event.data);
+        if (observation !== null) handler(observation);
+      });
     },
   };
 }
@@ -462,11 +507,7 @@ export function setDenial(next: Denial): void {
   current = next;
 }
 
-/**
- * Follows the service worker's messages. The worker posts DENIAL_MESSAGE with `denied: true` as soon as it
- * observes an owner denial, before (and whether or not) it manages to record it, so each page latches the
- * denial itself and writes it too; any other DENIAL_MESSAGE just announces a change.
- */
+/** Follows the service worker's messages (see `handleWorkerMessage`). */
 export function watchServiceWorker(): void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   navigator.serviceWorker.addEventListener("message", (event: MessageEvent<unknown>) => {
@@ -474,13 +515,25 @@ export function watchServiceWorker(): void {
   });
 }
 
-/** Applies one service worker message to the denial state; exported for tests. */
+/**
+ * Applies one service worker message to the denial state; exported for tests. The worker sends an
+ * observation as soon as it classifies an owner 403, before (and whether or not) it records it, and
+ * "changed" after its write adds a generation. Pages don't send the worker's observations on to each other:
+ * every page hears them from the worker itself.
+ */
 export function handleWorkerMessage(data: unknown): void {
-  if (typeof data !== "object" || data === null) return;
-  const message = data as { type?: unknown; denied?: unknown };
-  if (message.type !== DENIAL_MESSAGE) return;
-  if (message.denied === true) void current.reportDenied();
-  else void current.changed();
+  const observation = observationOf(data);
+  if (observation === null) return;
+  if (observation === undefined) void current.changed();
+  else void current.heard(observation);
+}
+
+/** A denial message's observation id; undefined for "changed"; null for any other message. */
+function observationOf(data: unknown): string | undefined | null {
+  if (typeof data !== "object" || data === null) return null;
+  const message = data as { type?: unknown; observation?: unknown };
+  if (message.type !== DENIAL_MESSAGE) return null;
+  return typeof message.observation === "string" ? message.observation : undefined;
 }
 
 /** Whether the account is refused, re-rendering when that changes. */

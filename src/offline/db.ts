@@ -100,21 +100,69 @@ export const MIGRATIONS: readonly Migration[] = [
   },
 ];
 
-/** Whether the server refused this account, and the number of refusals ever recorded (never reset). */
+/**
+ * Whether the server refused this account; the number of refusals ever recorded (never reset); and the ids of
+ * the most recently recorded denial observations (see `recordDenialIn`).
+ */
 export interface DenialRecord {
   generation: number;
   denied: boolean;
+  observations: string[];
 }
+
+/** What recording an observation did: the record afterwards, and whether this write added a generation. */
+export interface DenialWrite {
+  record: DenialRecord;
+  advanced: boolean;
+}
+
+/**
+ * How many recorded observation ids the record keeps. A write is retried within minutes of the observation,
+ * while far fewer denials than this are recorded, so an id still being retried is always among them.
+ */
+export const OBSERVATIONS_KEPT = 32;
 
 const DENIAL_KEY = "denial";
 
-const denialOf = (record: unknown): DenialRecord => {
+/**
+ * Reads a stored record. Records written before observation ids existed (earlier builds of the same store)
+ * have none, which reads as an empty list; 1.4.0 databases have no record at all, which reads as allowed.
+ */
+export const denialOf = (record: unknown): DenialRecord => {
   const r = (typeof record === "object" && record !== null ? record : {}) as Partial<DenialRecord>;
   return {
     generation: typeof r.generation === "number" ? r.generation : 0,
     denied: r.denied === true,
+    observations: Array.isArray(r.observations)
+      ? r.observations.filter((id): id is string => typeof id === "string")
+      : [],
   };
 };
+
+/**
+ * The record after recording the denial observation `observation`. Each observation (one owner 403, named by
+ * an id made where it was classified) is recorded at most once: if its id is already in the record, nothing
+ * changes, even when that denial has since been cleared. So a page and the service worker can both write the
+ * same observation, and a write retried after a recovery can't bring the denial back as a newer generation.
+ * A new observation moves the generation on and sets `denied`, even when it was set already.
+ */
+export function recordDenialIn(current: DenialRecord, observation: string): DenialWrite {
+  if (current.observations.includes(observation)) return { record: current, advanced: false };
+  return {
+    record: {
+      generation: current.generation + 1,
+      denied: true,
+      observations: [...current.observations, observation].slice(-OBSERVATIONS_KEPT),
+    },
+    advanced: true,
+  };
+}
+
+/** The record after clearing the denial at `generation`: unchanged unless that is still the current denial. */
+export function clearDenialIn(current: DenialRecord, generation: number): DenialRecord {
+  if (!current.denied || current.generation !== generation) return current;
+  return { ...current, denied: false };
+}
 
 interface EpochRecord {
   slug: string;
@@ -499,20 +547,20 @@ export class OfflineDb {
   }
 
   /**
-   * Records an owner denial: one readwrite transaction moves the generation on and sets `denied`, even when
-   * it was set already, so every denial is newer than any request sent before it. Returns the new record.
+   * Records the denial observation `observation` (`recordDenialIn`) in one readwrite transaction, which
+   * IndexedDB runs atomically against every other tab and the service worker.
    */
-  async recordDenial(): Promise<DenialRecord> {
-    let next: DenialRecord = { generation: 0, denied: true };
+  async recordDenial(observation: string): Promise<DenialWrite> {
+    let result: DenialWrite = { record: denialOf(undefined), advanced: false };
     await this.write(["state"], (tx) => {
       const store = tx.objectStore("state");
       const read = store.get(DENIAL_KEY);
       read.onsuccess = () => {
-        next = { generation: denialOf(read.result).generation + 1, denied: true };
-        store.put({ key: DENIAL_KEY, ...next });
+        result = recordDenialIn(denialOf(read.result), observation);
+        if (result.advanced) store.put({ key: DENIAL_KEY, ...result.record });
       };
     });
-    return next;
+    return result;
   }
 
   /**
@@ -521,15 +569,14 @@ export class OfflineDb {
    * IndexedDB runs atomically against every other tab and the service worker. Returns the record afterwards.
    */
   async clearDenial(generation: number): Promise<DenialRecord> {
-    let result: DenialRecord = { generation: 0, denied: false };
+    let result: DenialRecord = denialOf(undefined);
     await this.write(["state"], (tx) => {
       const store = tx.objectStore("state");
       const read = store.get(DENIAL_KEY);
       read.onsuccess = () => {
-        result = denialOf(read.result);
-        if (!result.denied || result.generation !== generation) return;
-        result = { generation, denied: false };
-        store.put({ key: DENIAL_KEY, ...result });
+        const current = denialOf(read.result);
+        result = clearDenialIn(current, generation);
+        if (result !== current) store.put({ key: DENIAL_KEY, ...result });
       };
     });
     return result;

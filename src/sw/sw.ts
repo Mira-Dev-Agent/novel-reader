@@ -55,16 +55,18 @@ const { install, navigation, cover } = createHandlers({
   denial: {
     // A failed read rejects, so the handlers treat the record as unknown and serve no cached cover.
     isDenied: async () => (await db.getDenial()).denied,
-    record: async () => {
-      await db.recordDenial();
-    },
-    // The pages latch the denial on this message (src/state/denial.ts `handleWorkerMessage`), without
-    // waiting for the worker's own write.
-    announce: () => {
+    record: async (observation) => (await db.recordDenial(observation)).advanced,
+    // Pages latch an observation on this message (src/state/denial.ts `handleWorkerMessage`) without waiting
+    // for the worker's own write, and read the record again on a message with no observation.
+    announce: (observation) => {
       worker.clients
         .matchAll({ includeUncontrolled: true })
         .then((clients) => {
-          for (const client of clients) client.postMessage({ type: DENIAL_MESSAGE, denied: true });
+          for (const client of clients)
+            client.postMessage({
+              type: DENIAL_MESSAGE,
+              ...(observation === undefined ? {} : { observation }),
+            });
         })
         .catch(() => undefined);
     },

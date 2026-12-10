@@ -286,7 +286,7 @@ describe("upgrading a database written by 1.4.0", () => {
     expect(await db.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: false, wholeParts: ["001"] });
     expect(await db.listCovers("novel")).toEqual([{ slug: "novel", key: "vol1", size: 42 }]);
     expect(await db.getEpoch("novel")).toBe(0);
-    expect(await db.getDenial()).toEqual({ generation: 0, denied: false });
+    expect(await db.getDenial()).toMatchObject({ generation: 0, denied: false });
 
     // The upgraded database is at the current version, and the stores added since 1.4.0 take writes.
     const opened = await openDatabase(factory, "v1");
@@ -295,6 +295,12 @@ describe("upgrading a database written by 1.4.0", () => {
     // A download that captured epoch 0 before the upgrade still writes.
     await db.addWholePart("novel", "002", 0);
     expect((await db.getNovel("novel"))?.wholeParts).toEqual(["001", "002"]);
-    expect(await db.recordDenial()).toEqual({ generation: 1, denied: true });
+    expect((await db.recordDenial("first")).record).toMatchObject({ generation: 1, denied: true });
+    // The same observation again, even after a clear, adds no generation.
+    await db.clearDenial(1);
+    expect(await db.recordDenial("first")).toEqual({
+      record: { generation: 1, denied: false, observations: ["first"] },
+      advanced: false,
+    });
   });
 });

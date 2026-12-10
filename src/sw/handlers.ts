@@ -55,10 +55,17 @@ export interface HandlerEnv {
      * are then held back, since an unread record may hold a denial.
      */
     isDenied: () => Promise<boolean>;
-    /** Records an owner denial (a new generation); rejects when the database can't take it. */
-    record: () => Promise<void>;
-    /** Tells the open pages, at once, that the worker observed an owner denial; never throws. */
-    announce: () => void;
+    /**
+     * Records a denial observation in the shared record (`OfflineDb.recordDenial`); resolves with whether that
+     * added a generation, which it doesn't when the id is recorded already. Rejects when the database can't
+     * take it.
+     */
+    record: (observation: string) => Promise<boolean>;
+    /**
+     * Tells the open pages, at once, of an observation (they latch and write it), or with no id that a write
+     * changed the record (they read it again); never throws.
+     */
+    announce: (observation?: string) => void;
     /** The first delay before writing a denial again after a failed write; it doubles on each failure. */
     retryMs: number;
   };
@@ -83,9 +90,8 @@ export interface Handlers {
 }
 
 export function createHandlers(env: HandlerEnv): Handlers {
-  /** Owner denials this worker observed, and how many of them the shared record is known to include. */
-  let observed = 0;
-  let written = 0;
+  /** Ids of owner-denial observations this worker made that aren't known to be in the shared record yet. */
+  const unwritten = new Set<string>();
   /** 403 answers whose body is still being read to tell whether they are the owner denial. */
   let classifying = 0;
   let persisting: Promise<void> | null = null;
@@ -188,8 +194,10 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * owner denial, the denial is observed (`observeDenial`), even with no page open.
    *
    * The worker's own denial state, kept in memory between requests, fails closed:
-   * - an observed denial counts at once, before and whether or not it reaches the shared record. The open
-   *   pages are told immediately and latch it themselves; the write is retried while it fails;
+   * - an observation counts at once, before and whether or not it reaches the shared record. The open pages
+   *   are told immediately and latch it themselves; the write is retried while it fails. Writes are
+   *   idempotent per observation id, so the worker's retry and the pages' own writes of the same observation
+   *   make one generation between them, even when a recovery has cleared it in between;
    * - while any 403's body is still being classified, the worker can't tell whether it is a denial, so no
    *   cached cover is served;
    * - otherwise the shared record is read before a cached cover is served, as the last step before returning
@@ -204,7 +212,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
   async function cover(request: Request, waitUntil: (work: Promise<unknown>) => void): Promise<Response> {
     const key = new URL(request.url).pathname;
     // A denial observed earlier that the record still lacks: try writing it again now the worker is awake.
-    if (observed > written) waitUntil(persistDenial());
+    if (unwritten.size > 0) waitUntil(persistDenial());
     const cache = await env.openCache(env.coversCache);
     const network = env.fetch(request.url, { credentials: "same-origin", redirect: "manual" });
     // Registered before anything else reads the response, so `settle` runs (and counts a 403 as being
@@ -243,34 +251,35 @@ export function createHandlers(env: HandlerEnv): Handlers {
     } finally {
       classifying -= 1;
     }
-    if (denied) await observeDenial();
+    if (denied) await observeDenial(crypto.randomUUID());
   }
 
   /**
-   * An owner denial seen by the worker. It counts in memory at once, the open pages are told at once (they
-   * latch it and write it too), and then it is written to the shared record, so a page opened later with no
-   * other page around starts denied.
+   * An owner denial seen by the worker, as the observation `observation`. It counts in memory at once, the
+   * open pages are told at once (they latch it and write it too), and then it is written to the shared
+   * record, so a page opened later with no other page around starts denied.
    */
-  function observeDenial(): Promise<void> {
-    observed += 1;
-    env.denial.announce();
+  function observeDenial(observation: string): Promise<void> {
+    unwritten.add(observation);
+    env.denial.announce(observation);
     return persistDenial();
   }
 
   /**
-   * Writes the observed denials to the shared record, one write at a time, retrying with a growing delay up to
-   * DENIAL_WRITE_ATTEMPTS times. Every call joins the write loop already running. A write covers only the
-   * denials observed before it started; one observed during it gets another write.
+   * Writes the unwritten observations to the shared record, one write at a time, retrying with a growing delay
+   * up to DENIAL_WRITE_ATTEMPTS failures. Every call joins the write loop already running; an observation made
+   * meanwhile is written by the same loop. A write that added a generation is announced, so open pages read
+   * the record again; one that found the id recorded already changes nothing and isn't.
    */
   function persistDenial(): Promise<void> {
     persisting ??= (async () => {
       let delay = env.denial.retryMs;
       let failures = 0;
-      while (observed > written && failures < DENIAL_WRITE_ATTEMPTS) {
-        const covering = observed;
+      for (let next = first(unwritten); next !== undefined && failures < DENIAL_WRITE_ATTEMPTS;) {
         try {
-          await env.denial.record();
-          written = Math.max(written, covering);
+          if (await env.denial.record(next)) env.denial.announce();
+          unwritten.delete(next);
+          next = first(unwritten);
         } catch {
           failures += 1;
           await new Promise((resolve) => setTimeout(resolve, delay));
@@ -286,7 +295,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
   /**
    * The cached copy of a cover, unless the worker isn't sure the account is allowed: the refusal while a
    * denial is known (observed but not yet written, or in the record), nothing while a 403 is still being
-   * classified or the record can't be read. Once an observed denial is written, the record alone decides, so
+   * classified or the record can't be read. Once an observation is written, the record alone decides, so
    * a page's later clear of it takes effect here too. The denial checks come after the cache read, and the
    * record read is the last await, so a denial observed or committed while the cache answered still refuses
    * the copy.
@@ -300,7 +309,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
     } catch {
       return undefined;
     }
-    if (recorded || observed > written) return deniedResponse();
+    if (recorded || unwritten.size > 0) return deniedResponse();
     if (classifying > 0) return undefined;
     return hit;
   }
@@ -325,6 +334,12 @@ export function createHandlers(env: HandlerEnv): Handlers {
   }
 
   return { install, navigation, cover };
+}
+
+/** The first element of a set, in insertion order. */
+function first<T>(set: ReadonlySet<T>): T | undefined {
+  for (const value of set) return value;
+  return undefined;
 }
 
 function isHtml(response: Response): boolean {

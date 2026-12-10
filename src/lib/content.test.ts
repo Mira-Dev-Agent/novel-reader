@@ -360,3 +360,83 @@ describe("stored copies and the denial record", () => {
     await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
   });
 });
+
+describe("answers kept from before the denial state turned unsure", () => {
+  /** A denial state whose record reads can be made to fail. */
+  function unsure() {
+    const backend = memoryDenialBackend();
+    const reads = { fail: false };
+    const denial = new Denial(
+      {
+        ...backend,
+        getDenial: () => (reads.fail ? Promise.reject(new Error("unreadable")) : backend.getDenial()),
+      },
+      null,
+      () => false,
+    );
+    setDenial(denial);
+    return { denial, reads };
+  }
+
+  it("fetches afresh instead of using the memory cache while the state is unsure", async () => {
+    const { denial, reads } = unsure();
+    await denial.ready();
+    fetchMock.mockResolvedValueOnce(Response.json(chapter));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+    // Another context announces a change, and the record can't be read.
+    reads.fail = true;
+    void denial.changed();
+    expect(denial.isBlocked()).toBe(true);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "offline" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("asks again when the state turns unsure while a shared request is out", async () => {
+    const { denial, reads } = unsure();
+    await denial.ready();
+    let respond: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        respond = resolve;
+      }),
+    );
+    const first = loadChapter("novel", "001", "en");
+    const second = loadChapter("novel", "001", "en").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    reads.fail = true;
+    void denial.changed();
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    respond(Response.json(chapter));
+    // The caller that asked gets the server's answer; the one that joined it asks the server itself.
+    await expect(first).resolves.toEqual(chapter);
+    expect(await second).toMatchObject({ kind: "offline" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a 403 whose body doesn't arrive", () => {
+  it("fails without the stored copy, and without counting as a denial", async () => {
+    vi.useFakeTimers();
+    setContentDb(fakeDb({ chapter }).db);
+    const denial = new Denial(memoryDenialBackend(), null, () => false);
+    await denial.ready();
+    setDenial(denial);
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode("{"));
+          },
+        }),
+        { status: 403, headers: { "content-type": "application/json" } },
+      ),
+    );
+    const loading = loadChapter("novel", "001", "en").catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await loading).toMatchObject({ kind: "failed" });
+    expect(denial.isDenied()).toBe(false);
+  });
+});

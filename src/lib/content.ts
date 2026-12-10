@@ -61,13 +61,17 @@ export const CONTENT_TIMEOUT_MS = 10_000;
 export type ContentErrorKind = "missing" | "newer" | "invalid" | "offline" | "session" | "denied" | "failed";
 
 export class ContentError extends Error {
+  /** Whether a stored copy may stand in for this failure; false lets the error through even for kinds that usually fall back. */
+  readonly fallback: boolean;
+
   constructor(
     readonly kind: ContentErrorKind,
     message: string,
-    options?: ErrorOptions,
+    options?: ErrorOptions & { fallback?: boolean },
   ) {
     super(message, options);
     this.name = "ContentError";
+    this.fallback = options?.fallback ?? true;
   }
 }
 
@@ -90,11 +94,19 @@ export async function fetchContent<T>(
 ): Promise<Fetched<T>> {
   // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
   const seen = getDenial().stamp();
+  const progress: Progress = { classifying403: false };
   let text: string;
   try {
-    text = await withDeadline(timeoutMs, signal, (deadline) => fetchText(key, deadline, signal));
+    text = await withDeadline(timeoutMs, signal, (deadline) => fetchText(key, deadline, signal, progress));
   } catch (error) {
     if (!(error instanceof DeadlineError)) throw error;
+    // The server answered 403 but its body never said whether it is the owner denial. That may be a denial,
+    // so it is reported as a failure no stored copy stands in for; it isn't classified, so not as denied.
+    if (progress.classifying403)
+      throw new ContentError("failed", `${key}: 403 whose body didn't arrive`, {
+        cause: error,
+        fallback: false,
+      });
     reportConnection("offline");
     throw new ContentError("offline", `${key}: timed out`, { cause: error });
   }
@@ -115,6 +127,12 @@ export async function fetchContent<T>(
   return { value: result.value, size: new TextEncoder().encode(text).length };
 }
 
+/** How far `fetchText` got, read by `fetchContent` when the deadline wins. */
+interface Progress {
+  /** A 403 arrived and its body is still being read to classify it. */
+  classifying403: boolean;
+}
+
 /**
  * The request, its refusal check and its body, under `fetchContent`'s deadline. `deadline` aborts on the
  * deadline or the caller's cancel; `cancel` is the caller's own signal, so an abort it caused is passed on as
@@ -125,6 +143,7 @@ async function fetchText(
   key: string,
   deadline: AbortSignal,
   cancel: AbortSignal | undefined,
+  progress: Progress,
 ): Promise<string> {
   let response: Response;
   try {
@@ -139,7 +158,9 @@ async function fetchText(
     if (isNetworkFailure(error)) reportConnection("offline");
     throw new ContentError("offline", "network error", { cause: error });
   }
+  progress.classifying403 = response.status === 403;
   const refusal = await refusalOf(response);
+  progress.classifying403 = false;
   if (refusal === "session") {
     reportConnection("session");
     throw new ContentError("session", `${key}: sign-in expired`);
@@ -193,12 +214,23 @@ async function readStored<T>(key: string, parse: (data: unknown) => ParseResult<
   return null;
 }
 
+/**
+ * Loads a file: the memory cache or a request already in flight when the denial state is sure, a fresh
+ * request otherwise, and the stored copy on the failures it stands in for.
+ *
+ * The memory cache and shared requests hold answers the server gave earlier, possibly before a denial this
+ * page has heard of without reading the record yet. While the state is unsure (`isBlocked` without
+ * `isDenied`), they are skipped and a fresh request goes out, whose answer the server decides now. An earlier
+ * answer is also checked again when it arrives: if the state has become unsure meanwhile, the file is loaded
+ * afresh instead.
+ */
 async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: Stored): Promise<T> {
   const denial = getDenial();
   // The mirror is filled from the stored record first, so a page opened while denied never shows content.
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
-  let network = memory.get(key) as Promise<Fetched<T>> | undefined;
+  let network = denial.isBlocked() ? undefined : (memory.get(key) as Promise<Fetched<T>> | undefined);
+  const fresh = !network;
   if (!network) {
     const started = fetchContent(key, parse);
     network = started;
@@ -218,10 +250,12 @@ async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, st
     ({ value }) => {
       // Denied while the request was out (by another tab, the service worker or another request).
       if (getDenial().isDenied()) throw deniedError(key);
+      // An answer this call didn't ask for, and the state turned unsure: ask the server again.
+      if (!fresh && getDenial().isBlocked()) return load(key, parse, stored);
       return value;
     },
     async (error: unknown) => {
-      if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind)) throw error;
+      if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind) || !error.fallback) throw error;
       // Stored copies are held back while denied, and while the denial record is unknown (denial.ts).
       if (getDenial().isDenied()) throw deniedError(key);
       if (getDenial().isBlocked()) throw error;
