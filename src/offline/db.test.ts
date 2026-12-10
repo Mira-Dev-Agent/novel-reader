@@ -1,0 +1,125 @@
+import "fake-indexeddb/auto";
+import { IDBFactory } from "fake-indexeddb";
+import { describe, expect, it } from "vitest";
+import {
+  MIGRATIONS,
+  OfflineDb,
+  isQuotaError,
+  openDatabase,
+  request,
+  type Migration,
+} from "@/src/offline/db.ts";
+
+const fresh = () => {
+  const factory = new IDBFactory();
+  return { factory, db: new OfflineDb(() => openDatabase(factory, "test")) };
+};
+
+describe("OfflineDb", () => {
+  it("stores a chapter's languages together and lists only its meta", async () => {
+    const { db } = fresh();
+    await db.putChapter("novel", "001", [
+      { lang: "en", data: { text: "en" }, rev: "r1", size: 10 },
+      { lang: "ja", data: { text: "ja" }, rev: null, size: 20 },
+    ]);
+    await db.putChapter("other", "001", [{ lang: "en", data: {}, rev: null, size: 5 }]);
+    const meta = await db.listChapterMeta("novel");
+    expect(meta.map((m) => [m.id, m.lang, m.rev, m.size])).toEqual([
+      ["001", "en", "r1", 10],
+      ["001", "ja", null, 20],
+    ]);
+    expect(meta[0]).not.toHaveProperty("data");
+    expect((await db.getChapterData("novel", "001", "ja"))?.data).toEqual({ text: "ja" });
+    expect(await db.listAllChapterMeta()).toHaveLength(3);
+  });
+
+  it("deletes single files, a novel's chapters, or everything of a novel without touching others", async () => {
+    const { db } = fresh();
+    for (const slug of ["novel", "novel-2"])
+      await db.putChapter(slug, "001", [
+        { lang: "en", data: {}, rev: null, size: 1 },
+        { lang: "ja", data: {}, rev: null, size: 1 },
+      ]);
+    await db.putCover({ slug: "novel", key: "vol1", size: 100 });
+    await db.putNovel({ slug: "novel", wholeNovel: true, wholeParts: [] });
+
+    await db.deleteChapters("novel", [{ id: "001", lang: "en" }]);
+    expect((await db.listChapterMeta("novel")).map((m) => m.lang)).toEqual(["ja"]);
+    expect(await db.getChapterData("novel", "001", "en")).toBeUndefined();
+
+    await db.deleteNovel("novel");
+    expect(await db.listChapterMeta("novel")).toEqual([]);
+    expect(await db.listCovers("novel")).toEqual([]);
+    expect(await db.getNovel("novel")).toBeUndefined();
+    // "novel-2" shares the prefix but is another novel.
+    expect(await db.listChapterMeta("novel-2")).toHaveLength(2);
+  });
+
+  it("keeps snapshots", async () => {
+    const { db } = fresh();
+    await db.putSnapshot("library.json", { novels: [] }, 12);
+    expect(await db.getSnapshot("library.json")).toMatchObject({ data: { novels: [] }, size: 12 });
+  });
+});
+
+describe("migrations", () => {
+  it("runs only the steps a stored database is missing, keeping its data", async () => {
+    const factory = new IDBFactory();
+    const ran: number[] = [];
+    const v1: Migration = (db, tx) => {
+      ran.push(1);
+      MIGRATIONS[0]?.(db, tx);
+    };
+    const first = await openDatabase(factory, "migrate", [v1]);
+    const tx = first.transaction("snapshots", "readwrite");
+    await request(tx.objectStore("snapshots").put({ key: "library.json", data: 1, size: 1, savedAt: 0 }));
+    first.close();
+
+    // A later release adds a store and rewrites existing records in its upgrade step.
+    const v2: Migration = (db, upgrade) => {
+      ran.push(2);
+      db.createObjectStore("extra");
+      const store = upgrade.objectStore("snapshots");
+      store.openCursor().onsuccess = (event) => {
+        const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result;
+        if (!cursor) return;
+        cursor.update({ ...(cursor.value as object), migrated: true });
+        cursor.continue();
+      };
+    };
+    const second = await openDatabase(factory, "migrate", [v1, v2]);
+    expect(ran).toEqual([1, 2]);
+    expect(second.version).toBe(2);
+    expect([...second.objectStoreNames].sort()).toEqual(
+      ["chapterData", "chapterMeta", "covers", "extra", "novels", "snapshots"].sort(),
+    );
+    const record: unknown = await request(
+      second.transaction("snapshots").objectStore("snapshots").get("library.json"),
+    );
+    expect(record).toMatchObject({ data: 1, migrated: true });
+    second.close();
+
+    // Reopening at the same version runs nothing.
+    (await openDatabase(factory, "migrate", [v1, v2])).close();
+    expect(ran).toEqual([1, 2]);
+  });
+
+  it("closes an open connection when another one upgrades, and reopens on the next access", async () => {
+    const factory = new IDBFactory();
+    const db = new OfflineDb(() => openDatabase(factory, "shared"));
+    await db.putSnapshot("library.json", 1, 1);
+    const upgraded = await openDatabase(factory, "shared", [...MIGRATIONS, () => undefined]);
+    upgraded.close();
+    // The old connection gave way; reading reopens (here at the original version list, which is now older,
+    // so the reopen fails rather than blocking the newer database).
+    await expect(db.getSnapshot("library.json")).rejects.toBeTruthy();
+  });
+});
+
+describe("isQuotaError", () => {
+  it("recognises a full disk", () => {
+    expect(isQuotaError(new DOMException("full", "QuotaExceededError"))).toBe(true);
+    expect(isQuotaError(new DOMException("other", "AbortError"))).toBe(false);
+    expect(isQuotaError("QuotaExceededError")).toBe(false);
+  });
+});

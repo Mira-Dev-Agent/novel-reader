@@ -4,7 +4,11 @@ import type { ContentError } from "@/src/lib/content.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import styles from "@/src/components/Status/Status.module.css";
 
-/** Loading and error states for a page or part of one. */
+/**
+ * Loading and error states for a page or part of one. Content that isn't downloaded can't be shown offline or
+ * with an expired sign-in; those errors say so, and an expired sign-in offers "Sign in again", which reloads
+ * the page through the sign-in page.
+ */
 export function Status({
   error,
   retry,
@@ -23,10 +27,20 @@ export function Status({
         {t.loading}
       </div>
     );
+  const message =
+    error.kind === "newer"
+      ? t.newerFormat
+      : error.kind === "offline"
+        ? t.notDownloaded
+        : error.kind === "session"
+          ? t.sessionExpired
+          : t.loadError;
+  // A newer format and an expired sign-in both need a full page load; other errors retry the load itself.
+  const reload = error.kind === "newer" || error.kind === "session";
   return (
     <div className={styles.status} role="alert">
-      <p>{error.kind === "newer" ? t.newerFormat : t.loadError}</p>
-      {error.kind === "newer" ? (
+      <p>{message}</p>
+      {reload ? (
         <button
           type="button"
           className="pill-button"
@@ -34,7 +48,7 @@ export function Status({
             location.reload();
           }}
         >
-          {t.retry}
+          {error.kind === "session" ? t.signInAgain : t.retry}
         </button>
       ) : (
         retry && (

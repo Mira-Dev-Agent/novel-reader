@@ -1,0 +1,152 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SCHEMA_VERSION, type ChapterFile, type Library } from "@/shared/schema.ts";
+import {
+  ContentError,
+  clearContentCache,
+  fetchContent,
+  loadChapter,
+  loadLibrary,
+  setContentDb,
+} from "@/src/lib/content.ts";
+import { parseLibrary } from "@/shared/content.ts";
+import type { OfflineDb } from "@/src/offline/db.ts";
+import { getConnection, reportConnection } from "@/src/state/connection.ts";
+
+const library: Library = { schemaVersion: SCHEMA_VERSION, novels: [] };
+const chapter: ChapterFile = {
+  schemaVersion: SCHEMA_VERSION,
+  body: [{ t: "p", c: [{ k: "t", text: "Stored text" }] }],
+  tlNotes: [],
+};
+
+/** A response as `fetch` with `redirect: "manual"` reports a redirect. */
+const opaqueRedirect = () => ({ type: "opaqueredirect", status: 0, ok: false }) as unknown as Response;
+
+/** A stand-in downloads database holding one library snapshot and one chapter. */
+function fakeDb(stored: { library?: unknown; chapter?: unknown } = {}) {
+  const saved: { key: string; data: unknown; size: number }[] = [];
+  const db = {
+    getSnapshot: (key: string) =>
+      Promise.resolve(
+        key === "library.json" && stored.library !== undefined
+          ? { key, data: stored.library, size: 1, savedAt: 0 }
+          : undefined,
+      ),
+    putSnapshot: (key: string, data: unknown, size: number) => {
+      saved.push({ key, data, size });
+      return Promise.resolve();
+    },
+    getChapterData: (slug: string, id: string, lang: string) =>
+      Promise.resolve(stored.chapter !== undefined ? { slug, id, lang, data: stored.chapter } : undefined),
+  } as unknown as OfflineDb;
+  return { db, saved };
+}
+
+let fetchMock: ReturnType<typeof vi.fn>;
+
+beforeEach(() => {
+  clearContentCache();
+  reportConnection("online");
+  fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("session and network classification", () => {
+  it("asks for manual redirects and treats a sign-in redirect as an expired session", async () => {
+    fetchMock.mockResolvedValue(opaqueRedirect());
+    const error = await fetchContent("library.json", parseLibrary).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ContentError);
+    expect((error as ContentError).kind).toBe("session");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual", credentials: "same-origin" });
+    expect(getConnection()).toBe("session");
+  });
+
+  it("treats the Worker's 403 as an expired session", async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
+    await expect(fetchContent("library.json", parseLibrary)).rejects.toMatchObject({ kind: "session" });
+  });
+
+  it("treats a rejected fetch as offline", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(fetchContent("library.json", parseLibrary)).rejects.toMatchObject({ kind: "offline" });
+    expect(getConnection()).toBe("offline");
+  });
+
+  it("reports the server reachable again on any answer, and measures the file", async () => {
+    reportConnection("offline");
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(library), { status: 200 }));
+    const result = await fetchContent("library.json", parseLibrary);
+    expect(result.value).toEqual(library);
+    expect(result.size).toBe(JSON.stringify(library).length);
+    expect(getConnection()).toBe("online");
+  });
+});
+
+describe("offline fallback", () => {
+  it("uses the stored copy when offline, and tries the network again next time", async () => {
+    const { db } = fakeDb({ chapter });
+    setContentDb(db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+    // The fallback wasn't kept in memory: the next load goes to the network and gets the fresh file.
+    const fresh = { ...chapter, body: [{ t: "p", c: [{ k: "t", text: "Fresh" }] }] };
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(fresh), { status: 200 }));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(fresh);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("uses the stored copy when the session has expired or the server fails", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    fetchMock.mockResolvedValue(opaqueRedirect());
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+    fetchMock.mockResolvedValue(new Response("", { status: 502 }));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+  });
+
+  it("keeps the original error when nothing is stored", async () => {
+    setContentDb(fakeDb().db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "offline" });
+    fetchMock.mockResolvedValue(opaqueRedirect());
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "session" });
+  });
+
+  it("re-checks stored copies and ignores one that fails", async () => {
+    setContentDb(fakeDb({ chapter: { ...chapter, extra: true } }).db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "offline" });
+  });
+
+  it("never falls back for a missing file", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    fetchMock.mockResolvedValue(Response.json({ error: "not_found" }, { status: 404 }));
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "missing" });
+  });
+
+  it("snapshots the library when it loads online and serves the snapshot offline", async () => {
+    const { db, saved } = fakeDb({ library });
+    setContentDb(db);
+    fetchMock.mockResolvedValue(new Response(JSON.stringify(library), { status: 200 }));
+    await loadLibrary();
+    await vi.waitFor(() => {
+      expect(saved).toEqual([{ key: "library.json", data: library, size: JSON.stringify(library).length }]);
+    });
+    clearContentCache();
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadLibrary()).resolves.toEqual(library);
+  });
+
+  it("gives every caller of a shared request the fallback", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    const [a, b] = await Promise.all([loadChapter("novel", "001", "en"), loadChapter("novel", "001", "en")]);
+    expect(a).toEqual(chapter);
+    expect(b).toEqual(chapter);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});

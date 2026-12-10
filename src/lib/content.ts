@@ -2,8 +2,18 @@
  * Loads content files from the content API (`/api/content/<bucket key>`) and checks them with the shared
  * parsers before any of it reaches the page.
  *
- * Successful loads are kept in memory for the rest of the session, so moving between pages doesn't fetch the
- * same file twice; a failed load is forgotten so "Try again" fetches it afresh.
+ * Successful network loads are kept in memory for the rest of the session, so moving between pages doesn't
+ * fetch the same file twice; a failed load is forgotten so "Try again" fetches it afresh.
+ *
+ * Offline fallback: when a load fails because the network is down, the sign-in session has expired or the
+ * server errors, the copy in the downloads database is used instead (a downloaded chapter, or the snapshot of
+ * the library or a manifest taken the last time it loaded online). Stored copies are checked with the same
+ * parsers, since an older app wrote them. Fallback results are never put in the memory cache, so the next load
+ * tries the network again and picks up fresh content as soon as it is reachable. A missing file (404), an
+ * invalid one or one in a newer format never falls back: those answers come from the server itself.
+ *
+ * Requests use `redirect: "manual"`: with an expired session, Cloudflare Access redirects API requests to its
+ * sign-in page, and following that redirect would fetch the sign-in page as if it were content.
  */
 import {
   LIBRARY_KEY,
@@ -16,6 +26,8 @@ import {
   type ParseResult,
 } from "@/shared/content.ts";
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
+import { offlineDb, type OfflineDb } from "@/src/offline/db.ts";
+import { isNetworkFailure, isSessionExpired, reportConnection } from "@/src/state/connection.ts";
 
 export const CONTENT_PATH = "/api/content/";
 
@@ -24,9 +36,11 @@ export const CONTENT_PATH = "/api/content/";
  * - `missing`: the file doesn't exist (404);
  * - `newer`: the file uses a content format this build doesn't know, so a reload should pick up a newer app;
  * - `invalid`: the file exists but failed the checks;
- * - `failed`: the network or server failed; trying again may work.
+ * - `offline`: the network is unreachable and there is no downloaded copy;
+ * - `session`: the sign-in session has expired and there is no downloaded copy;
+ * - `failed`: the server failed; trying again may work.
  */
-export type ContentErrorKind = "missing" | "newer" | "invalid" | "failed";
+export type ContentErrorKind = "missing" | "newer" | "invalid" | "offline" | "session" | "failed";
 
 export class ContentError extends Error {
   constructor(
@@ -39,21 +53,48 @@ export class ContentError extends Error {
   }
 }
 
-const cache = new Map<string, Promise<unknown>>();
+/** A parsed file with the size of its JSON as downloaded, in bytes. */
+export interface Fetched<T> {
+  value: T;
+  size: number;
+}
 
-async function fetchParsed<T>(key: string, parse: (data: unknown) => ParseResult<T>): Promise<T> {
+/**
+ * Fetches and checks one content file from the network, bypassing the memory cache and the downloads
+ * (downloads use this directly, so they always store what the server has now). Reports the connection state.
+ */
+export async function fetchContent<T>(
+  key: string,
+  parse: (data: unknown) => ParseResult<T>,
+  signal?: AbortSignal,
+): Promise<Fetched<T>> {
   let response: Response;
   try {
-    response = await fetch(CONTENT_PATH + key, { headers: { accept: "application/json" } });
+    response = await fetch(CONTENT_PATH + key, {
+      headers: { accept: "application/json" },
+      credentials: "same-origin",
+      redirect: "manual",
+      ...(signal ? { signal } : {}),
+    });
   } catch (error) {
-    throw new ContentError("failed", "network error", { cause: error });
+    if (signal?.aborted) throw error;
+    if (isNetworkFailure(error)) reportConnection("offline");
+    throw new ContentError("offline", "network error", { cause: error });
   }
+  if (isSessionExpired(response)) {
+    reportConnection("session");
+    throw new ContentError("session", `${key}: sign-in expired`);
+  }
+  reportConnection("online");
   if (response.status === 404) throw new ContentError("missing", `${key} not found`);
   if (!response.ok) throw new ContentError("failed", `${key}: HTTP ${String(response.status)}`);
+  let text: string;
   let data: unknown;
   try {
-    data = await response.json();
+    text = await response.text();
+    data = JSON.parse(text);
   } catch (error) {
+    if (signal?.aborted) throw error;
     throw new ContentError("invalid", `${key} is not JSON`, { cause: error });
   }
   const result = parse(data);
@@ -61,26 +102,83 @@ async function fetchParsed<T>(key: string, parse: (data: unknown) => ParseResult
     console.warn(`Content check failed for ${key}`, result.errors);
     throw new ContentError(result.newer ? "newer" : "invalid", result.errors.join("; "));
   }
-  return result.value;
+  return { value: result.value, size: new TextEncoder().encode(text).length };
 }
 
-function cached<T>(key: string, parse: (data: unknown) => ParseResult<T>): Promise<T> {
-  const hit = cache.get(key) as Promise<T> | undefined;
-  if (hit) return hit;
-  const promise = fetchParsed(key, parse);
-  cache.set(key, promise);
-  promise.catch(() => cache.delete(key));
-  return promise;
+/** Failures the downloaded copy stands in for. */
+const FALLBACK_KINDS: ReadonlySet<ContentErrorKind> = new Set(["offline", "session", "failed"]);
+
+/** Where a file's stored copy lives, and how to refresh it after a successful network load. */
+interface Stored {
+  read: (db: OfflineDb) => Promise<unknown>;
+  /** Saves the fresh copy; only library and manifest snapshots are refreshed on every load. */
+  save?: (db: OfflineDb, value: unknown, size: number) => Promise<void>;
 }
 
-export const loadLibrary = (): Promise<Library> => cached(LIBRARY_KEY, parseLibrary);
+const memory = new Map<string, Promise<Fetched<unknown>>>();
+let db: OfflineDb = offlineDb;
+
+async function readStored<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: Stored) {
+  try {
+    const data = await stored.read(db);
+    if (data === undefined) return null;
+    const result = parse(data);
+    if (result.ok) return result.value;
+    console.warn(`Stored copy of ${key} failed its check`, result.errors);
+  } catch (error) {
+    console.warn(`Couldn't read the stored copy of ${key}`, error);
+  }
+  return null;
+}
+
+function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: Stored): Promise<T> {
+  let network = memory.get(key) as Promise<Fetched<T>> | undefined;
+  if (!network) {
+    const started = fetchContent(key, parse);
+    network = started;
+    memory.set(key, started);
+    started.then(
+      ({ value, size }) => {
+        // Snapshots are a convenience; a full or unavailable database just leaves the older one.
+        stored.save?.(db, value, size).catch(() => undefined);
+      },
+      () => {
+        memory.delete(key);
+      },
+    );
+  }
+  // Every caller gets the fallback, including ones that joined a request already in flight.
+  return network.then(
+    ({ value }) => value,
+    async (error: unknown) => {
+      if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind)) throw error;
+      const copy = await readStored(key, parse, stored);
+      if (copy === null) throw error;
+      return copy;
+    },
+  );
+}
+
+const snapshot = (key: string): Stored => ({
+  read: async (store) => (await store.getSnapshot(key))?.data,
+  save: (store, value, size) => store.putSnapshot(key, value, size),
+});
+
+export const loadLibrary = (): Promise<Library> => load(LIBRARY_KEY, parseLibrary, snapshot(LIBRARY_KEY));
 export const loadManifest = (slug: string): Promise<NovelManifest> =>
-  cached(manifestKey(slug), parseManifest);
+  load(manifestKey(slug), parseManifest, snapshot(manifestKey(slug)));
 export const loadChapter = (slug: string, id: string, lang: Lang): Promise<ChapterFile> =>
-  cached(chapterKey(slug, id, lang), parseChapter);
+  load(chapterKey(slug, id, lang), parseChapter, {
+    read: async (store) => (await store.getChapterData(slug, id, lang))?.data,
+  });
 export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + coverKey(slug, key);
 
 /** Clears the session cache; used by tests. */
 export function clearContentCache(): void {
-  cache.clear();
+  memory.clear();
+}
+
+/** Replaces the downloads database; used by tests. */
+export function setContentDb(next: OfflineDb): void {
+  db = next;
 }

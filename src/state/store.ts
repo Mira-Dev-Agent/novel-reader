@@ -20,6 +20,11 @@
  * bounded. A change the server rejects as
  * malformed (400, 413, 422) is dropped; any other failure leaves it queued and retries with a growing delay.
  * Once the outbox is empty the store fetches the server state, which also brings in other devices' changes.
+ *
+ * Requests use `redirect: "manual"`. With an expired sign-in session, Cloudflare Access redirects API requests
+ * to its sign-in page; that redirect (or the Worker's 401/403) is reported as an expired session, so the app
+ * offers "Sign in again", and the change stays queued like any other failure. A network failure is reported
+ * as offline.
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
@@ -34,6 +39,7 @@ import {
   syncPaths,
   type Settings,
 } from "@/shared/sync.ts";
+import { isNetworkFailure, isSessionExpired, reportConnection } from "@/src/state/connection.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
 const Stamp = z.number().optional();
@@ -337,25 +343,44 @@ export class SyncStore {
         method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
+        credentials: "same-origin",
+        redirect: "manual",
       });
+      if (!this.reportResponse(response)) return "retry";
       if (response.ok) return "ok";
       return [400, 413, 422].includes(response.status) ? "drop" : "retry";
-    } catch {
+    } catch (error) {
+      if (isNetworkFailure(error)) reportConnection("offline");
       return "retry";
     }
   }
 
   private async pull(): Promise<SyncState | null> {
     try {
-      const response = await this.fetchImpl(SYNC_PATH, { headers: { accept: "application/json" } });
-      if (!response.ok) return null;
+      const response = await this.fetchImpl(SYNC_PATH, {
+        headers: { accept: "application/json" },
+        credentials: "same-origin",
+        redirect: "manual",
+      });
+      if (!this.reportResponse(response) || !response.ok) return null;
       const parsed = SyncState.safeParse(await response.json());
       if (parsed.success) return parsed.data;
       console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
       return null;
-    } catch {
+    } catch (error) {
+      if (isNetworkFailure(error)) reportConnection("offline");
       return null;
     }
+  }
+
+  /** Reports whether the server was reached; false (and "session" reported) when the sign-in has expired. */
+  private reportResponse(response: Response): boolean {
+    if (isSessionExpired(response)) {
+      reportConnection("session");
+      return false;
+    }
+    reportConnection("online");
+    return true;
   }
 
   private scheduleRetry(): void {

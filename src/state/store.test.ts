@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
+import { getConnection, reportConnection } from "@/src/state/connection.ts";
 import { SyncStore, compact } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
@@ -445,5 +446,49 @@ describe("compact", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("SyncStore sign-in and network failures", () => {
+  const opaqueRedirect = () => ({ type: "opaqueredirect", status: 0, ok: false }) as unknown as Response;
+
+  it("asks for manual redirects and reports a sign-in redirect as an expired session, keeping the change", async () => {
+    reportConnection("online");
+    const init: (RequestInit | undefined)[] = [];
+    const fetchImpl = vi.fn((_path: string, options?: RequestInit) => {
+      init.push(options);
+      return Promise.resolve(opaqueRedirect());
+    });
+    const storage = memoryStorage();
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(getConnection()).toBe("session");
+    });
+    expect(init[0]).toMatchObject({ redirect: "manual", credentials: "same-origin" });
+    // The change is still queued for when the session is renewed.
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox?: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
+    expect(store.getView().covers).toEqual({ novel: "vol2" });
+  });
+
+  it("reports the Worker's 403 as an expired session and a pull's TypeError as offline", async () => {
+    reportConnection("online");
+    const forbidden = vi.fn(() => Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 })));
+    await new SyncStore({
+      fetch: forbidden as unknown as typeof fetch,
+      storage: null,
+      newId,
+      withLock,
+    }).sync();
+    expect(getConnection()).toBe("session");
+
+    const fake = server({ fail: true });
+    await new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock }).sync();
+    expect(getConnection()).toBe("offline");
+
+    const ok = server();
+    await new SyncStore({ fetch: ok.fetch, storage: null, newId, withLock }).sync();
+    expect(getConnection()).toBe("online");
   });
 });
