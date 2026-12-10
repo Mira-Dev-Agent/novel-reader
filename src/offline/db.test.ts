@@ -6,7 +6,9 @@ import {
   MIGRATIONS,
   OfflineDb,
   StorageUnavailableError,
+  denialOf,
   isQuotaError,
+  observationSource,
   openDatabase,
   request,
   type Migration,
@@ -299,8 +301,53 @@ describe("upgrading a database written by 1.4.0", () => {
     // The same observation again, even after a clear, adds no generation.
     await db.clearDenial(1);
     expect(await db.recordDenial("first")).toEqual({
-      record: { generation: 1, denied: false, observations: ["first"] },
+      record: { generation: 1, denied: false, last: "first", recorded: { first: 1 } },
       advanced: false,
+    });
+  });
+});
+
+describe("denial observations", () => {
+  it("never records an observation again once recorded, however many others came after it", async () => {
+    const { db } = fresh();
+    // 33 contexts each observe a denial; the first one's write is retried after all of them and a clear.
+    const first = `${crypto.randomUUID()}:1`;
+    await db.recordDenial(first);
+    for (let i = 0; i < 32; i += 1) await db.recordDenial(`${crypto.randomUUID()}:1`);
+    expect(await db.clearDenial(33)).toMatchObject({
+      changed: true,
+      record: { generation: 33, denied: false },
+    });
+    expect(await db.recordDenial(first)).toMatchObject({
+      advanced: false,
+      record: { generation: 33, denied: false },
+    });
+  });
+
+  it("treats an observation as recorded once a later one of the same context is", async () => {
+    const { db } = fresh();
+    const next = observationSource();
+    const ids = Array.from({ length: 40 }, () => next());
+    // The context's later observation is written first (by another tab), then cleared.
+    await db.recordDenial(ids[39] ?? "");
+    await db.clearDenial(1);
+    for (const id of ids) expect((await db.recordDenial(id)).advanced).toBe(false);
+    expect(await db.getDenial()).toMatchObject({ generation: 1, denied: false });
+  });
+
+  it("reports whether a clear wrote", async () => {
+    const { db } = fresh();
+    await db.recordDenial("a:1");
+    expect((await db.clearDenial(1)).changed).toBe(true);
+    expect((await db.clearDenial(1)).changed).toBe(false);
+  });
+
+  it("reads a record from an earlier build that kept a list of ids", () => {
+    expect(denialOf({ generation: 2, denied: true, observations: ["x", "y:3"] })).toEqual({
+      generation: 2,
+      denied: true,
+      last: "y:3",
+      recorded: { x: 1, y: 3 },
     });
   });
 });

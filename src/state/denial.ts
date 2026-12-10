@@ -3,23 +3,28 @@
  * a 403 whose body is `{ "error": "forbidden" }`), the app stops showing anything, downloaded copies
  * included, until the server confirms the account is allowed again.
  *
- * Each owner 403 is an observation with an id (a random UUID made where the 403 was classified). Every context
- * that hears of an observation, a page or the service worker, latches it in memory at once and writes it.
+ * Each owner 403 is an observation with an id made where the 403 was classified: `<origin>:<sequence>`, a random
+ * origin per context (a page load, or a run of the service worker) and a sequence counting up within it
+ * (`observationSource` in db.ts). Every context that hears of an observation, each page and the service
+ * worker, latches it in memory at once and writes it.
  *
- * One authoritative record, `{ generation, denied, observations }` in the downloads database's `state` store,
+ * One authoritative record, `{ generation, denied, last, recorded }` in the downloads database's `state` store,
  * is shared by every tab and the service worker:
- * - recording an observation runs one transaction that moves `generation` on and sets `denied`, unless the
- *   record already lists that observation's id, in which case nothing changes (`recordDenialIn` in db.ts). So
- *   writing the same observation from several contexts, or retrying it after a recovery cleared it, never
- *   makes a second generation;
+ * - recording an observation runs one transaction that moves `generation` on, sets `denied` and remembers the
+ *   observation (`last`, and its origin's highest sequence in `recorded`), unless the record already accounts
+ *   for it, in which case nothing changes (`recordDenialIn` in db.ts). So writing the same observation from
+ *   several contexts, or retrying it at any later time after a recovery cleared it, never makes a second
+ *   generation;
  * - a clear runs one transaction that unsets `denied` only if `generation` is still the one the clearing page
  *   names (`OfflineDb.clearDenial`), so a denial recorded meanwhile by any tab or the worker wins.
  * IndexedDB runs those transactions atomically across tabs and the worker. The generation is never reset.
  *
- * Messages between contexts (BroadcastChannel `novel-reader-state` between pages, DENIAL_MESSAGE from the worker):
+ * Messages between contexts (BroadcastChannel `novel-reader-state` from pages to the other pages and the
+ * worker; DENIAL_MESSAGE from the worker to pages):
  * - an observation, sent as soon as it is classified, before any write. Receivers latch it; one already
- *   latched, or already in the record, is ignored, so it is never counted twice or sent on again;
- * - "changed", sent after a write that changed the record (a new generation, or a clear). Receivers re-read.
+ *   latched, or already accounted for by the record, is ignored, so it is never counted twice or sent on;
+ * - "changed", sent after a write that changed the record (a new generation, or a clear that wrote).
+ *   Receivers re-read.
  *
  * Each page keeps a mirror of the record and a little state of its own, all changed synchronously:
  * - `record`: the newest record this page has read or written. A record read back never replaces a newer one
@@ -35,7 +40,7 @@
  * - `latched`: observations this page heard of that it hasn't seen in the record yet, each with the epoch it
  *   was latched at. One is added synchronously when it is heard of, before anything is awaited, so no stored
  *   copy is served while its write is pending or keeps failing. It leaves once a read or write of the record
- *   lists its id (the record then decides), or once an authorised answer supersedes it.
+ *   accounts for it (`isRecorded`; the record then decides), or once an authorised answer supersedes it.
  * - `cleared`: a record generation whose denial an authorised answer superseded; the page treats it as clear
  *   while the clearing write is pending or failing. A newer record ends it.
  *
@@ -58,12 +63,14 @@
  */
 import { useSyncExternalStore } from "react";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
-import { DENIAL_MESSAGE, refusalOf } from "@/src/lib/refusal.ts";
+import { DENIAL_CHANNEL, DENIAL_MESSAGE, denialMessageOf, refusalOf } from "@/src/lib/refusal.ts";
 import {
-  OBSERVATIONS_KEPT,
   clearDenialIn,
+  isRecorded,
+  observationSource,
   offlineDb,
   recordDenialIn,
+  type DenialClear,
   type DenialRecord,
   type DenialWrite,
 } from "@/src/offline/db.ts";
@@ -72,7 +79,8 @@ import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
 /** The network-only check that the signed-in account is allowed; the Worker answers `{ "ok": true }`. */
 export const PROBE_PATH = "/api/me";
 const PROBE_TIMEOUT_MS = 10_000;
-const CHANNEL_NAME = "novel-reader-state";
+/** How many observations' latch epochs a page remembers for `supersedes`; only recent ones matter there. */
+const HEARD_KEPT = 64;
 /** Delays between attempts to read or write the record while the database fails. */
 const RETRY_MIN_MS = 1_000;
 const RETRY_MAX_MS = 30_000;
@@ -81,7 +89,7 @@ const RETRY_MAX_MS = 30_000;
 export interface DenialBackend {
   getDenial: () => Promise<DenialRecord>;
   recordDenial: (observation: string) => Promise<DenialWrite>;
-  clearDenial: (generation: number) => Promise<DenialRecord>;
+  clearDenial: (generation: number) => Promise<DenialClear>;
 }
 
 /**
@@ -118,6 +126,8 @@ export class Denial {
   private readonly latched = new Map<string, number>();
   /** The epoch each recent observation was latched at here, kept after it leaves `latched` (`supersedes`). */
   private readonly heardAt = new Map<string, number>();
+  /** Ids for the observations this page makes. */
+  private readonly nextObservation = observationSource();
   /** A record generation whose denial an authorised answer superseded, until the record is cleared or moves on. */
   private cleared: number | null = null;
   /** The stamp of the newest authorised answer that counted (its epoch was current when it arrived). */
@@ -198,7 +208,7 @@ export class Denial {
    * promise settles once the database work that follows has run (written, or left for a retry). Callers that
    * must not wait on the database don't await it.
    */
-  reportDenied(observation: string = crypto.randomUUID()): Promise<void> {
+  reportDenied(observation: string = this.nextObservation()): Promise<void> {
     const done = this.heard(observation);
     this.post(observation);
     return done;
@@ -209,14 +219,13 @@ export class Denial {
    * synchronously and written; one already latched, or already in the record, changes nothing.
    */
   heard(observation: string): Promise<void> {
-    if (this.latched.has(observation) || this.record?.observations.includes(observation) === true)
+    if (this.latched.has(observation) || (this.record !== null && isRecorded(this.record, observation)))
       return Promise.resolve();
     this.change(() => {
       this.epoch += 1;
       this.latched.set(observation, this.epoch);
       this.heardAt.set(observation, this.epoch);
-      if (this.heardAt.size > OBSERVATIONS_KEPT)
-        this.heardAt.delete(this.heardAt.keys().next().value as string);
+      if (this.heardAt.size > HEARD_KEPT) this.heardAt.delete(this.heardAt.keys().next().value as string);
     });
     return this.reconcile();
   }
@@ -345,11 +354,13 @@ export class Denial {
     const cleared = this.cleared;
     if (cleared !== null && this.record?.denied === true && this.record.generation === cleared) {
       const start = this.epoch;
-      const next = await this.backend.clearDenial(cleared);
+      const { record: next, changed } = await this.backend.clearDenial(cleared);
       this.change(() => {
         this.take(next, start);
       });
-      if (!next.denied) this.post();
+      // Only a clear that wrote is announced: a redundant one would needlessly move the other pages' epochs
+      // and void the answers they are waiting for.
+      if (changed) this.post();
     }
     if (!this.verified) {
       const start = this.epoch;
@@ -389,8 +400,8 @@ export class Denial {
   private supersedes(stamp: DenialStamp, record: DenialRecord): boolean {
     if (record.generation === stamp.generation) return true;
     if (stamp.generation === null || record.generation !== stamp.generation + 1) return false;
-    const last = record.observations.at(-1);
-    const heard = last === undefined ? undefined : this.heardAt.get(last);
+    const last = record.last;
+    const heard = last === null ? undefined : this.heardAt.get(last);
     return heard !== undefined && heard <= stamp.epoch;
   }
 
@@ -409,10 +420,11 @@ export class Denial {
    * moves the generation on and a clear keeps it, so a record is newer when its generation is higher, or
    * equal and cleared. The answer reflects the database as of its transaction, so it verifies the mirror
    * unless a change was announced (or an observation latched) after it started. Latched observations the
-   * answer lists are in the record, so they leave `latched` whichever record is newer.
+   * answer accounts for are settled by the record, so they leave `latched` whichever record is newer.
    */
   private take(next: DenialRecord, start: number): void {
-    for (const observation of next.observations) this.latched.delete(observation);
+    for (const observation of [...this.latched.keys()])
+      if (isRecorded(next, observation)) this.latched.delete(observation);
     const current = this.record;
     const newer =
       current === null ||
@@ -462,7 +474,7 @@ function isConfirmation(body: unknown): boolean {
 export function memoryDenialBackend(
   start: Partial<DenialRecord> = {},
 ): DenialBackend & { record: () => DenialRecord } {
-  let record: DenialRecord = { generation: 0, denied: false, observations: [], ...start };
+  let record: DenialRecord = { generation: 0, denied: false, last: null, recorded: {}, ...start };
   return {
     record: () => ({ ...record }),
     getDenial: () => Promise.resolve({ ...record }),
@@ -472,8 +484,9 @@ export function memoryDenialBackend(
       return Promise.resolve({ record: { ...record }, advanced: write.advanced });
     },
     clearDenial: (generation) => {
-      record = clearDenialIn(record, generation);
-      return Promise.resolve({ ...record });
+      const clear = clearDenialIn(record, generation);
+      record = clear.record;
+      return Promise.resolve({ record: { ...record }, changed: clear.changed });
     },
   };
 }
@@ -481,14 +494,14 @@ export function memoryDenialBackend(
 /** The BroadcastChannel to the app's other tabs, or null where there is none. */
 function broadcastChannel(): DenialChannel | null {
   if (typeof BroadcastChannel === "undefined") return null;
-  const channel = new BroadcastChannel(CHANNEL_NAME);
+  const channel = new BroadcastChannel(DENIAL_CHANNEL);
   return {
     post: (observation) => {
       channel.postMessage({ type: DENIAL_MESSAGE, ...(observation === undefined ? {} : { observation }) });
     },
     listen: (handler) => {
       channel.addEventListener("message", (event: MessageEvent<unknown>) => {
-        const observation = observationOf(event.data);
+        const observation = denialMessageOf(event.data);
         if (observation !== null) handler(observation);
       });
     },
@@ -522,18 +535,10 @@ export function watchServiceWorker(): void {
  * every page hears them from the worker itself.
  */
 export function handleWorkerMessage(data: unknown): void {
-  const observation = observationOf(data);
+  const observation = denialMessageOf(data);
   if (observation === null) return;
   if (observation === undefined) void current.changed();
   else void current.heard(observation);
-}
-
-/** A denial message's observation id; undefined for "changed"; null for any other message. */
-function observationOf(data: unknown): string | undefined | null {
-  if (typeof data !== "object" || data === null) return null;
-  const message = data as { type?: unknown; observation?: unknown };
-  if (message.type !== DENIAL_MESSAGE) return null;
-  return typeof message.observation === "string" ? message.observation : undefined;
 }
 
 /** Whether the account is refused, re-rendering when that changes. */

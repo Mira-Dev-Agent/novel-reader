@@ -548,7 +548,7 @@ describe("observations between tabs", () => {
     });
     // A writes the observation itself; it is recorded once and A doesn't send it on.
     await vi.waitFor(() => {
-      expect(record.record()).toMatchObject({ generation: 1, denied: true, observations: ["b-403"] });
+      expect(record.record()).toMatchObject({ generation: 1, denied: true, last: "b-403" });
     });
     expect(sent.filter((m) => m.observation === "b-403")).toEqual([{ from: "b", observation: "b-403" }]);
   });
@@ -568,5 +568,26 @@ describe("observations between tabs", () => {
     await a.confirmAuthorised(stamp);
     expect(a.isDenied()).toBe(false);
     expect(record.record()).toMatchObject({ generation: 1, denied: false });
+  });
+});
+
+describe("redundant clears", () => {
+  it("doesn't announce a clear that found the denial cleared already", async () => {
+    const record = memoryDenialBackend({ generation: 1, denied: true, last: "x:1", recorded: { x: 1 } });
+    const sent: (string | undefined)[] = [];
+    const first = new Denial(record, null, () => false);
+    const second = new Denial(
+      record,
+      { post: (observation) => sent.push(observation), listen: () => undefined },
+      () => false,
+    );
+    await first.ready();
+    await second.ready();
+    await first.confirmAuthorised(first.stamp());
+    expect(record.record()).toMatchObject({ generation: 1, denied: false });
+    // The second tab's own success clears the same generation again: nothing written, nothing sent.
+    await second.confirmAuthorised(second.stamp());
+    expect(second.isDenied()).toBe(false);
+    expect(sent).toEqual([]);
   });
 });

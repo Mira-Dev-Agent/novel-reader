@@ -444,7 +444,8 @@ export class SyncStore {
       return false;
     }
     reportConnection("online");
-    if (answer.refusal === "refused") return false;
+    // Another 403, or one whose body couldn't be read: the change stays queued and is retried.
+    if (answer.refusal === "refused" || answer.refusal === "unreadable") return false;
     if (answer.ok) void getDenial().confirmAuthorised(seen);
     return true;
   }

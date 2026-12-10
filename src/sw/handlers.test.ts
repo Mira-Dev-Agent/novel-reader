@@ -396,7 +396,7 @@ describe("cover while the account is refused", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(shared).toMatchObject({ generation: 1, denied: true });
     // The page's probe, sent after it heard of the denial, succeeds: the record is cleared.
-    shared = clearDenialIn(shared, 1);
+    shared = clearDenialIn(shared, 1).record;
     // The worker's write now succeeds on its retry: same observation, so nothing changes, and no
     // "changed" goes out.
     failing = false;
@@ -575,5 +575,70 @@ describe("cover while the account is refused", () => {
     answer = offline;
     const second = await cover(coverRequest(), () => undefined);
     expect(second.type).toBe("error");
+  });
+});
+
+describe("the worker's denial state", () => {
+  const offline = () => Promise.reject(new TypeError("offline"));
+  const stalled403 = () =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("{"));
+        },
+      }),
+      { status: 403, headers: { "content-type": "application/json" } },
+    );
+
+  it("refuses cached covers once it hears a page's observation, while that page's write is pending", async () => {
+    const record = vi.fn<(observation: string) => Promise<boolean>>(() => new Promise(() => undefined));
+    const announce = vi.fn();
+    const { cover, heard } = setup(
+      offline,
+      { covers: memoryCache({ [COVER]: image("stored") }) },
+      memoryLocks(),
+      denialEnv({ record, announce }),
+    );
+    void heard("page:1");
+    expect((await cover(coverRequest(), () => undefined)).status).toBe(403);
+    // Written by the worker too, but not sent back to the pages.
+    expect(record).toHaveBeenCalledWith("page:1");
+    expect(announce).not.toHaveBeenCalled();
+  });
+
+  it("holds cached covers back after a 403 it couldn't classify, until a later request gets a fresh cover", async () => {
+    const covers = memoryCache({ [COVER]: image("stored") });
+    let answer: () => Promise<Response> = () => Promise.resolve(stalled403());
+    const { cover } = setup(() => answer(), { covers });
+    const work: Promise<unknown>[] = [];
+    expect((await cover(coverRequest(), (w) => work.push(w))).status).toBe(403);
+    // Classification gives up at the deadline (50 ms here), so the worker doesn't stay "classifying".
+    await Promise.all(work);
+    answer = offline;
+    expect((await cover(coverRequest(), () => undefined)).type).toBe("error");
+    // The server sends a fresh cover to a request sent afterwards: the account is accepted again.
+    answer = () => Promise.resolve(image("fresh"));
+    expect(await (await cover(coverRequest(), (w) => work.push(w))).text()).toBe("fresh");
+    await Promise.all(work);
+    answer = offline;
+    expect(await (await cover(coverRequest(), () => undefined)).text()).toBe("fresh");
+  });
+
+  it("treats a 403 whose body can't be read as unresolved", async () => {
+    const broken = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.error(new TypeError("connection dropped"));
+        },
+      }),
+      { status: 403 },
+    );
+    let answer: () => Promise<Response> = () => Promise.resolve(broken);
+    const { cover } = setup(() => answer(), { covers: memoryCache({ [COVER]: image("stored") }) });
+    const work: Promise<unknown>[] = [];
+    await cover(coverRequest(), (w) => work.push(w));
+    await Promise.all(work);
+    answer = offline;
+    expect((await cover(coverRequest(), () => undefined)).type).toBe("error");
   });
 });

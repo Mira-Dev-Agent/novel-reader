@@ -101,13 +101,15 @@ export const MIGRATIONS: readonly Migration[] = [
 ];
 
 /**
- * Whether the server refused this account; the number of refusals ever recorded (never reset); and the ids of
- * the most recently recorded denial observations (see `recordDenialIn`).
+ * The shared denial record: whether the server refused this account; the number of refusals ever recorded
+ * (never reset); the observation that made the current generation; and, per observation origin, the highest
+ * sequence number recorded (see `recordDenialIn`).
  */
 export interface DenialRecord {
   generation: number;
   denied: boolean;
-  observations: string[];
+  last: string | null;
+  recorded: Record<string, number>;
 }
 
 /** What recording an observation did: the record afterwards, and whether this write added a generation. */
@@ -116,52 +118,104 @@ export interface DenialWrite {
   advanced: boolean;
 }
 
+/** What a clear did: the record afterwards, and whether this transaction changed it. */
+export interface DenialClear {
+  record: DenialRecord;
+  changed: boolean;
+}
+
 /**
- * How many recorded observation ids the record keeps. A write is retried within minutes of the observation,
- * while far fewer denials than this are recorded, so an id still being retried is always among them.
+ * Makes observation ids for one context (a page load, or one run of the service worker): `<origin>:<sequence>`,
+ * with a random origin for the context and a sequence that counts up from 1 in the order the context
+ * observes denials.
  */
-export const OBSERVATIONS_KEPT = 32;
+export function observationSource(): () => string {
+  const origin = crypto.randomUUID();
+  let sequence = 0;
+  return () => {
+    sequence += 1;
+    return `${origin}:${String(sequence)}`;
+  };
+}
+
+/** An observation id's origin and sequence; an id without a sequence counts as its origin's only one. */
+export function parseObservation(id: string): { origin: string; sequence: number } {
+  const at = id.lastIndexOf(":");
+  const sequence = at < 0 ? NaN : Number(id.slice(at + 1));
+  if (!Number.isSafeInteger(sequence) || sequence < 1) return { origin: id, sequence: 1 };
+  return { origin: id.slice(0, at), sequence };
+}
+
+/**
+ * Whether `record` already accounts for the observation `id`: its origin has a sequence at least as high
+ * recorded. Either that id was recorded itself, or a later observation of the same context was; the context
+ * observed this one first, so whatever cleared the later one came after this one as well.
+ */
+export function isRecorded(record: DenialRecord, id: string): boolean {
+  const { origin, sequence } = parseObservation(id);
+  return (record.recorded[origin] ?? 0) >= sequence;
+}
 
 const DENIAL_KEY = "denial";
 
 /**
- * Reads a stored record. Records written before observation ids existed (earlier builds of the same store)
- * have none, which reads as an empty list; 1.4.0 databases have no record at all, which reads as allowed.
+ * Reads a stored record. 1.4.0 databases have no record, which reads as allowed. Records written by earlier
+ * builds of this store kept a list of observation ids instead of per-origin sequences; each of those ids is
+ * taken as its own origin.
  */
-export const denialOf = (record: unknown): DenialRecord => {
-  const r = (typeof record === "object" && record !== null ? record : {}) as Partial<DenialRecord>;
+export const denialOf = (stored: unknown): DenialRecord => {
+  const r = (typeof stored === "object" && stored !== null ? stored : {}) as {
+    generation?: unknown;
+    denied?: unknown;
+    last?: unknown;
+    recorded?: unknown;
+    observations?: unknown;
+  };
+  const recorded: Record<string, number> = {};
+  if (typeof r.recorded === "object" && r.recorded !== null)
+    for (const [origin, sequence] of Object.entries(r.recorded))
+      if (typeof sequence === "number") recorded[origin] = sequence;
+  const legacy = Array.isArray(r.observations)
+    ? r.observations.filter((id): id is string => typeof id === "string")
+    : [];
+  for (const id of legacy) {
+    const { origin, sequence } = parseObservation(id);
+    recorded[origin] = Math.max(recorded[origin] ?? 0, sequence);
+  }
   return {
     generation: typeof r.generation === "number" ? r.generation : 0,
     denied: r.denied === true,
-    observations: Array.isArray(r.observations)
-      ? r.observations.filter((id): id is string => typeof id === "string")
-      : [],
+    last: typeof r.last === "string" ? r.last : (legacy.at(-1) ?? null),
+    recorded,
   };
 };
 
 /**
- * The record after recording the denial observation `observation`. Each observation (one owner 403, named by
- * an id made where it was classified) is recorded at most once: if its id is already in the record, nothing
- * changes, even when that denial has since been cleared. So a page and the service worker can both write the
- * same observation, and a write retried after a recovery can't bring the denial back as a newer generation.
- * A new observation moves the generation on and sets `denied`, even when it was set already.
+ * The record after recording the denial observation `observation`. An observation the record already
+ * accounts for (`isRecorded`) changes nothing, even when its denial has since been cleared, so a page and the
+ * service worker can both write the same observation, and a write retried any time later can't bring the
+ * denial back as a newer generation. The per-origin sequences make that hold however many observations
+ * come in between: the record grows by one entry per context that observed a denial, never per observation.
+ * Any other observation moves the generation on and sets `denied`, even when it was set already.
  */
 export function recordDenialIn(current: DenialRecord, observation: string): DenialWrite {
-  if (current.observations.includes(observation)) return { record: current, advanced: false };
+  if (isRecorded(current, observation)) return { record: current, advanced: false };
+  const { origin, sequence } = parseObservation(observation);
   return {
     record: {
       generation: current.generation + 1,
       denied: true,
-      observations: [...current.observations, observation].slice(-OBSERVATIONS_KEPT),
+      last: observation,
+      recorded: { ...current.recorded, [origin]: sequence },
     },
     advanced: true,
   };
 }
 
 /** The record after clearing the denial at `generation`: unchanged unless that is still the current denial. */
-export function clearDenialIn(current: DenialRecord, generation: number): DenialRecord {
-  if (!current.denied || current.generation !== generation) return current;
-  return { ...current, denied: false };
+export function clearDenialIn(current: DenialRecord, generation: number): DenialClear {
+  if (!current.denied || current.generation !== generation) return { record: current, changed: false };
+  return { record: { ...current, denied: false }, changed: true };
 }
 
 interface EpochRecord {
@@ -566,17 +620,17 @@ export class OfflineDb {
   /**
    * Clears the denial, but only if no denial was recorded since `generation` (the generation a page knew when
    * it sent the request that was then authorised). The check and the write share one transaction, which
-   * IndexedDB runs atomically against every other tab and the service worker. Returns the record afterwards.
+   * IndexedDB runs atomically against every other tab and the service worker. Returns the record afterwards,
+   * and whether this transaction changed it (it doesn't when the denial was cleared already or moved on).
    */
-  async clearDenial(generation: number): Promise<DenialRecord> {
-    let result: DenialRecord = denialOf(undefined);
+  async clearDenial(generation: number): Promise<DenialClear> {
+    let result: DenialClear = { record: denialOf(undefined), changed: false };
     await this.write(["state"], (tx) => {
       const store = tx.objectStore("state");
       const read = store.get(DENIAL_KEY);
       read.onsuccess = () => {
-        const current = denialOf(read.result);
-        result = clearDenialIn(current, generation);
-        if (result !== current) store.put({ key: DENIAL_KEY, ...result });
+        result = clearDenialIn(denialOf(read.result), generation);
+        if (result.changed) store.put({ key: DENIAL_KEY, ...result.record });
       };
     });
     return result;

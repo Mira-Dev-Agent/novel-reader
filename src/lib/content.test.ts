@@ -440,3 +440,33 @@ describe("a 403 whose body doesn't arrive", () => {
     expect(denial.isDenied()).toBe(false);
   });
 });
+
+describe("a 403 whose body can't be read", () => {
+  it("fails without the stored copy, and without counting as a denial", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    const denial = new Denial(memoryDenialBackend(), null, () => false);
+    await denial.ready();
+    setDenial(denial);
+    fetchMock.mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new TypeError("connection dropped"));
+          },
+        }),
+        { status: 403 },
+      ),
+    );
+    await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({
+      kind: "failed",
+      fallback: false,
+    });
+    expect(denial.isDenied()).toBe(false);
+  });
+
+  it("still falls back for a 403 read in full that isn't the owner denial", async () => {
+    setContentDb(fakeDb({ chapter }).db);
+    fetchMock.mockResolvedValue(new Response("<html>blocked</html>", { status: 403 }));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
+  });
+});

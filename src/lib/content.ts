@@ -165,6 +165,10 @@ async function fetchText(
     reportConnection("session");
     throw new ContentError("session", `${key}: sign-in expired`);
   }
+  if (refusal === "unreadable") {
+    // A 403 that may have been the owner denial: no stored copy stands in for it, and it isn't a denial.
+    throw new ContentError("failed", `${key}: 403 whose body couldn't be read`, { fallback: false });
+  }
   if (refusal === "denied") {
     // Latched before this throws, so the caller sees the denial even if the deadline wins the race.
     void getDenial().reportDenied();

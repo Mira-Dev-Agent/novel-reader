@@ -17,7 +17,7 @@
  * Request handling follows `routeRequest` in routing.ts; navigations and covers are answered by handlers.ts.
  * `__PRECACHE__.revision` is also the revision the build writes into index.html's build marker.
  */
-import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
+import { DENIAL_CHANNEL, DENIAL_MESSAGE, denialMessageOf } from "@/src/lib/refusal.ts";
 import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
 import { webLocks } from "@/src/offline/locks.ts";
 import { createHandlers } from "@/src/sw/handlers.ts";
@@ -39,7 +39,7 @@ const SHELL_CACHE = shellCacheName(PRECACHE.revision);
 const PRECACHED = new Set(PRECACHE.urls);
 /** The downloads database, for the shared denial record. */
 const db = new OfflineDb(() => openDatabase(indexedDB));
-const { install, navigation, cover } = createHandlers({
+const { install, navigation, cover, heard } = createHandlers({
   fetch: (input, init) => fetch(input, init),
   openCache: (name) => caches.open(name),
   shellCache: SHELL_CACHE,
@@ -73,6 +73,14 @@ const { install, navigation, cover } = createHandlers({
     retryMs: 1_000,
   },
 });
+
+// Observations pages make reach the worker on the pages' own channel (src/state/denial.ts), at the same time as
+// the other pages. A worker that isn't running misses them; the pages write them themselves too.
+if (typeof BroadcastChannel !== "undefined")
+  new BroadcastChannel(DENIAL_CHANNEL).addEventListener("message", (event: MessageEvent<unknown>) => {
+    const observation = denialMessageOf(event.data);
+    if (typeof observation === "string") void heard(observation);
+  });
 
 worker.addEventListener("install", (event) => {
   event.waitUntil(install());
