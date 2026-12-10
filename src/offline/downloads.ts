@@ -26,11 +26,13 @@
  * nothing finishes storing after it was deleted. When the last chapter of a novel goes, its cover records and
  * download record go with it (`deleteNovelIfEmpty`, which re-counts the stored chapters in the same
  * transaction, so a tab that hasn't seen another tab's new chapters can't delete what that tab still uses).
- * That automatic clean-up never touches the cached cover images themselves.
+ * That automatic clean-up never touches the cached cover images themselves, and runs under the novel's
+ * download lock, so it can't remove the flags of a download that another tab is still setting up.
  *
  * Tabs keep each other current over a BroadcastChannel: after storing or deleting anything for a novel, a tab
  * posts the novel's slug, and every other tab re-reads that novel's stored chapters, sizes and whole-download
- * flags from the database. A running job stays as it is; only what is stored is re-read.
+ * flags from the database. A running job stays as it is; only what is stored is re-read. Subscribers are told
+ * even when a tab holds nothing for that novel, so the Downloads page's totals stay current.
  *
  * Downloads and explicit deletes across tabs (locks.ts for the locks, db.ts for epochs):
  * - A download holds the novel's download lock from before its setup until its job ends, so every tab can see
@@ -235,6 +237,8 @@ export class DownloadManager {
   private readonly sessions = new Map<string, Session>();
   /** Job runs per slug, each settling once its workers have finished (a stopped job's too). */
   private readonly runs = new Map<string, Set<Promise<void>>>();
+  /** Novels whose first read was running when another tab changed them; read again once it ends. */
+  private readonly staleLoads = new Set<string>();
 
   constructor(private readonly options: DownloadOptions) {
     this.concurrency = options.concurrency ?? 3;
@@ -283,10 +287,18 @@ export class DownloadManager {
    * A change this tab makes while the read is running may or may not be in what the read returns, so when
    * `revision` moved during the read, the result is dropped and the read runs again. Calls made while a
    * read runs are folded into one more read after it, and settle together with it.
+   *
+   * For a novel with no per-novel state here, subscribers are still told that something changed, since the
+   * Downloads page's totals (`usage`) cover every novel. A novel whose first read is still running may have
+   * read the database before the change, so it is marked to be read again once that read ends.
    */
   private reload(slug: string): Promise<void> {
     const state = this.novels.get(slug);
-    if (!state || state.unavailable) return Promise.resolve();
+    if (!state || state.unavailable) {
+      if (this.loads.has(slug)) this.staleLoads.add(slug);
+      this.notify();
+      return Promise.resolve();
+    }
     if (state.reloading) {
       state.reloadAgain = true;
       return state.reloading;
@@ -335,6 +347,11 @@ export class DownloadManager {
   private emit(slug: string): void {
     const state = this.novels.get(slug);
     if (state) state.view = viewOf(state);
+    this.notify();
+  }
+
+  /** Moves the change counter on and tells every subscriber. */
+  private notify(): void {
     this.version += 1;
     for (const listener of this.listeners) listener();
   }
@@ -369,6 +386,8 @@ export class DownloadManager {
         this.novels.set(slug, state);
         this.loads.delete(slug);
         this.emit(slug);
+        // Another tab changed the novel while this read ran; the read may predate that change.
+        if (this.staleLoads.delete(slug)) void this.reload(slug);
         return state;
       })();
       this.loads.set(slug, loading);
@@ -823,6 +842,9 @@ export class DownloadManager {
     } catch (error) {
       console.warn("Couldn't save the download record", error);
     }
+    // Shown before the clean-up, which may wait for another tab's download to end.
+    this.emit(slug);
+    this.announce(slug);
     await this.cleanUpIfEmpty(slug, state);
     this.emit(slug);
     this.announce(slug);
@@ -832,6 +854,9 @@ export class DownloadManager {
   async removeFiles(slug: string, files: readonly { id: string; lang: Lang }[]): Promise<void> {
     const state = await this.load(slug);
     await this.deleteFiles(slug, state, files);
+    // Shown before the clean-up, which may wait for another tab's download to end.
+    this.emit(slug);
+    this.announce(slug);
     await this.cleanUpIfEmpty(slug, state);
     this.emit(slug);
     this.announce(slug);
@@ -864,6 +889,13 @@ export class DownloadManager {
    * and deletes nothing if there are any. The state is then read back from the database, so a tab that was
    * out of date shows the other tab's chapters. Cached cover images are left in place: deleting them here
    * could race with another tab or the service worker saving one, and "Clear unused covers" removes them.
+   *
+   * The delete runs holding the novel's download lock, requested as a new hold rather than joined to this
+   * tab's own (`withDownloadLock`), so it waits until no download of the novel is in setup or running in
+   * any tab, this one included. A download writes its whole-part or whole-novel flag in setup, before its
+   * first chapter is stored; without the lock, the count here could still be 0 at that point and the delete
+   * would remove the flag of a download that is about to store chapters. No task or job run under the lock
+   * waits for this clean-up, so waiting for the lock can't deadlock.
    */
   private async cleanUpIfEmpty(slug: string, state: NovelState): Promise<void> {
     if (state.files.size > 0) return;
@@ -875,11 +907,15 @@ export class DownloadManager {
     await this.stopSaving(state);
     // A download may have started meanwhile; it keeps what it saves.
     if (state.files.size > 0 || state.job?.running) return;
-    try {
-      await this.options.db.deleteNovelIfEmpty(slug);
-    } catch (error) {
-      console.warn("Couldn't delete the download record", error);
-    }
+    await this.locks.request(downloadLockName(slug), async () => {
+      // Checked again under the lock: a download of this tab may have run while this waited.
+      if (state.files.size > 0 || state.job?.running) return;
+      try {
+        await this.options.db.deleteNovelIfEmpty(slug);
+      } catch (error) {
+        console.warn("Couldn't delete the download record", error);
+      }
+    });
     state.revision += 1;
     await this.reload(slug);
   }
@@ -946,8 +982,7 @@ export class DownloadManager {
         this.announce(slug);
       }
     }
-    this.version += 1;
-    for (const listener of this.listeners) listener();
+    this.notify();
   }
 
   /** Whether a novel's covers are in use: it has a chapter stored, or a download waiting or running. */

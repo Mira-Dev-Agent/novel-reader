@@ -12,7 +12,7 @@ import {
   type NovelDownloads,
 } from "@/src/offline/downloads.ts";
 import { createCoverStore, type CoverCache } from "@/src/offline/covers.ts";
-import { memoryLocks } from "@/src/offline/locks.ts";
+import { downloadLockName, memoryLocks } from "@/src/offline/locks.ts";
 import { summarize } from "@/src/offline/status.ts";
 
 const chapter = (id: string, rev?: string): ChapterEntry => ({
@@ -772,5 +772,97 @@ describe("explicit deletes and downloads across tabs", () => {
     expect(cache.has(COVER)).toBe(true);
     hold.release();
     await a.settled();
+  });
+});
+
+describe("automatic clean-up and other tabs", () => {
+  it("doesn't delete the whole-part flag of a download another tab is setting up", async () => {
+    const connect = sharedDb();
+    const locks = memoryLocks();
+    const hold = gate();
+    const a = setup(undefined, connect(), { locks });
+    // Tab B stops after writing its flag, before its first chapter is stored.
+    const b = setup(
+      async () => {
+        await hold.promise;
+        return {};
+      },
+      connect(),
+      { locks },
+    );
+    const novel = manifest(
+      [chapter("a1"), chapter("b1")],
+      [
+        { title: { ja: "A" }, first: "a1" },
+        { title: { ja: "B" }, first: "b1" },
+      ],
+    );
+    await a.manager.download(novel, ["a1"]);
+    await a.settled();
+    await b.manager.download(novel, ["b1"], { part: "b1" });
+    await vi.waitFor(() => {
+      expect(b.fetched.length).toBeGreaterThan(0);
+    });
+    expect((await b.db.getNovel("novel"))?.wholeParts).toEqual(["b1"]);
+    // Tab A deletes its last chapter: the stored count drops to 0 while B's download is under way.
+    const removing = a.manager.remove(novel, ["a1"]);
+    await vi.waitFor(() => {
+      expect(locks.pending()).toContain(downloadLockName("novel"));
+    });
+    expect((await b.db.getNovel("novel"))?.wholeParts).toEqual(["b1"]);
+    hold.release();
+    await Promise.all([removing, b.settled()]);
+    expect(await b.db.getNovel("novel")).toEqual({ slug: "novel", wholeNovel: false, wholeParts: ["b1"] });
+    // Chapter b1 in both languages; a1 is gone.
+    expect(await b.db.countChapters("novel")).toBe(2);
+    expect(await b.db.getChapterData("novel", "a1", "en")).toBeUndefined();
+  });
+
+  it("tells subscribers about another tab's changes to a novel this tab hasn't loaded", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const a = setup(undefined, connect(), { channel: bus() });
+    const b = setup(undefined, connect(), { channel: bus() });
+    const listener = vi.fn();
+    a.manager.subscribe(listener);
+    const before = a.manager.getVersion();
+    await b.manager.download(manifest([chapter("1")]), ["1"]);
+    await b.settled();
+    await vi.waitFor(() => {
+      expect(a.manager.getVersion()).toBeGreaterThan(before);
+    });
+    expect(listener).toHaveBeenCalled();
+    expect(await a.manager.usage()).toEqual([{ slug: "novel", chapters: 1, size: 200 }]);
+  });
+
+  it("reads a novel again when another tab changes it during the first read", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const hold = gate();
+    const db = connect();
+    let first = true;
+    // The first read of the chapter list finishes before tab B stores its chapter, but reports after.
+    const slowDb = Object.assign(Object.create(db) as OfflineDb, {
+      listChapterMeta: async (slug: string) => {
+        const meta = await db.listChapterMeta(slug);
+        if (first) {
+          first = false;
+          await hold.promise;
+        }
+        return meta;
+      },
+    });
+    const a = setup(undefined, slowDb, { channel: bus() });
+    const b = setup(undefined, connect(), { channel: bus() });
+    expect(a.manager.get("novel").loaded).toBe(false);
+    await vi.waitFor(() => {
+      expect(first).toBe(false);
+    });
+    await b.manager.download(manifest([chapter("1")]), ["1"]);
+    await b.settled();
+    hold.release();
+    await vi.waitFor(() => {
+      expect([...a.manager.get("novel").stored.keys()]).toEqual(["1"]);
+    });
   });
 });
