@@ -9,12 +9,14 @@ import {
 import { strings, type Strings } from "@/src/lib/i18n.ts";
 import { applyUpdate, useUpdateReady } from "@/src/offline/updates.ts";
 import { useConnection } from "@/src/state/connection.ts";
+import { signInAgain } from "@/src/state/session.ts";
 import { useView } from "@/src/state/store.ts";
 import styles from "@/src/components/Notices/Notices.module.css";
 
 /**
  * App-wide notices under the top bar: a newer build is ready (Reload switches to it), the app is offline, or
- * the sign-in session has expired (Sign in again reloads the page, which goes through the sign-in page).
+ * the sign-in session has expired and couldn't be renewed quietly (Sign in again reloads the page, which goes
+ * through the sign-in page).
  * Both connection notices say that downloaded chapters still work, since the app falls back to them in both
  * cases. A refused account gets the denial screen instead (src/app/Denied.tsx).
  *
@@ -34,12 +36,7 @@ export function Notices() {
         <div className={styles.notice} role="status">
           <span>{connection === "session" ? t.sessionNotice : t.offlineNotice}</span>
           {connection === "session" && (
-            <button
-              type="button"
-              onClick={() => {
-                location.reload();
-              }}
-            >
+            <button type="button" onClick={signInAgain}>
               {t.signInAgain}
             </button>
           )}

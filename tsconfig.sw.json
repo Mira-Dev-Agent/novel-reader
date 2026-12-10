@@ -7,5 +7,11 @@
   },
   "include": ["src/sw"],
   // Modules the worker shares with the page; they use only APIs that workers have too.
-  "files": ["src/offline/locks.ts", "src/offline/db.ts", "src/lib/refusal.ts", "shared/schema.ts"]
+  "files": [
+    "src/offline/locks.ts",
+    "src/offline/db.ts",
+    "src/lib/refusal.ts",
+    "shared/schema.ts",
+    "shared/renew.ts"
+  ]
 }

@@ -11,7 +11,7 @@ import {
 } from "@/src/lib/content.ts";
 import { parseLibrary } from "@/shared/content.ts";
 import type { OfflineDb } from "@/src/offline/db.ts";
-import { getConnection, reportConnection } from "@/src/state/connection.ts";
+import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 
 const library: Library = { schemaVersion: SCHEMA_VERSION, novels: [] };
@@ -78,6 +78,32 @@ describe("session and network classification", () => {
     expect(error).toBeInstanceOf(ContentError);
     expect((error as ContentError).kind).toBe("session");
     expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual", credentials: "same-origin" });
+    expect(getConnection()).toBe("session");
+  });
+
+  it("reports an authenticated answer only for a 2xx, not for a 404 or a 503", async () => {
+    const reports: string[] = [];
+    const stop = observeReports((reported) => {
+      reports.push(reported);
+    });
+    fetchMock.mockResolvedValueOnce(Response.json({ error: "access_unavailable" }, { status: 503 }));
+    await fetchContent("library.json", parseLibrary).catch(() => undefined);
+    fetchMock.mockResolvedValueOnce(Response.json({ error: "not_found" }, { status: 404 }));
+    await fetchContent("library.json", parseLibrary).catch(() => undefined);
+    expect(reports).toEqual(["online", "online"]);
+    fetchMock.mockResolvedValueOnce(Response.json(library));
+    await fetchContent("library.json", parseLibrary).catch(() => undefined);
+    expect(reports.slice(2)).toEqual(["online", "authenticated"]);
+    stop();
+  });
+
+  it("marks its requests as AJAX, so Access answers an expired session with a 401, which counts as expired", async () => {
+    fetchMock.mockResolvedValue(Response.json({ error: "unauthenticated" }, { status: 401 }));
+    const error = await fetchContent("library.json", parseLibrary).catch((e: unknown) => e);
+    expect((error as ContentError).kind).toBe("session");
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      headers: { "x-requested-with": "XMLHttpRequest", accept: "application/json" },
+    });
     expect(getConnection()).toBe("session");
   });
 

@@ -40,8 +40,8 @@ import {
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { offlineDb, type OfflineDb } from "@/src/offline/db.ts";
-import { refusalOf } from "@/src/lib/refusal.ts";
-import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
+import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
+import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
 import { getDenial } from "@/src/state/denial.ts";
 
 export const CONTENT_PATH = "/api/content/";
@@ -148,7 +148,7 @@ async function fetchText(
   let response: Response;
   try {
     response = await fetch(CONTENT_PATH + key, {
-      headers: { accept: "application/json" },
+      headers: { ...API_HEADERS, accept: "application/json" },
       credentials: "same-origin",
       redirect: "manual",
       signal: deadline,
@@ -177,6 +177,8 @@ async function fetchText(
   reportConnection("online");
   if (response.status === 404) throw new ContentError("missing", `${key} not found`);
   if (!response.ok) throw new ContentError("failed", `${key}: HTTP ${String(response.status)}`);
+  // A 2xx from the Worker, which only answers so after checking the Access token: the sign-in works.
+  reportAuthenticated();
   // Reading the body can fail on its own when the connection drops mid-transfer; that is a network failure,
   // not a bad file, so it falls back like any other offline error.
   let text: string;

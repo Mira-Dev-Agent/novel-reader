@@ -52,8 +52,8 @@ import {
   type Settings,
 } from "@/shared/sync.ts";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
-import { refusalOf } from "@/src/lib/refusal.ts";
-import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
+import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
+import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
 import { getDenial, type DenialStamp } from "@/src/state/denial.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
@@ -382,7 +382,7 @@ export class SyncStore {
       answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
         const response = await this.fetchImpl(path, {
           method,
-          headers: { "content-type": "application/json" },
+          headers: { ...API_HEADERS, "content-type": "application/json" },
           body: JSON.stringify(body),
           credentials: "same-origin",
           redirect: "manual",
@@ -407,7 +407,7 @@ export class SyncStore {
       // is retried as well.
       answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
         const response = await this.fetchImpl(SYNC_PATH, {
-          headers: { accept: "application/json" },
+          headers: { ...API_HEADERS, accept: "application/json" },
           credentials: "same-origin",
           redirect: "manual",
           signal,
@@ -446,7 +446,11 @@ export class SyncStore {
     reportConnection("online");
     // Another 403, or one whose body couldn't be read: the change stays queued and is retried.
     if (answer.refusal === "refused" || answer.refusal === "unreadable") return false;
-    if (answer.ok) void getDenial().confirmAuthorised(seen);
+    if (answer.ok) {
+      // A 2xx comes only after the Worker checked the Access token: the sign-in works.
+      reportAuthenticated();
+      void getDenial().confirmAuthorised(seen);
+    }
     return true;
   }
 
@@ -459,6 +463,16 @@ export class SyncStore {
   private clearRetry(): void {
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     this.retryTimer = null;
+  }
+
+  /**
+   * Drains the existing outbox now instead of at the next scheduled retry, starting the retry delay over; used
+   * once the sign-in session has been renewed. Nothing new is queued, and the usual denial and single-drain
+   * checks in `sync` still apply.
+   */
+  wake(): Promise<void> {
+    this.retryDelay = MIN_RETRY;
+    return this.sync();
   }
 
   /**

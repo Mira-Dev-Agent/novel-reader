@@ -13,6 +13,7 @@ import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
 import { formatBytes, strings } from "@/src/lib/i18n.ts";
 import { downloads, type NovelDownloads } from "@/src/offline/downloads.ts";
 import { needsDownload, summarize } from "@/src/offline/status.ts";
+import { signInAgain } from "@/src/state/session.ts";
 import { useView } from "@/src/state/store.ts";
 import styles from "@/src/pages/NovelPage/NovelDownloads.module.css";
 
@@ -117,12 +118,7 @@ export function DownloadNotices({ novel, state }: { novel: NovelManifest; state:
         <span>{t.downloadErrors[job.error]}</span>
         <span className={styles.actions}>
           {job.error === "session" ? (
-            <button
-              type="button"
-              onClick={() => {
-                location.reload();
-              }}
-            >
+            <button type="button" onClick={signInAgain}>
               {t.signInAgain}
             </button>
           ) : job.error === "denied" ? null : (

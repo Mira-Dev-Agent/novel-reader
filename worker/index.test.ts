@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createHash } from "node:crypto";
+import { RENEW_SCRIPT, RENEWED_MESSAGE } from "@/shared/renew.ts";
 import { resetAccessKeys } from "@/worker/access.ts";
 import worker, { type Env } from "@/worker/index.ts";
 import { StateStore } from "@/worker/state.ts";
@@ -617,5 +619,60 @@ describe("Android app download routes", () => {
     const res = await call("/api/app/android/latest");
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: "invalid_manifest" });
+  });
+});
+
+describe("sign-in renewal page", () => {
+  const ATTEMPT = "attempt-0123456789";
+
+  it("serves the owner a no-store page that posts the attempt to its parent under a hash-only policy", async () => {
+    const res = await call(`/api/auth/renew?attempt=${ATTEMPT}`);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("text/html; charset=utf-8");
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    const html = await res.text();
+    expect(html).toContain(`data-attempt="${ATTEMPT}"`);
+    const script = /<script>([^<]*)<\/script>/.exec(html)?.[1];
+    expect(script).toBe(RENEW_SCRIPT);
+    expect(script).toContain(`type: "${RENEWED_MESSAGE}"`);
+    expect(script).toContain("location.origin");
+    const hash = createHash("sha256")
+      .update(script ?? "")
+      .digest("base64");
+    expect(res.headers.get("content-security-policy")).toBe(
+      `default-src 'none'; script-src 'sha256-${hash}'; base-uri 'none'; frame-ancestors 'self'`,
+    );
+    expect(html.match(/<script/g)).toHaveLength(1);
+  });
+
+  it("echoes only a valid attempt id", async () => {
+    for (const bad of ["", "short", "a".repeat(65), "abcdefgh%22%3E", "abcdefgh<x>", "abc def gh"]) {
+      const res = await call(`/api/auth/renew?attempt=${bad}`);
+      expect(res.status).toBe(400);
+      expect(res.headers.get("content-type")).toContain("application/json");
+    }
+    expect((await call("/api/auth/renew")).status).toBe(400);
+  });
+
+  it("refuses other accounts and missing tokens like every API path", async () => {
+    const denied = await call(`/api/auth/renew?attempt=${ATTEMPT}`, {
+      claims: { ...goodClaims(), email: "someone@example.test" },
+    });
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: "forbidden" });
+    const missing = await call(`/api/auth/renew?attempt=${ATTEMPT}`, { claims: null });
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: "unauthenticated" });
+  });
+
+  it("allows only GET", async () => {
+    for (const method of ["POST", "PUT", "DELETE", "HEAD"])
+      expect((await call(`/api/auth/renew?attempt=${ATTEMPT}`, { method })).status).toBe(405);
+  });
+
+  it("never reaches the app shell, even under a longer path", async () => {
+    const res = await call(`/api/auth/renew/x?attempt=${ATTEMPT}`);
+    expect(res.status).toBe(404);
+    expect(await res.text()).not.toBe("app shell");
   });
 });

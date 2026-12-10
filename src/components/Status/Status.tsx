@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { Lang } from "@/shared/schema.ts";
 import type { ContentError } from "@/src/lib/content.ts";
 import { strings } from "@/src/lib/i18n.ts";
+import { signInAgain } from "@/src/state/session.ts";
 import styles from "@/src/components/Status/Status.module.css";
 
 /**
@@ -39,6 +40,7 @@ export function Status({
             ? t.denied
             : t.loadError;
   // A newer format and an expired sign-in both need a full page load; other errors retry the load itself.
+  // Signing in again also ends the quiet renewal's cooldown (session.ts) before the reload.
   const reload = error.kind === "newer" || error.kind === "session";
   return (
     <div className={styles.status} role="alert">
@@ -48,7 +50,8 @@ export function Status({
           type="button"
           className="pill-button"
           onClick={() => {
-            location.reload();
+            if (error.kind === "session") signInAgain();
+            else location.reload();
           }}
         >
           {error.kind === "session" ? t.signInAgain : t.retry}

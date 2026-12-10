@@ -67,6 +67,18 @@ describe("cover store", () => {
     expect(await store.cachedSlugs()).toEqual(["novel"]);
   });
 
+  it("fetches covers as AJAX requests, so an expired session gets a 401 rather than the sign-in page", async () => {
+    const fetch = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() =>
+      Promise.resolve(image()),
+    );
+    const { store } = setup(fetch);
+    await store.save(novel, signal(), 0);
+    expect(fetch.mock.calls[0]?.[1]).toMatchObject({
+      headers: { "x-requested-with": "XMLHttpRequest" },
+      redirect: "manual",
+    });
+  });
+
   it("writes nothing once aborted, even for a cover whose fetch had already finished", async () => {
     const controller = new AbortController();
     const { db, cache, store } = setup(() => {

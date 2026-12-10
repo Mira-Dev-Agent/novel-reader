@@ -45,9 +45,11 @@ npx vite preview   # the production build, with its service worker, on a local s
 `npm run dev` and `vite preview` both serve `/api/content/` from `NOVEL_READER_CONTENT_DIR` (see below), so the
 built app, its service worker and downloads can be tried offline locally. With
 `NOVEL_READER_SESSION_EXPIRED=1` every `/api` request is redirected to another origin, as Access does once the
-sign-in has expired. Both also serve the Android app download routes (`/api/app/android/latest` and
-`/api/app/android/apk`) through the Worker's own handlers, reading `app/android/latest.json` and
-`app/android/Library.apk` from the folder named by `NOVEL_READER_APP_DIR`.
+sign-in has expired. Adding `NOVEL_READER_SESSION_RENEWABLE=1` still serves the renewal page
+(`/api/auth/renew`) while expired, and serving it ends the expiry, so the quiet renewal can be tried locally.
+Both servers also answer `/api/me` with `{ "ok": true }`, and serve the Android app download routes
+(`/api/app/android/latest` and `/api/app/android/apk`) through the Worker's own handlers, reading
+`app/android/latest.json` and `app/android/Library.apk` from the folder named by `NOVEL_READER_APP_DIR`.
 
 Generated files are committed: `node scripts/fetch-fonts.ts` refreshes the self-hosted fonts in
 `src/assets/fonts/` and `src/styles/fonts.css`, and `node scripts/make-icons.ts` redraws the app icons in
@@ -83,6 +85,13 @@ Cloudflare Access protects the whole hostname; `/access-denied` is the page Acce
 to and must be excluded from Access (a bypass application for that path). `/.well-known/assetlinks.json`
 needs the same kind of bypass so Android can verify the app; it answers 404 until both `ASSETLINKS_*` settings
 are set.
+
+When the Access token expires, the app renews it in a hidden frame (`src/state/session.ts`,
+`/api/auth/renew`), whose navigation passes through the Access team origin. The shell's Content Security Policy
+must allow that origin in `frame-src`: the build reads it from `ACCESS_TEAM_ORIGIN` (in the deploy workflow,
+the `production` environment secret of the same name, kept as a secret so the public run log masks it) and
+writes it into the built `_headers`; surrounding whitespace is trimmed. Without it
+the policy is `frame-src 'self'` and an expired sign-in always shows "Sign in again".
 
 ### Android app downloads
 

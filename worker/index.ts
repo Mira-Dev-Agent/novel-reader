@@ -10,11 +10,14 @@
  * couldn't be checked because the signing keys didn't load 503 (the app retries later):
  * - `GET /api/me`: `{ "ok": true }`, so the app can check that the signed-in account is allowed again after a
  *   denial without loading content;
+ * - `GET /api/auth/renew`: the sign-in renewal page a hidden iframe loads once the Access token has expired
+ *   (renew.ts, shared/renew.ts). Being under `/api`, it runs Worker-first and no service worker answers it;
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
  * - `GET /api/app/android/latest` and `GET /api/app/android/apk`: the Android app's update manifest and APK
  *   from the same bucket (shared/appRoutes.ts, read through app.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
+import { RENEW_PATH } from "@/shared/renew.ts";
 import { verifyAccess } from "@/worker/access.ts";
 import { ASSETLINKS_PATH, serveAssetLinks } from "@/worker/assetlinks.ts";
 import { handleAppRoute } from "@/shared/appRoutes.ts";
@@ -22,6 +25,7 @@ import { s3AppReader } from "@/worker/app.ts";
 import { serveContent, type S3Config } from "@/worker/content.ts";
 import { deniedPage } from "@/worker/denied.ts";
 import { json } from "@/worker/http.ts";
+import { serveRenew } from "@/worker/renew.ts";
 import type { ReadingState } from "@/worker/state.ts";
 import { handleSync, type StateApi } from "@/worker/sync.ts";
 
@@ -77,6 +81,8 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     // `json` sends Cache-Control: no-store, so no cache answers the check in the Worker's place.
     return json(200, { ok: true });
   }
+  // Reached only with a valid owner token: the checks above answered every other request.
+  if (path === RENEW_PATH) return serveRenew(request, url);
   if (path.startsWith(CONTENT_PREFIX)) {
     if (request.method !== "GET" && request.method !== "HEAD")
       return json(405, { error: "method_not_allowed" });
