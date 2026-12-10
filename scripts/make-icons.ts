@@ -1,84 +1,136 @@
 /**
- * Draws the app icon (an open book on the theme's accent colour) and writes it to `public/icons/`:
+ * Draws the app icon, a closed book with a bookmark tab on a green background, and writes it to `public/icons/`:
  * - `icon.svg`, `icon-192.png`, `icon-512.png`: the regular icon, a rounded square on a transparent background;
  * - `maskable-192.png`, `maskable-512.png`: a full-bleed square for Android's adaptive icons, which crop it to
- *   their own shape. The book stays inside the central safe circle (80% of the width) that every mask keeps.
+ *   their own shape. The motif stays inside the central safe circle (80% of the width) that every mask keeps;
+ *   the script checks this and fails otherwise.
  *
- * Run with `node scripts/make-icons.ts` after changing the drawing; the output is committed. The PNGs are
- * rasterised here (filled polygons, 4×4 supersampling for smooth edges) and encoded with node:zlib, so no
- * image library is needed.
+ * The design is defined once as SVG path data on a 1024×1024 canvas (`PATHS`), and `icon.svg` uses those paths
+ * directly. For the PNGs the paths are parsed, their quadratic curves flattened into short straight segments,
+ * scaled to a 512×512 drawing canvas and rasterised here (filled polygons, 4×4 supersampling for smooth edges),
+ * then encoded with node:zlib, so no image library is needed.
+ *
+ * Run with `node scripts/make-icons.ts` after changing the drawing; the output is committed.
  */
 import { deflateSync } from "node:zlib";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const OUT = path.resolve(import.meta.dirname, "..", "public", "icons");
-/** Drawing size; every coordinate below is on a 512×512 canvas. */
+/** Coordinate space of the path data in `PATHS`. */
+const SOURCE = 1024;
+/** Drawing size; the rasteriser works on a 512×512 canvas scaled down from `SOURCE`. */
 const CANVAS = 512;
-/** Corner radius of the regular icon's rounded square. */
+/** Corner radius of the regular icon's rounded square, on the drawing canvas. */
 const RADIUS = 112;
+/** Straight segments per quadratic curve; at 512 px each one spans about a pixel or less. */
+const CURVE_STEPS = 32;
 
 type Point = readonly [number, number];
 interface Shape {
   color: string;
   points: readonly Point[];
+  /** Bounding box [minX, minY, maxX, maxY], so the rasteriser skips the polygon test for samples outside it. */
+  box: readonly [number, number, number, number];
 }
 
-// Colours from the light theme tokens: --accent, a darker accent for the book's cover, --bg for the pages and
-// a mix of the two for the lines of text.
-const ACCENT = "#b5573b";
-const COVER = "#8a3f29";
-const PAGE = "#faf8f4";
-const INK = "#e3b7a7";
+const BACKGROUND = "#244638";
 
-/** A line of text on a page: a thin band following the page's top edge slope. */
-function line(x0: number, x1: number, y0: number, slope: number): Point[] {
-  const thickness = 9;
-  return [
-    [x0, y0],
-    [x1, y0 + (x1 - x0) * slope],
-    [x1, y0 + (x1 - x0) * slope + thickness],
-    [x0, y0 + thickness],
-  ];
-}
-
-/** Slope of the left page's top edge; the right page mirrors it. */
-const leftSlope = 22 / 148;
-const SHAPES: readonly Shape[] = [
-  // The cover, showing below and beside the pages.
+/** The design's paths in drawing order, using only the absolute commands M, L, H, V, Q and Z. */
+const PATHS: readonly { color: string; d: string }[] = [
+  // The book: spine, cover and page block, as three separate subpaths.
   {
-    color: COVER,
-    points: [
-      [84, 180],
-      [256, 206],
-      [428, 180],
-      [428, 350],
-      [256, 378],
-      [84, 350],
-    ],
+    color: "#f3ead8",
+    d:
+      "M 342,290 H 350 V 658 Q 307,665 298,701 V 344 Q 298,301 342,290 Z " +
+      "M 377,288 H 680 Q 726,288 726,334 V 648 H 377 Z " +
+      "M 373,678 H 726 Q 705,713 724,746 H 373 Q 338,746 338,712 Q 338,678 373,678 Z",
   },
+  // The bookmark tab hanging from the cover's top edge, drawn over the cover.
   {
-    color: PAGE,
-    points: [
-      [98, 166],
-      [246, 188],
-      [246, 356],
-      [98, 334],
-    ],
+    color: "#b5573b",
+    d: "M 550,288 H 667 V 488 Q 667,500 657,493 L 609,453 L 560,493 Q 550,501 550,488 Z",
   },
-  {
-    color: PAGE,
-    points: [
-      [266, 188],
-      [414, 166],
-      [414, 334],
-      [266, 356],
-    ],
-  },
-  ...[0, 1, 2, 3].map((n) => ({ color: INK, points: line(120, 224, 204 + n * 34, leftSlope) })),
-  // The right page's lines rise to the right, mirroring the left page's.
-  ...[0, 1, 2, 3].map((n) => ({ color: INK, points: line(288, 392, 220 + n * 34, -leftSlope) })),
 ];
+
+/**
+ * Converts SVG path data into one polygon per subpath, in drawing-canvas coordinates. Each quadratic curve is
+ * replaced by `CURVE_STEPS` points along it. The subpaths within each path here don't overlap, so filling each
+ * one on its own gives the same result as the SVG's nonzero fill rule.
+ */
+function polygons(d: string): Point[][] {
+  const tokens = d.match(/[A-Za-z]|-?\d*\.?\d+/g) ?? [];
+  const result: Point[][] = [];
+  let current: Point[] = [];
+  let x = 0;
+  let y = 0;
+  let at = 0;
+  const num = (): number => Number(tokens[at++]);
+  while (at < tokens.length) {
+    const command = tokens[at++];
+    switch (command) {
+      case "M":
+        if (current.length) result.push(current);
+        x = num();
+        y = num();
+        current = [[x, y]];
+        break;
+      case "L":
+        x = num();
+        y = num();
+        current.push([x, y]);
+        break;
+      case "H":
+        x = num();
+        current.push([x, y]);
+        break;
+      case "V":
+        y = num();
+        current.push([x, y]);
+        break;
+      case "Q": {
+        const cx = num();
+        const cy = num();
+        const ex = num();
+        const ey = num();
+        for (let step = 1; step <= CURVE_STEPS; step++) {
+          const t = step / CURVE_STEPS;
+          const u = 1 - t;
+          current.push([u * u * x + 2 * u * t * cx + t * t * ex, u * u * y + 2 * u * t * cy + t * t * ey]);
+        }
+        x = ex;
+        y = ey;
+        break;
+      }
+      case "Z":
+        // The polygon closes implicitly; the pen returns to the subpath's start.
+        if (current[0]) [x, y] = current[0];
+        break;
+      default:
+        throw new Error(`Unsupported path command ${String(command)}`);
+    }
+  }
+  if (current.length) result.push(current);
+  const scale = CANVAS / SOURCE;
+  return result.map((points) => points.map(([px, py]): Point => [px * scale, py * scale]));
+}
+
+const SHAPES: readonly Shape[] = PATHS.flatMap(({ color, d }) =>
+  polygons(d).map((points): Shape => {
+    const xs = points.map((p) => p[0]);
+    const ys = points.map((p) => p[1]);
+    return { color, points, box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)] };
+  }),
+);
+
+// Adaptive icon masks may crop anything outside the central circle of 80% of the width, so every point of the
+// motif must lie within it for the maskable icons to show it whole.
+for (const shape of SHAPES) {
+  for (const [px, py] of shape.points) {
+    if (Math.hypot(px - CANVAS / 2, py - CANVAS / 2) > CANVAS * 0.4)
+      throw new Error(`Point ${String(px)},${String(py)} lies outside the maskable safe zone`);
+  }
+}
 
 function hex(color: string): [number, number, number] {
   const value = Number.parseInt(color.slice(1), 16);
@@ -107,7 +159,7 @@ function render(size: number, rounded: boolean): Uint8Array {
   const pixels = new Uint8Array(size * size * 4);
   const samples = 4;
   const scale = CANVAS / size;
-  const background = hex(ACCENT);
+  const background = hex(BACKGROUND);
   const colors = SHAPES.map((shape) => hex(shape.color));
   for (let py = 0; py < size; py++) {
     for (let px = 0; px < size; px++) {
@@ -123,6 +175,8 @@ function render(size: number, rounded: boolean): Uint8Array {
           // Later shapes are drawn over earlier ones.
           let color = background;
           SHAPES.forEach((shape, index) => {
+            const [minX, minY, maxX, maxY] = shape.box;
+            if (x < minX || x > maxX || y < minY || y > maxY) return;
             if (inside(x, y, shape.points)) color = colors[index] ?? color;
           });
           r += color[0];
@@ -191,15 +245,13 @@ function png(size: number, pixels: Uint8Array): Uint8Array {
   return out;
 }
 
+/** The regular icon as a vector: the source paths on a rounded square, in the source's own coordinates. */
 function svg(): string {
-  const shapes = SHAPES.map(
-    (shape) =>
-      `  <polygon fill="${shape.color}" points="${shape.points.map((p) => p.join(",")).join(" ")}"/>`,
-  );
+  const radius = (RADIUS * SOURCE) / CANVAS;
   return [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${String(CANVAS)} ${String(CANVAS)}">`,
-    `  <rect width="${String(CANVAS)}" height="${String(CANVAS)}" rx="${String(RADIUS)}" fill="${ACCENT}"/>`,
-    ...shapes,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${String(SOURCE)} ${String(SOURCE)}">`,
+    `  <rect width="${String(SOURCE)}" height="${String(SOURCE)}" rx="${String(radius)}" fill="${BACKGROUND}"/>`,
+    ...PATHS.map(({ color, d }) => `  <path fill="${color}" d="${d}"/>`),
     "</svg>",
     "",
   ].join("\n");
