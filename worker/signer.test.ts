@@ -287,6 +287,22 @@ describe("signer mode", () => {
     expect((await call("/api/content/library.json")).status).toBe(200);
   });
 
+  it("never serves a cached URL to an assertion longer than the signer accepts", async () => {
+    expect((await call("/api/content/library.json")).status).toBe(200);
+    const long = await call("/api/content/library.json", { claims: { pad: "x".repeat(12 * 1024) } });
+    expect(long.status).toBe(503);
+    expect(bucketCalls).toHaveLength(1);
+  });
+
+  it("refuses a token whose header decodes to null", async () => {
+    const headers = new Headers({ "cf-access-jwt-assertion": `${b64("null")}.${b64("{}")}.AAAA` });
+    const res = await worker.fetch(
+      new Request("https://reader.example.test/api/content/library.json", { headers }),
+      env,
+    );
+    expect(res.status).toBe(401);
+  });
+
   it("logs only known signer error codes", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
     signer = () => Response.json({ error: "eyJsecret-fragment" }, { status: 401 });

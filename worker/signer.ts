@@ -15,6 +15,7 @@
  */
 import {
   MAX_AGE_SECONDS,
+  MAX_ASSERTION_CHARS,
   URL_LIFETIME_SECONDS,
   importChannelKey,
   signRequest,
@@ -69,9 +70,10 @@ const SIGNER_ERRORS = new Set([
  * Latest acceptable expiry, measured on the Worker's clock. The channel accepts a request whose timestamp is
  * up to `MAX_AGE_SECONDS` behind the signer's clock, so the signer may run that far ahead and its URL can
  * appear to last up to the URL lifetime plus that much. (A signer up to `MAX_FUTURE_SECONDS` behind makes
- * URLs look shorter, which the minimum below covers.)
+ * URLs look shorter, which the minimum below covers.) One more second covers the channel comparing whole
+ * seconds while both clocks keep their fractions.
  */
-const MAX_LIFETIME_MS = (URL_LIFETIME_SECONDS + MAX_AGE_SECONDS) * 1000;
+const MAX_LIFETIME_MS = (URL_LIFETIME_SECONDS + MAX_AGE_SECONDS + 1) * 1000;
 /** A URL must stay valid at least this long after it is received to be worth sending to S3. */
 const MIN_REMAINING_MS = 5 * 1000;
 
@@ -103,6 +105,11 @@ export async function signedUrl(
   op: SignerOp,
   assertion: string,
 ): Promise<SignedUrlResult> {
+  // An assertion the signer would refuse for its length never gets a URL, cached or new.
+  if (assertion.length > MAX_ASSERTION_CHARS) {
+    console.error("Signer: assertion too long");
+    return { ok: false };
+  }
   const id = cacheKey(config, key, op);
   const now = Date.now();
   const hit = cache.get(id);

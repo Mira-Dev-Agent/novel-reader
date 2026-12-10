@@ -28,6 +28,8 @@ export const MAX_FUTURE_SECONDS = 5;
 export const MAX_REQUEST_BYTES = 16 * 1024;
 /** Key IDs are short labels such as `k2026a`; they select a channel key but carry no secret. */
 export const KEY_ID_PATTERN = /^[A-Za-z0-9_-]{1,32}$/;
+/** Longest assertion the channel carries; Access assertions are about 1–2 KiB. */
+export const MAX_ASSERTION_CHARS = 12 * 1024;
 /** Lifetime of a presigned URL, in seconds. */
 export const URL_LIFETIME_SECONDS = 60;
 
@@ -150,7 +152,8 @@ export function parseSignRequest(body: unknown, now: number): SignRequest | null
   if (typeof keyId !== "string" || !KEY_ID_PATTERN.test(keyId)) return null;
   if (op !== "GET" && op !== "HEAD") return null;
   if (typeof key !== "string" || key.length === 0 || key.length > 512) return null;
-  if (typeof assertion !== "string" || assertion.length === 0 || assertion.length > 12 * 1024) return null;
+  if (typeof assertion !== "string" || assertion.length === 0 || assertion.length > MAX_ASSERTION_CHARS)
+    return null;
   if (typeof mac !== "string" || mac.length > 64) return null;
   if (typeof ts !== "number" || !Number.isSafeInteger(ts)) return null;
   const nowSeconds = Math.floor(now / 1000);

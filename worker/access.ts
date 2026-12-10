@@ -87,7 +87,10 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
   const [headerPart, payloadPart, signaturePart] = parts as [string, string, string];
   let header: { alg?: unknown; kid?: unknown };
   try {
-    header = decodeJwtJson(headerPart) as { alg?: unknown; kid?: unknown };
+    const decoded = decodeJwtJson(headerPart);
+    // A header that is valid JSON but not an object (e.g. `null`) is as malformed as one that isn't JSON.
+    if (typeof decoded !== "object" || decoded === null || Array.isArray(decoded)) return UNAUTHENTICATED;
+    header = decoded;
   } catch {
     return UNAUTHENTICATED;
   }

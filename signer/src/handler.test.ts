@@ -354,13 +354,20 @@ describe("assertion", () => {
         }),
     );
     const rotated = await token(goodClaims(), "k2");
+    const lookups = vi.spyOn(
+      deps.verifier as unknown as { signingKey: () => Promise<unknown> },
+      "signingKey",
+    );
     const pending = Promise.all([
       call(await event({ assertion: rotated })),
       call(await event({ assertion: rotated })),
     ]);
     await started;
-    // Lets the second request reach the in-flight refresh before it resolves.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Holds the fetch open until the second request has looked up its key: `signingKey` checks the cache and the
+    // running refresh synchronously when called, so by then it has joined the refresh rather than found a cache.
+    await vi.waitFor(() => {
+      expect(lookups).toHaveBeenCalledTimes(2);
+    });
     release();
     expect((await pending).map((r) => r.status)).toEqual([200, 200]);
     expect(certs).toHaveBeenCalledTimes(2);
