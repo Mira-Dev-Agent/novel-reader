@@ -2,7 +2,13 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
-import { CHECK_INTERVAL_MS, LAST_CHECK_KEY, checkDaily, resetAppUpdate } from "@/src/appUpdate/state.ts";
+import {
+  CHECK_INTERVAL_MS,
+  FAILED_RETRY_MS,
+  LAST_CHECK_KEY,
+  checkDaily,
+  resetAppUpdate,
+} from "@/src/appUpdate/state.ts";
 import {
   fakeAppServer,
   manifestFor,
@@ -19,8 +25,10 @@ import { store } from "@/src/state/store.ts";
 const t = strings("en");
 const APK_A = new Uint8Array([1, 2, 3, 4]);
 const APK_B = new Uint8Array([5, 6, 7, 8, 9]);
+const APK_C = new Uint8Array([3, 3, 3]);
 const A_110 = await manifestFor("1.1.0", APK_A);
 const B_120 = await manifestFor("1.2.0", APK_B);
+const C_100 = await manifestFor("1.0.0", APK_C);
 
 let server: FakeAppServer;
 let saved: string[];
@@ -91,9 +99,62 @@ describe("app update notice", () => {
     await checkDaily(now);
     await checkDaily(now + CHECK_INTERVAL_MS - 1);
     expect(appRequests()).toEqual(["/api/app/android/latest"]);
-    expect(localStorage.getItem(LAST_CHECK_KEY)).toBe(String(now));
+    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now, ok: true });
     await checkDaily(now + CHECK_INTERVAL_MS);
     expect(appRequests()).toHaveLength(2);
+  });
+
+  it("waits an hour after a failed check instead of retrying on every visit", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    const now = 1_800_000_000_000;
+    server.next.latest = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await checkDaily(now);
+    // The page becoming visible again soon after.
+    await checkDaily(now + 1000);
+    await checkDaily(now + FAILED_RETRY_MS - 1);
+    expect(appRequests()).toEqual(["/api/app/android/latest"]);
+    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({ at: now, ok: false });
+    await checkDaily(now + FAILED_RETRY_MS);
+    expect(appRequests()).toHaveLength(2);
+    expect(JSON.parse(localStorage.getItem(LAST_CHECK_KEY) ?? "null")).toEqual({
+      at: now + FAILED_RETRY_MS,
+      ok: true,
+    });
+  });
+
+  it("sends one request when load and visibility ask together", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    await Promise.all([checkDaily(), checkDaily(), checkDaily()]);
+    expect(appRequests()).toEqual(["/api/app/android/latest"]);
+  });
+
+  it("drops a background result that a check and Later overtook", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    renderApp();
+    await flush();
+    let answer: () => void = () => undefined;
+    server.next.latest = () =>
+      new Promise<Response>((resolve) => {
+        answer = () => {
+          resolve(Response.json(A_110));
+        };
+      });
+    const before = appRequests().length;
+    const daily = checkDaily();
+    await flush();
+    expect(appRequests()).toHaveLength(before + 1);
+    // The on-demand check answers first, and its prompt is put off with Later.
+    fireEvent.click(screen.getByRole("button", { name: t.checkForAppUpdate }));
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: t.later }));
+    expect(screen.queryByText(t.appUpdateTitle("1.1.0"))).toBeNull();
+    answer();
+    await act(() => daily);
+    await flush();
+    expect(screen.queryByText(t.appUpdateAvailable("1.1.0"))).toBeNull();
+    expect(screen.queryByText(t.appUpdateTitle("1.1.0"))).toBeNull();
   });
 
   it("doesn't check outside the app, or when the installed version is current", async () => {
@@ -156,6 +217,32 @@ describe("Settings app row", () => {
     fireEvent.click(screen.getByRole("button", { name: t.update }));
     await flush();
     expect(saved).toEqual(["library-1.2.0.apk"]);
+  });
+
+  it("reinstalls the installed version from Settings", async () => {
+    setAppHint({ version: "1.1.0", code: 10100 });
+    renderApp();
+    await flush();
+    fireEvent.click(screen.getByRole("button", { name: t.downloadApp("1.1.0") }));
+    await flush();
+    expect(saved).toEqual(["library-1.1.0.apk"]);
+  });
+
+  it("doesn't offer an older version that replaced the one Settings showed", async () => {
+    // Installed 1.1.0, Settings shows 1.2.0, then the release is rolled back to 1.0.0.
+    setAppHint({ version: "1.1.0", code: 10100 });
+    server.latest = B_120;
+    server.apk = APK_B;
+    renderApp();
+    await flush();
+    server.latest = C_100;
+    server.apk = APK_C;
+    fireEvent.click(screen.getByRole("button", { name: t.downloadApp("1.2.0") }));
+    await flush();
+    expect(saved).toEqual([]);
+    expect(screen.queryByText(t.appUpdateTitle("1.0.0"))).toBeNull();
+    expect(screen.getByText(t.appUpToDate)).toBeTruthy();
+    expect(appRequests().filter((path) => path.endsWith("/apk"))).toEqual([]);
   });
 
   it("shows the installed version and checks on demand inside the app", async () => {

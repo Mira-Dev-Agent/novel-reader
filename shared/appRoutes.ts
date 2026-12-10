@@ -6,7 +6,9 @@
  * Two literal routes, each mapped to one constant bucket key, so no request can name another object:
  * - `GET /api/app/android/latest`: `app/android/latest.json`, checked with `parseAppManifest` before it is
  *   served; a manifest that fails the check answers 502 instead of reaching the app.
- * - `GET /api/app/android/apk`: `app/android/Library.apk`, as an Android package with its size.
+ * - `GET /api/app/android/apk`: `app/android/Library.apk`, as an Android package with its size, only to a
+ *   script's same-origin `fetch` (see `isScriptFetch`). The app checks those bytes against the manifest before
+ *   saving them; a browser navigation to the route would save the file unchecked, so it is refused.
  * Both accept GET and HEAD only and send `Cache-Control: no-store`, so a replaced APK or manifest is never
  * answered from a cache. Any other path under `/api/app` answers 404. Callers run their own sign-in check
  * before handing a request here.
@@ -93,6 +95,27 @@ async function serveLatest(head: boolean, read: ObjectReader): Promise<Response>
   return json(200, manifest.value, head);
 }
 
+/**
+ * Whether a request is a script's same-origin `fetch`, judged by the Fetch Metadata headers browsers send:
+ * - `Sec-Fetch-Mode: navigate` (or the older `nested-navigate`) is an address-bar visit, a link, a form or a
+ *   frame load, `<a download>` included; the browser hands such an answer straight to its download, which
+ *   would save whatever the bucket holds without the app's size and checksum check;
+ * - `Sec-Fetch-Dest` other than `empty` is a load as a document, frame, embed or other subresource, which can
+ *   end in a download as well;
+ * - `Sec-Fetch-Site` other than `same-origin` is a request started by another site.
+ * A missing header doesn't count against the request: clients outside a browser (and browsers too old to send
+ * Fetch Metadata) send none, and they read the response as bytes rather than handing it to an installer.
+ */
+function isScriptFetch(headers: Headers): boolean {
+  const mode = headers.get("sec-fetch-mode");
+  const dest = headers.get("sec-fetch-dest");
+  const site = headers.get("sec-fetch-site");
+  if (mode === "navigate" || mode === "nested-navigate") return false;
+  if (dest !== null && dest !== "empty") return false;
+  if (site !== null && site !== "same-origin") return false;
+  return true;
+}
+
 async function serveApk(head: boolean, read: ObjectReader): Promise<Response> {
   const found = await read(APP_APK_KEY, head ? "HEAD" : "GET");
   if (found.kind === "missing") return json(404, { error: "not_found" }, head);
@@ -101,8 +124,6 @@ async function serveApk(head: boolean, read: ObjectReader): Promise<Response> {
     "content-type": "application/vnd.android.package-archive",
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
-    // Opening the route directly saves the file instead of showing it.
-    "content-disposition": 'attachment; filename="Library.apk"',
   });
   if (found.size !== null) headers.set("content-length", String(found.size));
   return new Response(head ? null : found.body, { status: 200, headers });
@@ -110,17 +131,22 @@ async function serveApk(head: boolean, read: ObjectReader): Promise<Response> {
 
 /**
  * Answers an app download route, or returns null when `path` isn't under `/api/app/`, so the caller can try
- * its other routes. A reader that throws answers 502, as an unreachable store would.
+ * its other routes. `headers` are the request's; the APK route reads their Fetch Metadata. A reader that
+ * throws answers 502, as an unreachable store would.
  */
 export async function handleAppRoute(
   method: string,
   path: string,
+  headers: Headers,
   read: ObjectReader,
 ): Promise<Response | null> {
   if (path !== "/api/app" && !path.startsWith(APP_ROUTE_PREFIX)) return null;
   if (path !== APP_LATEST_PATH && path !== APP_APK_PATH) return json(404, { error: "not_found" });
   if (method !== "GET" && method !== "HEAD") return json(405, { error: "method_not_allowed" });
   const head = method === "HEAD";
+  // Refused before the object is read, so a navigation never opens the APK. The error isn't `forbidden`,
+  // which the app reads as the owner denial: this refusal says nothing about the account.
+  if (path === APP_APK_PATH && !isScriptFetch(headers)) return json(403, { error: "fetch_only" }, head);
   try {
     return path === APP_LATEST_PATH ? await serveLatest(head, read) : await serveApk(head, read);
   } catch {

@@ -88,7 +88,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     }
     return serveContent(key, request, s3Config(env));
   }
-  const app = await handleAppRoute(request.method, path, s3AppReader(s3Config(env)));
+  const app = await handleAppRoute(request.method, path, request.headers, s3AppReader(s3Config(env)));
   if (app) return app;
 
   // One state object holds the single owner's reading state.

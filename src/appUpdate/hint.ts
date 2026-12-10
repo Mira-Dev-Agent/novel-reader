@@ -26,7 +26,7 @@ export const APP_HINT_KEY = "novel-reader-app-hint";
 /** The launch URL's query parameter that carries the app's version. */
 export const APP_QUERY = "app";
 /** An Android package name: dot-separated Java identifiers, at least two parts. */
-const PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(?:.[A-Za-z][A-Za-z0-9_]*)+$/;
+const PACKAGE_PATTERN = /^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/;
 /** The version a referrer-only launch means: the one app release that sends no `?app=`. */
 export const REFERRER_ONLY_VERSION = "1.0.0";
 

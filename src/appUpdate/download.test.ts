@@ -74,7 +74,7 @@ describe("verified app download", () => {
 
   it("drops an offer that is no longer newer than the installed app", async () => {
     const outcome = await runUpdate(A_110, 10100, deps());
-    expect(outcome).toEqual({ kind: "dropped" });
+    expect(outcome).toEqual({ kind: "dropped", manifest: A_110 });
     expect(server.requests).toEqual(["/api/app/android/latest"]);
   });
 
@@ -142,8 +142,176 @@ describe("verified app download", () => {
       };
       const outcome = await runUpdate(A_110, INSTALLED_1_0_0, deps());
       await settle();
-      expect(outcome).toEqual({ kind: "dropped" });
+      expect(outcome).toEqual({ kind: "dropped", manifest: C_100 });
       expect(saved).toEqual([]);
+    });
+  });
+
+  describe("a reinstall of the version shown", () => {
+    it("downloads the version shown even when it is the installed one", async () => {
+      const outcome = await runUpdate(A_110, 10100, deps(), { reinstall: true });
+      await settle();
+      expect(outcome).toEqual({ kind: "saved", manifest: A_110 });
+      expect(saved).toEqual([{ name: "library-1.1.0.apk", bytes: APK_A }]);
+    });
+
+    it("judges a version published meanwhile against the installed one", async () => {
+      // Installed 1.1.0, Settings showed 1.2.0, and the release was rolled back to 1.0.0.
+      server.latest = C_100;
+      server.apk = APK_C;
+      const outcome = await runUpdate(B_120, 10100, deps(), { reinstall: true });
+      expect(outcome).toEqual({ kind: "dropped", manifest: C_100 });
+      expect(server.requests).toEqual(["/api/app/android/latest"]);
+    });
+
+    it("still asks again for a newer version published meanwhile", async () => {
+      server.latest = B_120;
+      const outcome = await runUpdate(A_110, 10100, deps(), { reinstall: true });
+      expect(outcome).toEqual({ kind: "reprompt", manifest: B_120 });
+    });
+  });
+
+  describe("an APK body longer than announced", () => {
+    it("cancels a body without a length once it passes the manifest size, without hashing", async () => {
+      let pulled = 0;
+      let cancelled = 0;
+      const digest = vi.spyOn(crypto.subtle, "digest");
+      // No content-length, and more bytes than the manifest announces, forever.
+      const endless = () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: (controller) => {
+              pulled += 1;
+              controller.enqueue(new Uint8Array(3));
+            },
+            cancel: () => {
+              cancelled += 1;
+            },
+          }),
+        );
+      server.next.apk = endless;
+      server.afterApk = () => {
+        server.next.apk = endless;
+        server.afterApk = null;
+      };
+      await expect(runUpdate(A_110, INSTALLED_1_0_0, deps())).rejects.toMatchObject({ kind: "mismatch" });
+      await settle();
+      // Both attempts (the first and its one retry) were cancelled.
+      expect(cancelled).toBe(2);
+      // A_110 announces 5 bytes, so the second 3-byte chunk crosses it; the stream may pull one chunk ahead.
+      expect(pulled).toBeLessThanOrEqual(6);
+      expect(digest).not.toHaveBeenCalled();
+      expect(saved).toEqual([]);
+    });
+
+    it("refuses a short body without a length", async () => {
+      server.next.apk = () => new Response(APK_A.slice(0, 3));
+      server.afterApk = () => {
+        server.next.apk = () => new Response(APK_A.slice(0, 3));
+        server.afterApk = null;
+      };
+      await expect(runUpdate(A_110, INSTALLED_1_0_0, deps())).rejects.toMatchObject({ kind: "mismatch" });
+    });
+
+    it("accepts a complete body without a length", async () => {
+      server.next.apk = () => new Response(APK_A.slice());
+      const outcome = await runUpdate(A_110, INSTALLED_1_0_0, deps());
+      await settle();
+      expect(outcome).toEqual({ kind: "saved", manifest: A_110 });
+      expect(saved).toEqual([{ name: "library-1.1.0.apk", bytes: APK_A }]);
+    });
+  });
+
+  describe("an owner denial during the update", () => {
+    /** An APK answer whose body arrives only when the test sends it. */
+    function pausedApk(bytes: Uint8Array) {
+      let send: () => void = () => undefined;
+      let requested: () => void = () => undefined;
+      const asked = new Promise<void>((resolve) => {
+        requested = resolve;
+      });
+      server.next.apk = () => {
+        requested();
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start: (controller) => {
+              send = () => {
+                try {
+                  controller.enqueue(bytes.slice());
+                  controller.close();
+                } catch {
+                  // The stream was cancelled already.
+                }
+              };
+            },
+          }),
+          { headers: { "content-length": String(bytes.byteLength) } },
+        );
+      };
+      return {
+        asked,
+        send: () => {
+          send();
+        },
+      };
+    }
+
+    it("saves nothing when the denial lands while the APK downloads", async () => {
+      const apk = pausedApk(APK_A);
+      const running = runUpdate(A_110, INSTALLED_1_0_0, deps());
+      await apk.asked;
+      await getDenial().reportDenied();
+      apk.send();
+      await expect(running).rejects.toMatchObject({ kind: "denied" });
+      await settle();
+      expect(saved).toEqual([]);
+      expect(server.requests).toEqual(["/api/app/android/latest", "/api/app/android/apk"]);
+    });
+
+    it("doesn't retry a mismatch that completes after the denial", async () => {
+      // These bytes mismatch, which would otherwise re-read the manifest and download again.
+      const apk = pausedApk(new Uint8Array([9, 9, 9, 9, 9]));
+      const running = runUpdate(A_110, INSTALLED_1_0_0, deps());
+      await apk.asked;
+      await getDenial().reportDenied();
+      apk.send();
+      await expect(running).rejects.toMatchObject({ kind: "denied" });
+      await settle();
+      expect(saved).toEqual([]);
+      expect(server.requests).toEqual(["/api/app/android/latest", "/api/app/android/apk"]);
+    });
+
+    it("saves nothing when the denial lands while the bytes are verified", async () => {
+      const running = runUpdate(A_110, INSTALLED_1_0_0, {
+        ...deps(),
+        onPhase: (phase) => {
+          phases.push(phase);
+          if (phase === "verifying") void getDenial().reportDenied();
+        },
+      });
+      await expect(running).rejects.toMatchObject({ kind: "denied" });
+      await settle();
+      expect(saved).toEqual([]);
+    });
+
+    it("saves nothing when a denial was recorded and cleared again meanwhile", async () => {
+      const apk = pausedApk(APK_A);
+      const running = runUpdate(A_110, INSTALLED_1_0_0, deps());
+      await apk.asked;
+      const denial = getDenial();
+      await denial.reportDenied();
+      await denial.confirmAuthorised(denial.stamp());
+      expect(denial.isDenied()).toBe(false);
+      apk.send();
+      await expect(running).rejects.toMatchObject({ kind: "denied" });
+      await settle();
+      expect(saved).toEqual([]);
+    });
+
+    it("doesn't start while the account is refused", async () => {
+      await getDenial().reportDenied();
+      await expect(runUpdate(A_110, INSTALLED_1_0_0, deps())).rejects.toMatchObject({ kind: "denied" });
+      expect(server.requests).toEqual([]);
     });
   });
 

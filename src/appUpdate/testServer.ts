@@ -26,8 +26,8 @@ export const opaqueRedirect = (): Response =>
 export interface FakeAppServer {
   latest: AppManifest | null;
   apk: Uint8Array | null;
-  /** When set, answers the next request to that route instead, then clears itself. */
-  next: { latest?: () => Response; apk?: () => Response };
+  /** When set, answers the next request to that route instead (possibly later), then clears itself. */
+  next: { latest?: () => Response | Promise<Response>; apk?: () => Response | Promise<Response> };
   /** Called after each APK request is answered, so a test can replace files between requests. */
   afterApk: (() => void) | null;
   requests: string[];

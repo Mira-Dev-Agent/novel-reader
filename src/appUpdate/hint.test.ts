@@ -84,9 +84,21 @@ describe("app launch hint", () => {
   });
 
   it("ignores referrers when no valid package name is configured", () => {
-    for (const androidPackage of [undefined, "", "reader", "test..reader"]) {
-      const s = sources("https://r.example.test/", REFERRER);
-      expect(detectAppHint({ ...s.src, androidPackage })).toBeNull();
+    expect(
+      detectAppHint({ ...sources("https://r.example.test/", REFERRER).src, androidPackage: undefined }),
+    ).toBeNull();
+    // Each malformed name is tested with its own referrer, so only the name check can refuse it. "test-reader"
+    // and "test/reader" separate their parts with something other than a dot.
+    for (const androidPackage of [
+      "",
+      "reader",
+      "test..reader",
+      "test-reader",
+      "test/reader",
+      "1test.reader",
+    ]) {
+      const s = sources("https://r.example.test/", `android-app://${androidPackage}/`);
+      expect(detectAppHint({ ...s.src, androidPackage }), androidPackage).toBeNull();
     }
   });
 

@@ -1,15 +1,13 @@
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { Readable } from "node:stream";
-import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import { build, runnerImport, type Connect } from "vite";
 import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
 import type * as AppRoutes from "@/shared/appRoutes.ts";
 import type * as Content from "@/shared/content.ts";
+import { folderReader, sendResponse, webHeaders } from "./scripts/preview-app.ts";
 
 const here = (p: string) => path.resolve(import.meta.dirname, p);
 /** Project imports use `@/` (the repository root) instead of relative paths; mirrors `paths` in tsconfig.base.json. */
@@ -28,7 +26,8 @@ const alias = [{ find: /^@\//, replacement: here(".") + "/" }];
  * `/api/app/...` runs the Worker's own app download handlers (shared/appRoutes.ts) with a reader for a local
  * folder laid out like the bucket (`app/android/latest.json`, `app/android/Library.apk`), named by
  * `NOVEL_READER_APP_DIR`; without it both routes answer 404. The handlers only ever ask for their two fixed
- * keys, so no request can read another file.
+ * keys, and the folder reader (scripts/preview-app.ts) refuses links that lead out of the folder, so no
+ * request can read another file.
  *
  * The key check and the app handlers are loaded through Vite (`ssrLoadModule` on the dev server,
  * `runnerImport` for preview) rather than imported here: the config file is bundled before any alias exists,
@@ -69,6 +68,7 @@ function localContent(): Plugin {
             modules.handleAppRoute(
               req.method ?? "GET",
               pathname,
+              webHeaders(req.headers),
               folderReader(process.env.NOVEL_READER_APP_DIR),
             ),
           )
@@ -144,48 +144,6 @@ function localContent(): Plugin {
       );
     },
   };
-}
-
-/**
- * Object reader for the app download routes over a local folder laid out like the bucket: a key's slash
- * separated parts are joined under `root`. Without a folder every object is missing.
- */
-function folderReader(root: string | undefined): AppRoutes.ObjectReader {
-  return async (key, method) => {
-    if (!root) return { kind: "missing" };
-    const file = path.join(root, ...key.split("/"));
-    try {
-      const info = await stat(file);
-      if (!info.isFile()) return { kind: "missing" };
-      // Node's web stream type is structurally the DOM one the handlers expect; the libraries name them apart.
-      const body =
-        method === "HEAD"
-          ? null
-          : (Readable.toWeb(createReadStream(file)) as unknown as ReadableStream<Uint8Array>);
-      return { kind: "found", body, size: info.size };
-    } catch {
-      return { kind: "missing" };
-    }
-  };
-}
-
-/** Writes a web `Response` to a Node server response, streaming the body. */
-async function sendResponse(res: ServerResponse, response: Response): Promise<void> {
-  res.statusCode = response.status;
-  response.headers.forEach((value, name) => {
-    res.setHeader(name, value);
-  });
-  if (!response.body) {
-    res.end();
-    return;
-  }
-  const body = Readable.fromWeb(response.body as unknown as NodeReadableStream<Uint8Array>);
-  await new Promise<void>((resolve, reject) => {
-    body.on("error", reject);
-    res.on("finish", resolve);
-    res.on("close", resolve);
-    body.pipe(res);
-  });
 }
 
 /** Every file under `dir`, as paths relative to it with forward slashes. */
@@ -289,7 +247,7 @@ export default defineConfig({
   test: {
     // Worker tests run in Node; app tests opt into jsdom per file with a `@vitest-environment jsdom` comment.
     environment: "node",
-    include: ["src/**/*.test.{ts,tsx}", "worker/**/*.test.ts", "shared/**/*.test.ts"],
+    include: ["src/**/*.test.{ts,tsx}", "worker/**/*.test.ts", "shared/**/*.test.ts", "scripts/**/*.test.ts"],
     // The Workers runtime module doesn't exist in Node; tests use a stand-in base class.
     alias: { "cloudflare:workers": here("worker/test-runtime.ts") },
   },

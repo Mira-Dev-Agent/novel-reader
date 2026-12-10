@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { fakeAppServer, manifestFor, type FakeAppServer } from "@/src/appUpdate/testServer.ts";
+import { memoryLocks } from "@/src/offline/locks.ts";
+
+/*
+ * Two tabs of the reader share localStorage and the origin's Web Locks but nothing else. Each tab here is a
+ * fresh copy of the update modules (vi.resetModules), so their in-page guards are separate, while both see
+ * the same localStorage and one lock manager standing in for `navigator.locks`.
+ */
+
+const A_110 = await manifestFor("1.1.0", new Uint8Array([1, 2, 3, 4]));
+let server: FakeAppServer;
+
+async function openTab() {
+  vi.resetModules();
+  const hint = await import("@/src/appUpdate/hint.ts");
+  const denial = await import("@/src/state/denial.ts");
+  const state = await import("@/src/appUpdate/state.ts");
+  hint.setAppHint({ version: "1.0.0", code: 10000 });
+  denial.setDenial(new denial.Denial(denial.memoryDenialBackend()));
+  state.resetAppUpdate(() => undefined);
+  return state;
+}
+
+const latestRequests = () => server.requests.filter((path) => path === "/api/app/android/latest");
+
+beforeEach(() => {
+  localStorage.clear();
+  const locks = memoryLocks();
+  Object.defineProperty(navigator, "locks", {
+    configurable: true,
+    value: {
+      request: (name: string, task: () => Promise<unknown>) => locks.request(name, task),
+      query: () => Promise.resolve({ held: [], pending: [] }),
+    },
+  });
+  server = fakeAppServer(A_110, null);
+  vi.stubGlobal("fetch", server.fetch);
+  vi.spyOn(console, "warn").mockImplementation(() => undefined);
+});
+afterEach(() => {
+  Reflect.deleteProperty(navigator, "locks");
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("daily app update check across tabs", () => {
+  it("sends one request when two tabs check at the same time", async () => {
+    const first = await openTab();
+    const second = await openTab();
+    const now = 1_800_000_000_000;
+    await Promise.all([first.checkDaily(now), second.checkDaily(now)]);
+    expect(latestRequests()).toHaveLength(1);
+    expect(JSON.parse(localStorage.getItem(first.LAST_CHECK_KEY) ?? "null")).toEqual({ at: now, ok: true });
+  });
+
+  it("doesn't start a second request while another tab's check is still out", async () => {
+    const first = await openTab();
+    const second = await openTab();
+    const now = 1_800_000_000_000;
+    let answer: () => void = () => undefined;
+    server.next.latest = () =>
+      new Promise<Response>((resolve) => {
+        answer = () => {
+          resolve(Response.json(A_110));
+        };
+      });
+    const running = first.checkDaily(now);
+    await vi.waitFor(() => {
+      expect(latestRequests()).toHaveLength(1);
+    });
+    await second.checkDaily(now + 1000);
+    answer();
+    await running;
+    expect(latestRequests()).toHaveLength(1);
+  });
+
+  it("keeps a failed attempt's back-off for every tab", async () => {
+    const first = await openTab();
+    const second = await openTab();
+    const now = 1_800_000_000_000;
+    server.next.latest = () => Response.json({ error: "upstream_unavailable" }, { status: 502 });
+    await first.checkDaily(now);
+    await second.checkDaily(now + 1000);
+    expect(latestRequests()).toHaveLength(1);
+    await second.checkDaily(now + first.FAILED_RETRY_MS);
+    expect(latestRequests()).toHaveLength(2);
+  });
+});

@@ -471,6 +471,60 @@ describe("Android app download routes", () => {
     expect(s3Requests[1]?.method).toBe("HEAD");
   });
 
+  it("serves the APK to the updater's same-origin fetch, never as an attachment", async () => {
+    serveBucket(null);
+    const fetchHeaders = {
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "sec-fetch-site": "same-origin",
+    };
+    for (const method of ["GET", "HEAD"]) {
+      const res = await call("/api/app/android/apk", { method, headers: fetchHeaders });
+      expect(res.status, method).toBe(200);
+      expect(res.headers.get("content-disposition"), method).toBeNull();
+    }
+    const sameOriginMode = await call("/api/app/android/apk", {
+      headers: { ...fetchHeaders, "sec-fetch-mode": "same-origin" },
+    });
+    expect(new Uint8Array(await sameOriginMode.arrayBuffer())).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(s3Requests).toHaveLength(3);
+  });
+
+  it.each([
+    [
+      "an address-bar visit",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "none" },
+    ],
+    [
+      "a link",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "document", "sec-fetch-site": "same-origin" },
+    ],
+    [
+      "a download link",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "empty", "sec-fetch-site": "same-origin" },
+    ],
+    [
+      "a frame",
+      { "sec-fetch-mode": "navigate", "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" },
+    ],
+    ["an embed", { "sec-fetch-mode": "no-cors", "sec-fetch-dest": "embed", "sec-fetch-site": "same-origin" }],
+    [
+      "another site's fetch",
+      { "sec-fetch-mode": "cors", "sec-fetch-dest": "empty", "sec-fetch-site": "cross-site" },
+    ],
+  ])("refuses %s to the APK before reading the bucket", async (_name, headers) => {
+    serveBucket(JSON.stringify(manifest));
+    for (const method of ["GET", "HEAD"]) {
+      const res = await call("/api/app/android/apk", { method, headers });
+      expect(res.status).toBe(403);
+      expect(res.headers.get("content-type")).toMatch(/^application\/json/);
+      if (method === "GET") expect(await res.json()).toEqual({ error: "fetch_only" });
+    }
+    // The manifest is plain data and stays readable however it is opened.
+    expect((await call("/api/app/android/latest", { headers })).status).toBe(200);
+    expect(s3Requests.map((r) => r.url)).toEqual([`${BUCKET_URL}/app/android/latest.json`]);
+  });
+
   it("answers other paths under /api/app with 404 and never asks the bucket", async () => {
     serveBucket(JSON.stringify(manifest));
     for (const path of [
