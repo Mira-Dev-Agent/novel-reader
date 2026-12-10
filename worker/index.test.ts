@@ -133,6 +133,55 @@ describe("routing", () => {
   });
 });
 
+describe("Android asset links", () => {
+  const PACKAGE = "test.example.reader";
+  const FP_A = Array.from({ length: 32 }, (_, i) => i.toString(16).padStart(2, "0")).join(":");
+  const FP_B = Array.from({ length: 32 }, () => "AB").join(":");
+  const get = (path = "/.well-known/assetlinks.json", method = "GET") =>
+    worker.fetch(new Request(`https://reader.example.test${path}`, { method }), env);
+
+  it("answers 404 until the package and fingerprints are set", async () => {
+    expect((await get()).status).toBe(404);
+    env.ASSETLINKS_PACKAGE = PACKAGE;
+    expect((await get()).status).toBe(404);
+    env.ASSETLINKS_FINGERPRINTS = "not-a-fingerprint";
+    expect((await get()).status).toBe(404);
+  });
+
+  it("serves the statement as JSON without a token, with every valid fingerprint upper-cased", async () => {
+    env.ASSETLINKS_PACKAGE = PACKAGE;
+    env.ASSETLINKS_FINGERPRINTS = ` ${FP_A} , ${FP_B},bad`;
+    const res = await get();
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("application/json");
+    expect(res.headers.get("cache-control")).toBe("public, max-age=300");
+    expect(await res.json()).toEqual([
+      {
+        relation: ["delegate_permission/common.handle_all_urls"],
+        target: {
+          namespace: "android_app",
+          package_name: PACKAGE,
+          sha256_cert_fingerprints: [FP_A.toUpperCase(), FP_B],
+        },
+      },
+    ]);
+    const head = await get(undefined, "HEAD");
+    expect(head.status).toBe(200);
+    expect(await head.text()).toBe("");
+    expect((await get(undefined, "POST")).status).toBe(405);
+  });
+
+  it("never serves the app or anything else under the path", async () => {
+    env.ASSETLINKS_PACKAGE = PACKAGE;
+    env.ASSETLINKS_FINGERPRINTS = FP_B;
+    for (const path of ["/.well-known/assetlinks.json/x", "/.well-known/assetlinks.json/"]) {
+      const res = await get(path);
+      expect(res.status).toBe(404);
+      expect(await res.text()).not.toBe("app shell");
+    }
+  });
+});
+
 describe("Access check", () => {
   it.each([
     ["no token", null],

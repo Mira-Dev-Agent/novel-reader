@@ -2,14 +2,15 @@
  * Cloudflare Worker entry point.
  *
  * Static assets (the built app) are served by the Workers assets layer with single-page-app fallback;
- * `run_worker_first` in wrangler.jsonc sends every `/api` path and the access-denied page here first, so they
- * never fall through to the app shell.
+ * `run_worker_first` in wrangler.jsonc sends every `/api` path, the access-denied page and the Android asset
+ * links file here first, so they never fall through to the app shell.
  *
  * API routes, all behind the Access token check in access.ts:
  * - `GET /api/content/<key>`: content files from the private bucket (content.ts);
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
 import { verifyAccess } from "@/worker/access.ts";
+import { ASSETLINKS_PATH, serveAssetLinks } from "@/worker/assetlinks.ts";
 import { serveContent } from "@/worker/content.ts";
 import { deniedPage } from "@/worker/denied.ts";
 import { json } from "@/worker/http.ts";
@@ -30,6 +31,10 @@ export interface Env {
   S3_SECRET_ACCESS_KEY: string;
   S3_BUCKET: string;
   S3_REGION: string;
+  /** Android package name for the asset links file; unset answers 404 (see assetlinks.ts). */
+  ASSETLINKS_PACKAGE?: string;
+  /** Comma-separated SHA-256 signing certificate fingerprints for the asset links file. */
+  ASSETLINKS_FINGERPRINTS?: string;
 }
 
 export { json };
@@ -75,6 +80,13 @@ export default {
     if (url.pathname === DENIED_PATH) return deniedPage();
     // Paths under the denied page share its Access bypass, so they must never reach the app shell.
     if (url.pathname.startsWith(`${DENIED_PATH}/`)) return new Response("Not found", { status: 404 });
+    if (url.pathname === ASSETLINKS_PATH)
+      return serveAssetLinks(request, {
+        packageName: env.ASSETLINKS_PACKAGE,
+        fingerprints: env.ASSETLINKS_FINGERPRINTS,
+      });
+    // Paths under the asset links file share its Access bypass, so they never reach the app shell either.
+    if (url.pathname.startsWith(`${ASSETLINKS_PATH}/`)) return new Response("Not found", { status: 404 });
     if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
       try {
         return await handleApi(request, url, env);
