@@ -4,9 +4,10 @@ name: Deploy
 # DEPLOY_ENABLED is "true" and the "production" environment holds CLOUDFLARE_API_TOKEN and
 # CLOUDFLARE_ACCOUNT_ID (a token limited to Workers Scripts edit on this account).
 #
-# The "production" environment variable ACCESS_TEAM_ORIGIN (the Access team origin, `https://<team>...`) is
-# written into the built _headers, so the app may frame its sign-in renewal page through Access. Without it
-# the app ships with `frame-src 'self'` and an expired sign-in always needs "Sign in again".
+# The "production" environment secret ACCESS_TEAM_ORIGIN (the Access team origin, `https://<team>...`) is
+# written into the built _headers, so the app may frame its sign-in renewal page through Access. It is a
+# secret, not a variable, so the runner masks it in the public run log; nothing here prints it. Without it the
+# app ships with `frame-src 'self'` and an expired sign-in always needs "Sign in again".
 on:
   push:
     branches: [main]
@@ -53,7 +54,7 @@ jobs:
       - run: npm run build
         env:
           VITE_ANDROID_PACKAGE: ${{ secrets.ANDROID_PACKAGE }}
-          ACCESS_TEAM_ORIGIN: ${{ vars.ACCESS_TEAM_ORIGIN }}
+          ACCESS_TEAM_ORIGIN: ${{ secrets.ACCESS_TEAM_ORIGIN }}
       # Reports whether the team origin made it into the policy, without printing the origin.
       - name: Check the shell's frame-src
         run: |

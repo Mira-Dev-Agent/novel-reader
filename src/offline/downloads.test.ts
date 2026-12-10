@@ -266,6 +266,70 @@ describe("DownloadManager", () => {
     expect(fetched.some((f) => f.startsWith("1."))).toBe(false);
   });
 
+  it("starts a job again whose expiry stop was still finishing a sibling's write when the session was renewed", async () => {
+    const state = { expired: true };
+    const { manager, db, settled } = setup((id) =>
+      state.expired && id === "2"
+        ? Promise.reject(new ContentError("session", "expired"))
+        : Promise.resolve({ ok: true }),
+    );
+    // Chapter 1's database write is held open across the expiry and the renewal.
+    let releasePut: () => void = () => undefined;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    const put = db.putChapter.bind(db);
+    let held = false;
+    vi.spyOn(db, "putChapter").mockImplementation(async (...args) => {
+      if (!held) {
+        held = true;
+        await putGate;
+      }
+      return put(...args);
+    });
+    const novel = manifest(["1", "2", "3"].map((id) => chapter(id)));
+    await manager.download(novel, ["1", "2", "3"]);
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job?.error).toBe("session");
+    });
+    expect(manager.get("novel").job?.running).toBe(true);
+    state.expired = false;
+    manager.resumeSessionStops();
+    releasePut();
+    await vi.waitFor(() => {
+      expect(manager.get("novel").stored.size).toBe(3);
+    });
+    expect((await settled()).job).toBeNull();
+  });
+
+  it("doesn't restart a job cancelled while it was finishing an expiry stop, even after a renewal", async () => {
+    const { manager, db, settled, fetched } = setup((id) =>
+      id === "2" ? Promise.reject(new ContentError("session", "expired")) : Promise.resolve({ ok: true }),
+    );
+    let releasePut: () => void = () => undefined;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    const put = db.putChapter.bind(db);
+    vi.spyOn(db, "putChapter").mockImplementation(async (...args) => {
+      await putGate;
+      return put(...args);
+    });
+    const novel = manifest(["1", "2", "3"].map((id) => chapter(id)));
+    await manager.download(novel, ["1", "2", "3"]);
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job?.error).toBe("session");
+    });
+    manager.resumeSessionStops();
+    manager.cancel("novel");
+    fetched.length = 0;
+    releasePut();
+    await settled();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(fetched).toEqual([]);
+    expect(manager.get("novel").job).toBeNull();
+  });
+
   it("leaves cancelled and dismissed jobs, and jobs stopped for other reasons, alone after a renewal", async () => {
     const reasons = { now: "session" as "session" | "offline" };
     const { manager, settled, fetched } = setup(() => Promise.reject(new ContentError(reasons.now, "stop")));

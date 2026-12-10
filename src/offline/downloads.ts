@@ -161,6 +161,8 @@ interface Job {
   epoch: number;
   /** The manifest the job downloads from, so a job stopped by an expired session can be resumed; null if it never ran. */
   novel: NovelManifest | null;
+  /** `DownloadManager.sessionRenewals` when the job stopped on an expired session. */
+  sessionRenewals: number;
 }
 
 /** A download request until its setup ends; cancelled by a stop (this tab's delete, or another tab's). */
@@ -241,6 +243,8 @@ export class DownloadManager {
   private readonly runs = new Map<string, Set<Promise<void>>>();
   /** Novels whose first read was running when another tab changed them; read again once it ends. */
   private readonly staleLoads = new Set<string>();
+  /** How many sign-in renewals this tab has been told of (`resumeSessionStops`). */
+  private sessionRenewals = 0;
 
   constructor(private readonly options: DownloadOptions) {
     this.concurrency = options.concurrency ?? 3;
@@ -527,6 +531,7 @@ export class DownloadManager {
       running: true,
       epoch,
       novel,
+      sessionRenewals: this.sessionRenewals,
     };
     state.job = job;
     this.emit(slug);
@@ -676,6 +681,8 @@ export class DownloadManager {
           const stop = stopReason(error);
           if (stop) {
             job.error = stop;
+            // The renewals counted so far; one counted after this stop is a reason to start the job again.
+            if (stop === "session") job.sessionRenewals = this.sessionRenewals;
             job.controller.abort();
           } else {
             console.warn(`Couldn't download ${slug}/${id}`, error);
@@ -698,6 +705,13 @@ export class DownloadManager {
       if (job.error === null && job.failed.size > 0) job.error = "failed";
       // A finished job leaves nothing to show; a cancelled one was already removed by cancel().
       if (job.error === null) state.job = null;
+      // Stopped by an expired session that was renewed while a sibling worker was still finishing (a write
+      // still open), so `resumeSessionStops` passed it over as running. It is resumed now. A job cancelled or
+      // deleted meanwhile is no longer `state.job` and never gets here, and `download` re-checks the epoch.
+      else if (this.resumable(job) && job.sessionRenewals !== this.sessionRenewals) {
+        this.resume(slug, state, job);
+        return;
+      }
       if (state.files.size === 0) void this.tidyAfterJob(slug, state);
     }
     this.emit(slug);
@@ -810,15 +824,30 @@ export class DownloadManager {
    * and stays gone, a chapter skipped meanwhile left `requested`, and `download` leaves out chapters stored
    * since (in this tab or another). The stopped job's error is cleared first: the session problem it shows
    * is over, and a request that finds nothing left to fetch starts no job to replace it.
+   *
+   * Each call counts as a renewal (`sessionRenewals`). A job that has already stopped on the expiry but whose
+   * workers are still finishing is skipped here; `run` compares the count when they have finished and resumes
+   * it then.
    */
   resumeSessionStops(): void {
+    this.sessionRenewals += 1;
     for (const [slug, state] of this.novels) {
       const job = state.job;
-      if (job?.running !== false || job.error !== "session" || job.novel === null) continue;
-      state.job = null;
-      this.emit(slug);
-      void this.download(job.novel, [...job.requested]);
+      if (job?.running !== false || !this.resumable(job)) continue;
+      this.resume(slug, state, job);
     }
+  }
+
+  /** Whether a job stopped on an expired session and knows its novel, so it can be started again. */
+  private resumable(job: Job): job is Job & { novel: NovelManifest } {
+    return job.error === "session" && job.novel !== null;
+  }
+
+  /** Replaces a stopped job with a fresh download of the chapters it still asks for. */
+  private resume(slug: string, state: NovelState, job: Job & { novel: NovelManifest }): void {
+    state.job = null;
+    this.emit(slug);
+    void this.download(job.novel, [...job.requested]);
   }
 
   /** Clears a stopped job's error message. */
@@ -1119,6 +1148,7 @@ function stoppedJob(ids: readonly string[], error: DownloadError): Job {
     // Never runs, so it never writes; no real epoch is negative.
     epoch: -1,
     novel: null,
+    sessionRenewals: 0,
   };
 }
 

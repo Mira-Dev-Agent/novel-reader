@@ -16,29 +16,33 @@ export const TEAM_ORIGIN_SETTING = "ACCESS_TEAM_ORIGIN";
 const COMMITTED = "frame-src 'self'";
 
 /**
- * The team origin from the setting, normalised to `https://host[:port]`. Anything that isn't a bare https
- * origin (a path, query, fragment, credentials, or characters that would end the CSP directive) fails the
- * build rather than producing a policy that silently allows something else. Unset or blank gives null.
+ * One concrete DNS host name: dot-separated labels of letters, digits and inner hyphens. No wildcard, port,
+ * IP literal, empty label or trailing dot, and nothing that could end or extend the CSP directive.
+ */
+const HOST = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/i;
+
+/**
+ * The team origin from the setting, normalised to lower-case `https://host`. Surrounding whitespace (a stored
+ * secret may end in a newline) is trimmed first. Anything else that isn't `https://` plus one concrete host
+ * name, with at most a trailing slash, fails the build rather than producing a policy that allows something
+ * else. The result is also parsed as a URL, and its origin must round-trip to exactly the same text. Unset or
+ * blank gives null.
  */
 export function teamOrigin(value: string | undefined): string | null {
   const raw = value?.trim() ?? "";
   if (raw === "") return null;
-  let url: URL;
+  const host = /^https:\/\/([^/]+)\/?$/i.exec(raw)?.[1];
+  if (host === undefined || !HOST.test(host))
+    throw new Error(`${TEAM_ORIGIN_SETTING} must be https:// followed by one host name`);
+  const origin = `https://${host.toLowerCase()}`;
+  let parsed: string;
   try {
-    url = new URL(raw);
+    parsed = new URL(origin).origin;
   } catch {
     throw new Error(`${TEAM_ORIGIN_SETTING} is not a URL`);
   }
-  const bare =
-    url.protocol === "https:" &&
-    url.username === "" &&
-    url.password === "" &&
-    url.pathname === "/" &&
-    url.search === "" &&
-    url.hash === "" &&
-    [url.origin, `${url.origin}/`].includes(raw.toLowerCase());
-  if (!bare) throw new Error(`${TEAM_ORIGIN_SETTING} must be a bare https origin`);
-  return url.origin;
+  if (parsed !== origin) throw new Error(`${TEAM_ORIGIN_SETTING} must be a bare https origin`);
+  return origin;
 }
 
 /**

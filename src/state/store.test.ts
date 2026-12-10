@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
-import { getConnection, reportConnection } from "@/src/state/connection.ts";
+import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { memoryLocks } from "@/src/offline/locks.ts";
 import { SyncStore, compact } from "@/src/state/store.ts";
@@ -504,6 +504,28 @@ describe("SyncStore sign-in and network failures", () => {
     const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox?: unknown[] };
     expect(saved.outbox).toHaveLength(0);
     expect(getConnection()).toBe("online");
+  });
+
+  it("reports an authenticated answer for an accepted push, not for a 503", async () => {
+    const reports: string[] = [];
+    const stop = observeReports((reported) => {
+      reports.push(reported);
+    });
+    const fake = server({ status: 503 });
+    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(fake.calls).toHaveLength(1);
+    });
+    await Promise.resolve();
+    expect(reports).not.toContain("authenticated");
+    const ok = server();
+    const fresh = new SyncStore({ fetch: ok.fetch, storage: null, newId, withLock });
+    fresh.setCover("novel", "vol3");
+    await vi.waitFor(() => {
+      expect(reports).toContain("authenticated");
+    });
+    stop();
   });
 
   it("records the Worker's 403 as a denial and reports a pull's TypeError as offline", async () => {

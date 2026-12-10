@@ -89,7 +89,8 @@ are set.
 When the Access token expires, the app renews it in a hidden frame (`src/state/session.ts`,
 `/api/auth/renew`), whose navigation passes through the Access team origin. The shell's Content Security Policy
 must allow that origin in `frame-src`: the build reads it from `ACCESS_TEAM_ORIGIN` (in the deploy workflow,
-the `production` environment variable of the same name) and writes it into the built `_headers`. Without it
+the `production` environment secret of the same name, kept as a secret so the public run log masks it) and
+writes it into the built `_headers`; surrounding whitespace is trimmed. Without it
 the policy is `frame-src 'self'` and an expired sign-in always shows "Sign in again".
 
 ### Android app downloads

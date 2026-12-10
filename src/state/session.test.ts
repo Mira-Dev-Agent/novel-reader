@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RENEW_PATH, RENEWED_MESSAGE } from "@/shared/renew.ts";
-import { getConnection, reportConnection, showConnection } from "@/src/state/connection.ts";
+import {
+  getConnection,
+  reportAuthenticated,
+  reportConnection,
+  showConnection,
+} from "@/src/state/connection.ts";
 import { Denial, PROBE_PATH, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import {
   CHECK_TIMEOUT_MS,
@@ -249,7 +254,8 @@ describe("renew", () => {
     expect(t.session.isRenewing()).toBe(true);
     await vi.advanceTimersByTimeAsync(1);
     expect(await renewing).toBe("failed");
-    expect(w.checks()).toBe(0);
+    // Only the check a silent frame gets: the wrong messages never led to a confirmation.
+    expect(w.checks()).toBe(1);
     expect(t.frames[0]?.removed).toBe(true);
     expect(t.handlers.size).toBe(0);
     expect(vi.getTimerCount()).toBe(0);
@@ -267,7 +273,8 @@ describe("renew", () => {
     const frame = t.frames[0] as Frame;
     t.reply(frame);
     await flush();
-    expect(w.checks()).toBe(0);
+    // The silent frame's check only; the late message starts no confirmation.
+    expect(w.checks()).toBe(1);
     expect(getConnection()).toBe("session");
     expect(t.session.renewalCount()).toBe(0);
   });
@@ -538,7 +545,7 @@ describe("triggers", () => {
     stop();
   });
 
-  it("ends the episode on a request the server answers normally, and on another tab ending it", async () => {
+  it("ends the episode on an authenticated answer, and on another tab ending it", async () => {
     vi.useFakeTimers();
     const w = world();
     const t = w.tab();
@@ -548,7 +555,7 @@ describe("triggers", () => {
     await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
     await failing;
     expect(t.session.episodeActive()).toBe(true);
-    reportConnection("online");
+    reportAuthenticated();
     expect(t.session.episodeActive()).toBe(false);
     expect(w.storage.data.has(EPISODE_KEY)).toBe(false);
 
@@ -720,5 +727,113 @@ describe("denials", () => {
     });
     expect(await t.session.renew()).toBe("denied");
     expect(t.session.renewalCount()).toBe(0);
+  });
+});
+
+describe("a frame that never answers", () => {
+  it("checks /api/me after the timeout and latches the Worker's 403 for an account that isn't an owner", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    w.setMe(forbidden);
+    const t = w.tab();
+    const renewed = vi.fn();
+    t.session.onRenewed(renewed);
+    const renewing = t.session.renew();
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    expect(await renewing).toBe("denied");
+    expect(w.checks()).toBe(1);
+    expect(getDenial().isDenied()).toBe(true);
+    expect(w.storage.data.has(EPISODE_KEY)).toBe(false);
+    expect(renewed).not.toHaveBeenCalled();
+    expect(t.frames[0]?.removed).toBe(true);
+  });
+
+  it("still needs the frame's message to succeed, even if the check after the timeout says ok", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    const t = w.tab();
+    const renewing = t.session.renew();
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    expect(await renewing).toBe("failed");
+    expect(w.checks()).toBe(1);
+    expect(t.session.renewalCount()).toBe(0);
+  });
+
+  it("counts the connection dropping during the navigation as offline, so coming back online tries once more", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    let frames = 0;
+    const t = w.tab({
+      onFrame: (_frame, reply) => {
+        // The first navigation dies with the connection; the second one completes.
+        if (++frames === 1) w.net.online = false;
+        else reply();
+      },
+    });
+    const window = fakeWindow();
+    const stop = t.session.start(window);
+    const first = t.session.renew();
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    expect(await first).toBe("offline");
+    expect(t.session.episodeActive()).toBe(false);
+    expect(w.checks()).toBe(0);
+    w.net.online = true;
+    window.dispatchEvent(new Event("online"));
+    await vi.waitFor(() => {
+      expect(t.session.renewalCount()).toBe(1);
+    });
+    expect(t.frames).toHaveLength(2);
+    stop();
+  });
+});
+
+describe("what ends an episode", () => {
+  it("ends on an authenticated 2xx, not on any answer that reached the server", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    w.setMe(expired);
+    const t = w.tab();
+    const stop = t.session.start(fakeWindow());
+    reportConnection("session");
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    expect(t.session.episodeActive()).toBe(true);
+    // A 503 (or 404) reached the server, but says nothing about the sign-in; then the next request expires.
+    reportConnection("online");
+    reportConnection("session");
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS * 2);
+    expect(t.frames).toHaveLength(1);
+    expect(t.session.episodeActive()).toBe(true);
+    reportAuthenticated();
+    expect(t.session.episodeActive()).toBe(false);
+    stop();
+  });
+});
+
+describe("the visibility check and denials", () => {
+  it("neither ends the episode nor resumes work when a denial came and went while the check was out", async () => {
+    vi.useFakeTimers();
+    const w = world();
+    const t = w.tab();
+    // A failed attempt leaves an episode and the expired-session notice.
+    const failing = t.session.renew();
+    await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+    await failing;
+    expect(t.session.episodeActive()).toBe(true);
+    const renewed = vi.fn();
+    t.session.onRenewed(renewed);
+    w.setMe(() => {
+      const denial = getDenial();
+      void denial.reportDenied();
+      void denial.confirmAuthorised(denial.stamp());
+      return ok();
+    });
+    await t.session.visibilityChanged(false);
+    w.clock.now += HIDDEN_RECHECK_MS;
+    await t.session.visibilityChanged(true);
+    expect(w.checks()).toBe(2);
+    expect(getDenial().isDenied()).toBe(false);
+    expect(t.session.episodeActive()).toBe(true);
+    expect(renewed).not.toHaveBeenCalled();
+    expect(getConnection()).toBe("session");
   });
 });

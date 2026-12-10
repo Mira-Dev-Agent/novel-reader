@@ -13,10 +13,13 @@ describe("teamOrigin", () => {
     expect(teamOrigin("  ")).toBeNull();
   });
 
-  it("accepts a bare https origin, with or without a trailing slash", () => {
+  it("accepts a bare https origin, with or without a trailing slash, trimming surrounding whitespace", () => {
     expect(teamOrigin("https://team.example.test")).toBe("https://team.example.test");
     expect(teamOrigin("https://team.example.test/")).toBe("https://team.example.test");
-    expect(teamOrigin(" https://team.example.test:8443 ")).toBe("https://team.example.test:8443");
+    expect(teamOrigin(" https://team.example.test ")).toBe("https://team.example.test");
+    // A stored secret may end in a newline.
+    expect(teamOrigin("https://team.example.test\n")).toBe("https://team.example.test");
+    expect(teamOrigin("\t https://team.example.test/\r\n")).toBe("https://team.example.test");
     expect(teamOrigin("https://TEAM.example.test")).toBe("https://team.example.test");
   });
 
@@ -30,6 +33,14 @@ describe("teamOrigin", () => {
       "https://user@team.example.test",
       "https://team.example.test; script-src *",
       "https://team.example.test 'unsafe-inline'",
+      "https://*.example.test",
+      "https://team.example.test;",
+      "https://team.example.test.",
+      "https://team.example.test:8443",
+      "https://-team.example.test",
+      "https://team..example.test",
+      "https://[::1]",
+      "https://xn--tm-ida.example.test%2F",
     ])
       expect(() => teamOrigin(bad), bad).toThrow();
   });

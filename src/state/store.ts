@@ -53,7 +53,7 @@ import {
 } from "@/shared/sync.ts";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
-import { isNetworkFailure, reportConnection } from "@/src/state/connection.ts";
+import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
 import { getDenial, type DenialStamp } from "@/src/state/denial.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
@@ -446,7 +446,11 @@ export class SyncStore {
     reportConnection("online");
     // Another 403, or one whose body couldn't be read: the change stays queued and is retried.
     if (answer.refusal === "refused" || answer.refusal === "unreadable") return false;
-    if (answer.ok) void getDenial().confirmAuthorised(seen);
+    if (answer.ok) {
+      // A 2xx comes only after the Worker checked the Access token: the sign-in works.
+      reportAuthenticated();
+      void getDenial().confirmAuthorised(seen);
+    }
     return true;
   }
 

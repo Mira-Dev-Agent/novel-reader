@@ -12,7 +12,8 @@
  * 2. accepts only a message whose `origin` is the reader's, whose `source` is that iframe's window, and whose
  *    type and attempt id are this attempt's, so no other frame, window or earlier attempt can pass for it;
  * 3. waits at most `MESSAGE_TIMEOUT_MS` for it, then confirms with a bounded, uncached `GET /api/me`, which must
- *    answer 200 with exactly `{ "ok": true }`.
+ *    answer 200 with exactly `{ "ok": true }`. Without the message the attempt can't succeed; a silent frame
+ *    is checked once more only to catch a lost connection or an owner denial (`silentFrame`).
  * The frame, the timer and the listener are removed on every way out.
  *
  * Denials (denial.ts): renewal never clears one. Its requests don't go through `Denial.probe` or
@@ -27,8 +28,8 @@
  *   still expired;
  * - a failed attempt starts an "expiry episode", stored in localStorage (`EPISODE_KEY`, with an in-memory flag
  *   that covers storage that fails), during which no tab starts another attempt, so the tabs don't each open a
- *   frame that is bound to fail the same way. The episode ends with a successful renewal, any request that
- *   the server answers normally (`reportConnection("online")`), or "Sign in again". So there is at most one
+ *   frame that is bound to fail the same way. The episode ends with a successful renewal, a 2xx answer to an
+ *   authenticated request (`reportAuthenticated`), or "Sign in again". So there is at most one
  *   automatic attempt per episode.
  * Renewal's own requests never report `session` through `reportConnection`, so they can't trigger renewal.
  *
@@ -193,8 +194,10 @@ export class SessionRenewal {
   start(target: EventTarget & { document?: Document } = window): () => void {
     const unobserve = observeReports((reported) => {
       if (reported === "session") void this.renew();
-      // An answer the server gave normally: the session works, so a failed renewal's cooldown is over.
-      else if (reported === "online" && this.episodeActive()) this.endEpisode();
+      // A 2xx to an authenticated request: the session works, so a failed renewal's cooldown is over. Merely
+      // reaching the server (`online`: a 404, or a 503 before the token was checked) doesn't end it, or
+      // alternating 503s and expiries would open a frame each time.
+      else if (reported === "authenticated" && this.episodeActive()) this.endEpisode();
     });
     const onOnline = () => {
       if (getConnection() === "session") void this.renew();
@@ -238,12 +241,20 @@ export class SessionRenewal {
 
   private async recheck(): Promise<void> {
     if (this.running || !this.allowedNow()) return;
-    const check = await this.check();
+    // The same guard as an attempt's: a denial latched while the check is out, even one cleared again
+    // before it returns, voids its success, before either of the success's side effects.
+    const watch = watchDenials();
+    let check: Check;
+    try {
+      check = await this.check();
+    } finally {
+      watch.stop();
+    }
     if (check === "ok") {
-      // The session works. If the page was showing it as expired, that is over now, unless a denial was
-      // latched while the check was out (a success never outranks a denial).
+      if (watch.deniedSince()) return;
+      // The session works. If the page was showing it as expired, that is over now.
       this.endEpisode();
-      if (getConnection() === "session" && !getDenial().isDenied()) this.succeeded();
+      if (getConnection() === "session") this.succeeded();
     } else if (check === "session") {
       showConnection("session");
       await this.renew();
@@ -261,13 +272,8 @@ export class SessionRenewal {
   }
 
   private async attempt(): Promise<RenewOutcome> {
-    const denial = getDenial();
     // Any denial latched while the attempt runs voids its success (see the file comment).
-    // An object, so the check after the await isn't narrowed to its starting value.
-    const seen = { denied: false };
-    const unsubscribe = denial.subscribe(() => {
-      if (denial.isDenied()) seen.denied = true;
-    });
+    const watch = watchDenials();
     try {
       const outcome = await this.underLock(async (waited) => {
         const result = await this.locked(waited);
@@ -275,10 +281,10 @@ export class SessionRenewal {
         if (result === "failed") this.startEpisode();
         return result;
       });
-      if (outcome === "renewed" && (seen.denied || denial.isDenied())) return "denied";
+      if (outcome === "renewed" && watch.deniedSince()) return "denied";
       return outcome;
     } finally {
-      unsubscribe();
+      watch.stop();
     }
   }
 
@@ -293,9 +299,25 @@ export class SessionRenewal {
       if (now === "ok") return "renewed";
       if (now !== "session") return now;
     }
-    if (!(await this.frameMessage())) return "failed";
+    if (!(await this.frameMessage())) return this.silentFrame();
     const confirmed = await this.check();
     return confirmed === "ok" ? "renewed" : confirmed === "session" ? "failed" : confirmed;
+  }
+
+  /**
+   * What a frame that never posted its message means. Its message is the only proof of success, so the
+   * outcome is never `renewed`, but the silence has causes that aren't a failed renewal:
+   * - the connection dropped while the frame navigated: `offline`, which starts no episode, so coming back
+   *   online can try again;
+   * - Access signed the frame in as an account that isn't an owner, and the Worker answered it with its JSON
+   *   403 instead of the page: the bounded `/api/me` check below gets the same 403 and latches it, so stored
+   *   content stops showing at once instead of waiting for the next request.
+   */
+  private async silentFrame(): Promise<RenewOutcome> {
+    if (!this.env.online() || getConnection() === "offline") return "offline";
+    const after = await this.check();
+    if (after === "denied" || after === "offline") return after;
+    return "failed";
   }
 
   /** Applies an attempt's outcome to the connection state and the retry handlers. */
@@ -435,6 +457,20 @@ export class SessionRenewal {
   private emit(): void {
     for (const listener of [...this.listeners]) listener();
   }
+}
+
+/**
+ * Watches the denial state from now until `stop`: `deniedSince` is true if the page was denied at any moment in
+ * between (including a denial latched and cleared again meanwhile) or is denied now.
+ */
+function watchDenials(): { deniedSince: () => boolean; stop: () => void } {
+  const denial = getDenial();
+  // An object, so a check after an await isn't narrowed to its starting value.
+  const seen = { denied: denial.isDenied() };
+  const stop = denial.subscribe(() => {
+    if (denial.isDenied()) seen.denied = true;
+  });
+  return { deniedSince: () => seen.denied || denial.isDenied(), stop };
 }
 
 /** Whether a body is exactly the Worker's confirmation, `{ "ok": true }`, with no other field. */
