@@ -7,7 +7,7 @@
 - **An account without access sees nothing:** once the server refuses the signed-in account, the reader also blocks downloaded chapters and covers, and shows a screen with Try again and Use another account. A recorded refusal applies across tabs, after a reload and offline, until the server confirms access again.
 - **Downloads across tabs:** deleting the last downloaded chapter of a novel in one tab no longer removes downloads made in another tab. Downloads, deletes and covers are coordinated between tabs. The Downloads page has Clear unused covers, and Delete all downloads also removes the novel's covers.
 - **Offline after an update:** when the server has a newer build, the reader keeps serving the page that matches its saved files while it checks the update, as long as that page is still cached, so going offline mid-update no longer leaves a page without its scripts or styles.
-- **Stalled connections:** library, contents and chapter requests give up after 10 seconds and use a saved copy when there is one; read-mark syncing gives up after 15 seconds and retries later, instead of waiting indefinitely.
+- **Stalled connections:** library, contents and chapter requests give up after 10 seconds and can use a saved copy when access permits; read-mark syncing gives up after 15 seconds and retries later, instead of waiting indefinitely.
 - **Settings:** pressing Escape closes Settings and returns focus to the Settings button. Clicking outside closes it without moving focus.
 - **App icon:** a new icon, a sepia book with a terracotta bookmark on a forest-green background.
 
