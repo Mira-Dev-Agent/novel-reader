@@ -12,11 +12,13 @@
  * tries the network again and picks up fresh content as soon as it is reachable. A missing file (404), an
  * invalid one or one in a newer format never falls back: those answers come from the server itself.
  *
- * Denied account (src/state/denial.ts): the Worker's owner denial records the sticky denial flag. While it is
- * set, loads return the denial without touching the memory cache or the stored copies, and a denial never
- * falls back to a stored copy. Stored copies are also held back while the denial record is unknown (not read
- * yet), and the flag is checked again once a stored copy has been read. A 2xx answer clears the flag only if no denial was recorded since the request
- * was sent; any other 403 (not the owner denial) is a plain server failure.
+ * Denied account (src/state/denial.ts): the Worker's owner denial latches the sticky denial flag the moment
+ * it is classified, before the database write that records it, so a stored copy can never be served while
+ * that write is pending. While the flag is set, loads return the denial without touching the memory cache or
+ * the stored copies, and a denial never falls back to a stored copy. Stored copies are also held back while
+ * the page can't be sure of the denial state (`isBlocked`), and the state is checked again once a stored copy
+ * has been read. A 2xx answer clears the flag only if nothing about denials changed since the request was
+ * sent; any other 403 (not the owner denial) is a plain server failure.
  *
  * Requests use `redirect: "manual"`: with an expired session, Cloudflare Access redirects API requests to its
  * sign-in page, and following that redirect would fetch the sign-in page as if it were content.
@@ -86,6 +88,8 @@ export async function fetchContent<T>(
   signal?: AbortSignal,
   timeoutMs: number = CONTENT_TIMEOUT_MS,
 ): Promise<Fetched<T>> {
+  // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
+  const seen = getDenial().stamp();
   let text: string;
   try {
     text = await withDeadline(timeoutMs, signal, (deadline) => fetchText(key, deadline, signal));
@@ -94,6 +98,9 @@ export async function fetchContent<T>(
     reportConnection("offline");
     throw new ContentError("offline", `${key}: timed out`, { cause: error });
   }
+  // An authorised answer, read in full, clears the denial flag, but only if nothing about denials changed
+  // after this request was sent. The flag changes synchronously; the database clear runs on its own.
+  void getDenial().confirmAuthorised(seen);
   let data: unknown;
   try {
     data = JSON.parse(text);
@@ -109,16 +116,16 @@ export async function fetchContent<T>(
 }
 
 /**
- * The request and body of `fetchContent`, under its deadline. `deadline` aborts on the deadline or the
- * caller's cancel; `cancel` is the caller's own signal, so an abort it caused is passed on as it is.
+ * The request, its refusal check and its body, under `fetchContent`'s deadline. `deadline` aborts on the
+ * deadline or the caller's cancel; `cancel` is the caller's own signal, so an abort it caused is passed on as
+ * it is. Nothing here waits on the downloads database: the owner denial is latched synchronously and its
+ * write runs on its own, so the deadline only covers the network.
  */
 async function fetchText(
   key: string,
   deadline: AbortSignal,
   cancel: AbortSignal | undefined,
 ): Promise<string> {
-  // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
-  const seen = getDenial().stamp();
   let response: Response;
   try {
     response = await fetch(CONTENT_PATH + key, {
@@ -138,7 +145,8 @@ async function fetchText(
     throw new ContentError("session", `${key}: sign-in expired`);
   }
   if (refusal === "denied") {
-    await getDenial().reportDenied();
+    // Latched before this throws, so the caller sees the denial even if the deadline wins the race.
+    void getDenial().reportDenied();
     throw new ContentError("denied", `${key}: access denied`);
   }
   reportConnection("online");
@@ -154,9 +162,6 @@ async function fetchText(
     if (isNetworkFailure(error)) reportConnection("offline");
     throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
   }
-  // An authorised answer, read in full, clears the denial flag, but only if no denial was recorded after this
-  // request was sent.
-  await getDenial().confirmAuthorised(seen);
   return text;
 }
 

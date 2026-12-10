@@ -38,11 +38,20 @@ const page = (body: string, revision?: string, init: ResponseInit = {}) =>
     { status: 200, headers: { "content-type": "text/html; charset=utf-8" }, ...init },
   );
 
+/** The worker's denial hooks, allowed and writable unless overridden. */
+const denialEnv = (overrides: Partial<HandlerEnv["denial"]> = {}): HandlerEnv["denial"] => ({
+  isDenied: () => Promise.resolve(false),
+  record: () => Promise.resolve(),
+  announce: () => undefined,
+  retryMs: 10,
+  ...overrides,
+});
+
 function setup(
   fetch: HandlerEnv["fetch"],
   caches: Record<string, CacheLike>,
   locks = memoryLocks(),
-  denial: HandlerEnv["denial"] = { isDenied: () => Promise.resolve(false), record: () => Promise.resolve() },
+  denial: HandlerEnv["denial"] = denialEnv(),
   extra: Partial<HandlerEnv> = {},
 ) {
   return createHandlers({
@@ -335,36 +344,45 @@ describe("cover", () => {
 
 describe("cover while the account is refused", () => {
   const forbidden = () => Response.json({ error: "forbidden" }, { status: 403 });
+  const offline = () => Promise.reject(new TypeError("offline"));
 
   it("passes the Worker's 403 straight through, without the stored copy, and records the denial", async () => {
     const record = vi.fn(() => Promise.resolve());
+    const announce = vi.fn();
     const covers = memoryCache({ [COVER]: image("stored") });
-    const response = await setup(() => Promise.resolve(forbidden()), { covers }, memoryLocks(), {
-      isDenied: () => Promise.resolve(false),
-      record,
-    }).cover(coverRequest(), () => undefined);
+    const work: Promise<unknown>[] = [];
+    const response = await setup(
+      () => Promise.resolve(forbidden()),
+      { covers },
+      memoryLocks(),
+      denialEnv({ record, announce }),
+    ).cover(coverRequest(), (w) => work.push(w));
     expect(response.status).toBe(403);
+    await Promise.all(work);
+    expect(announce).toHaveBeenCalledTimes(1);
     expect(record).toHaveBeenCalledTimes(1);
   });
 
   it("passes another 403 through without recording a denial", async () => {
     const record = vi.fn(() => Promise.resolve());
+    const work: Promise<unknown>[] = [];
     const response = await setup(
       () => Promise.resolve(Response.json({ error: "cross_origin" }, { status: 403 })),
       { covers: memoryCache({ [COVER]: image("stored") }) },
       memoryLocks(),
-      { isDenied: () => Promise.resolve(false), record },
-    ).cover(coverRequest(), () => undefined);
+      denialEnv({ record }),
+    ).cover(coverRequest(), (w) => work.push(w));
     expect(response.status).toBe(403);
+    await Promise.all(work);
     expect(record).not.toHaveBeenCalled();
   });
 
   it("refuses the cached copy while denied", async () => {
     const response = await setup(
-      () => Promise.reject(new TypeError("offline")),
+      offline,
       { covers: memoryCache({ [COVER]: image("stored") }) },
       memoryLocks(),
-      { isDenied: () => Promise.resolve(true), record: () => Promise.resolve() },
+      denialEnv({ isDenied: () => Promise.resolve(true) }),
     ).cover(coverRequest(), () => undefined);
     expect(response.status).toBe(403);
   });
@@ -372,12 +390,19 @@ describe("cover while the account is refused", () => {
   it("records a denial it sees with no page open in the shared record a page then reads", async () => {
     const factory = new IDBFactory();
     const db = new OfflineDb(() => openDatabase(factory, "shared"));
-    await setup(() => Promise.resolve(forbidden()), { covers: memoryCache() }, memoryLocks(), {
-      isDenied: async () => (await db.getDenial()).denied,
-      record: async () => {
-        await db.recordDenial();
-      },
-    }).cover(coverRequest(), () => undefined);
+    const work: Promise<unknown>[] = [];
+    await setup(
+      () => Promise.resolve(forbidden()),
+      { covers: memoryCache() },
+      memoryLocks(),
+      denialEnv({
+        isDenied: async () => (await db.getDenial()).denied,
+        record: async () => {
+          await db.recordDenial();
+        },
+      }),
+    ).cover(coverRequest(), (w) => work.push(w));
+    await Promise.all(work);
     // A page opened afterwards reads the same record before rendering (src/state/denial.ts).
     const page = new OfflineDb(() => openDatabase(factory, "shared"));
     expect(await page.getDenial()).toEqual({ generation: 1, denied: true });
@@ -395,12 +420,12 @@ describe("cover while the account is refused", () => {
         }),
       { covers: memoryCache({ [COVER]: image("stored") }) },
       memoryLocks(),
-      {
+      denialEnv({
         isDenied: async () => (await db.getDenial()).denied,
         record: async () => {
           await db.recordDenial();
         },
-      },
+      }),
     ).cover(coverRequest(), (w) => work.push(w));
     // The deadline passed: the cached copy was served while the record still said allowed.
     expect(await response.text()).toBe("stored");
@@ -429,17 +454,12 @@ describe("cover while the account is refused", () => {
 
   it("serves no cached copy while the denial record can't be read", async () => {
     const covers = memoryCache({ [COVER]: image("stored") });
-    const unreadable = {
-      isDenied: () => Promise.reject(new Error("unreadable")),
-      record: () => Promise.resolve(),
-    };
-    const offline = await setup(
-      () => Promise.reject(new TypeError("offline")),
-      { covers },
-      memoryLocks(),
-      unreadable,
-    ).cover(coverRequest(), () => undefined);
-    expect(offline.type).toBe("error");
+    const unreadable = denialEnv({ isDenied: () => Promise.reject(new Error("unreadable")) });
+    const offlineAnswer = await setup(offline, { covers }, memoryLocks(), unreadable).cover(
+      coverRequest(),
+      () => undefined,
+    );
+    expect(offlineAnswer.type).toBe("error");
     const failed = await setup(
       () => Promise.resolve(new Response("", { status: 502 })),
       { covers },
@@ -447,5 +467,72 @@ describe("cover while the account is refused", () => {
       unreadable,
     ).cover(coverRequest(), () => undefined);
     expect(failed.status).toBe(502);
+  });
+
+  it("keeps a denial it couldn't write in memory, tells the pages at once, and writes it later", async () => {
+    vi.useFakeTimers();
+    const record = vi.fn().mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue(undefined);
+    const announce = vi.fn();
+    const covers = memoryCache({ [COVER]: image("stored") });
+    let answer: () => Promise<Response> = () => Promise.resolve(forbidden());
+    const { cover } = setup(
+      () => answer(),
+      { covers },
+      memoryLocks(),
+      denialEnv({ record, announce, retryMs: 1_000 }),
+    );
+    const work: Promise<unknown>[] = [];
+    expect((await cover(coverRequest(), (w) => work.push(w))).status).toBe(403);
+    await vi.advanceTimersByTimeAsync(0);
+    // The pages hear of the denial itself before any write has succeeded.
+    expect(announce).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledTimes(1);
+    // The record still reads "allowed", but the worker's own memory refuses the cached copy.
+    answer = offline;
+    expect((await cover(coverRequest(), (w) => work.push(w))).status).toBe(403);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await Promise.all(work);
+    expect(record).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a cached copy when the denial is committed while the cache is being read", async () => {
+    let denied = false;
+    const stored = memoryCache({ [COVER]: image("stored") });
+    const covers: CacheLike = {
+      ...stored,
+      match: async (key) => {
+        const hit = await stored.match(key);
+        // Another tab records the denial while the cache answers.
+        denied = true;
+        return hit;
+      },
+    };
+    const response = await setup(
+      offline,
+      { covers },
+      memoryLocks(),
+      denialEnv({ isDenied: () => Promise.resolve(denied) }),
+    ).cover(coverRequest(), () => undefined);
+    expect(response.status).toBe(403);
+  });
+
+  it("returns an on-time 403 at once even when its body stalls, and serves no cached copy meanwhile", async () => {
+    const stalled = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode("{"));
+        },
+      }),
+      { status: 403, headers: { "content-type": "application/json" } },
+    );
+    const covers = memoryCache({ [COVER]: image("stored") });
+    let answer: () => Promise<Response> = () => Promise.resolve(stalled);
+    const { cover } = setup(() => answer(), { covers });
+    const first = await cover(coverRequest(), () => undefined);
+    expect(first.status).toBe(403);
+    // Whether that 403 is the owner denial isn't known yet, so a cached copy isn't served.
+    answer = offline;
+    const second = await cover(coverRequest(), () => undefined);
+    expect(second.type).toBe("error");
   });
 });

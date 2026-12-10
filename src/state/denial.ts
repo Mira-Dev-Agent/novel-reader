@@ -4,41 +4,46 @@
  * included, until the server confirms the account is allowed again.
  *
  * One authoritative record, `{ generation, denied }` in the downloads database's `state` store, is shared by
- * every tab and the service worker; each reads and writes only that record:
+ * every tab and the service worker:
  * - every owner denial runs one transaction that moves `generation` on and sets `denied`, even when it was set
  *   already (`OfflineDb.recordDenial`);
- * - a clear runs one transaction that unsets `denied` only if `generation` still equals the generation this
- *   page knew when it sent the request that was then authorised (`OfflineDb.clearDenial`). A response to a
- *   request sent before a denial therefore never clears it, however late it arrives, and a denial recorded
- *   by another tab or the worker while a request was out wins over that request's success. The generation is
- *   never reset, so it only moves forward.
- * IndexedDB runs those transactions atomically across tabs and the worker, so no lock or second copy is needed.
+ * - a clear runs one transaction that unsets `denied` only if `generation` is still the one the clearing page
+ *   names (`OfflineDb.clearDenial`), so a denial recorded meanwhile by any tab or the worker wins.
+ * IndexedDB runs those transactions atomically across tabs and the worker. The generation is never reset.
  *
- * Each page keeps a mirror of the record for rendering, filled from the record before any content is shown
- * (`ready`). After a page writes the record it posts on the `novel-reader-state` BroadcastChannel, and the
- * service worker posts DENIAL_MESSAGE to its pages; either way the other pages read the record again. A record
- * read back never replaces a mirror with a newer generation, since generations only grow.
+ * Each page keeps a mirror of the record and a little state of its own, all changed synchronously:
+ * - `record`: the newest record this page has read or written. A record read back never replaces a newer one
+ *   (higher generation, or the same generation cleared), so it also orders what arrives late.
+ * - `verified`: whether `record` is known to be current. It is false until the first read, and becomes false
+ *   again the moment another tab or the worker announces a change (BroadcastChannel `novel-reader-state`, or
+ *   the worker's DENIAL_MESSAGE). The generation is kept for ordering, but nothing stored is served on it
+ *   until a fresh read or write of the record makes it current again.
+ * - `epoch`: a counter that moves on with every announced change and every denial this page observes.
+ *   Requests take a `DenialStamp` (the epoch and the record's generation) when sent. Only an authorised
+ *   answer whose stamp has the current epoch counts: nothing this page heard of happened after that request
+ *   was sent, so the server accepted the account after every denial the page knows about.
+ * - `latched`: a denial this page observed that isn't in the record yet. It is set synchronously when the
+ *   denial is classified, before anything is awaited, so no stored copy can be served while the database
+ *   write is still pending or keeps failing.
+ * - `cleared`: a record generation whose denial an authorised answer superseded; the page treats it as clear
+ *   while the clearing write is pending or failing. A newer record ends it.
  *
- * The page's view has three parts besides the mirror:
- * - Unknown: until the record has been read once, the page doesn't know whether the account was refused
- *   earlier (a failed read is not "allowed"). `isBlocked` is then true, so stored copies and sync are held
- *   back; network loads still go ahead, since the server decides those itself. The read is retried with a
- *   growing delay until it succeeds. An authorised answer to a request sent while unknown also unblocks the
- *   page: the server has just accepted the account. If the record then turns out to hold a denial, that
- *   denial may be newer than the answer, so the page shows it and probes once more.
- * - An unpersisted denial: a denial this page saw while the record couldn't be written. It counts as denied
- *   for this page, kept apart from the record's generation (which this page can't move on without the
- *   database), and is written with `recordDenial` once the database works again, so other tabs see it too.
- * - An unpersisted clear: an authorised answer for the record's current generation that couldn't be written.
- *   It hides that one generation's denial for this page, and is written with `clearDenial` (which checks the
- *   generation in its own transaction) once the database works again. A newer denial in the record ends it.
- * Requests capture a `DenialStamp` (the record's generation and the count of unpersisted denials) when sent;
- * only a stamp taken after every denial this page knows of can clear them.
+ * Denied (the denial screen) is a latched denial, or a record denial that isn't cleared. Blocked (no stored
+ * content, no sync) is denied, or the record not verified, unless an authorised answer arrived for the
+ * current epoch: the server has just accepted the account after everything this page heard of, so the
+ * possibly stale mirror doesn't matter. Network loads still go ahead while only blocked; the server decides
+ * those itself.
  *
- * Only a 2xx from `/api` clears the flag; 503s, expired sessions, timeouts and network errors leave it as it
- * is. While denied the app sends no content or sync requests, so recovery comes from `probe` (`GET /api/me`),
- * which runs on load while online and from the denial screen's Try again. Offline, a denial stays until a
- * probe succeeds.
+ * All database work runs in one serialised loop (`reconcile`): write a latched denial, write a superseded
+ * denial's clear, and read the record while it isn't verified. Each step re-checks the state when its write
+ * returns, so an authorised answer that arrives while a latched denial is being written is carried over to
+ * exactly the generation that write produced (`supersedes`). A failure leaves the state as it is (fail
+ * closed) and retries with a growing delay.
+ *
+ * Only a 2xx from `/api` clears anything; 503s, expired sessions, timeouts and network errors don't. While
+ * denied the app sends no content or sync requests, so recovery comes from `probe` (`GET /api/me`), which runs
+ * on load and on reconnecting while blocked and online, and from the denial screen's Try again. Offline, a
+ * denial stays until a probe succeeds.
  */
 import { useSyncExternalStore } from "react";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
@@ -68,12 +73,12 @@ export interface DenialChannel {
 }
 
 /**
- * What a page knew about denials when it sent a request: the record's generation (null while the record
- * hasn't been read) and how many denials it had seen without being able to record them.
+ * What a page knew about denials when it sent a request: its epoch (see the file comment) and the record's
+ * generation (null while no record has been read).
  */
 export interface DenialStamp {
+  epoch: number;
   generation: number | null;
-  local: number;
 }
 
 export type ProbeResult = "ok" | "denied" | "session" | "offline" | "failed";
@@ -82,15 +87,26 @@ export type ProbeResult = "ok" | "denied" | "session" | "offline" | "failed";
 const browserOnline = (): boolean => typeof navigator === "undefined" || navigator.onLine;
 
 export class Denial {
-  /** The record as last read or written; null until it has been read once. */
+  /** The newest record read or written; null until one has been. */
   private record: DenialRecord | null = null;
-  /** Denials this page saw but couldn't record; `count` moves on with each one and is never reset. */
-  private readonly unpersisted = { denied: false, count: 0 };
-  /** A generation this page found authorised but couldn't clear in the database. */
-  private unpersistedClear: number | null = null;
-  /** An authorised answer to a request sent while the record was unknown arrived while it still was. */
-  private authorisedUnknown = false;
+  /** Whether `record` was read or written since the last announced change. */
+  private verified = false;
+  /** Moves on with every announced change and every denial this page observes. */
+  private epoch = 0;
+  /** The epoch at which this page observed a denial that isn't in the record yet; null when there is none. */
+  private latched: number | null = null;
+  /** The generation this page's last latched-denial write produced, and the epoch that denial was latched at. */
+  private own: { generation: number; latched: number } | null = null;
+  /** A record generation whose denial an authorised answer superseded, until the record is cleared or moves on. */
+  private cleared: number | null = null;
+  /** The stamp of the newest authorised answer that counted (its epoch was current when it arrived). */
+  private authorised: DenialStamp | null = null;
+  /** The epoch at which a probe was last started automatically, so each epoch gets at most one. */
+  private recheckedAt: number | null = null;
   private loading: Promise<void> | null = null;
+  private running: Promise<void> | null = null;
+  private again = false;
+  private probing: Promise<ProbeResult> | null = null;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryDelay = RETRY_MIN_MS;
   private readonly listeners = new Set<() => void>();
@@ -100,7 +116,7 @@ export class Denial {
     private readonly channel: DenialChannel | null = null,
     private readonly online: () => boolean = browserOnline,
   ) {
-    channel?.listen(() => void this.refresh());
+    channel?.listen(() => void this.changed());
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -110,116 +126,95 @@ export class Denial {
 
   /** Whether this page knows the account is refused; the denial screen shows while it is. */
   isDenied = (): boolean => {
-    if (this.unpersisted.denied) return true;
+    if (this.latched !== null) return true;
     const record = this.record;
-    return record !== null && record.denied && record.generation !== this.unpersistedClear;
+    return record !== null && record.denied && record.generation !== this.cleared;
   };
 
   /**
-   * Whether downloaded copies and sync must be held back: while denied, and while the record is unknown
-   * (not read yet, or unreadable) unless the server has authorised a request sent meanwhile.
+   * Whether downloaded copies and sync must be held back: while denied, and while the record isn't verified
+   * unless an authorised answer counted for the current epoch.
    */
-  isBlocked = (): boolean => this.isDenied() || (this.record === null && !this.authorisedUnknown);
+  isBlocked = (): boolean => this.isDenied() || (!this.verified && this.authorised?.epoch !== this.epoch);
 
-  /** The record's generation as this page knows it; null while unknown. */
+  /** The record's generation as this page knows it; null before any record was read. */
   generation(): number | null {
     return this.record?.generation ?? null;
   }
 
   /** What a request sent now knows about denials; passed back to `confirmAuthorised` with its answer. */
   stamp(): DenialStamp {
-    return { generation: this.generation(), local: this.unpersisted.count };
+    return { epoch: this.epoch, generation: this.generation() };
   }
 
   /**
    * Settles once the first read of the record has finished, successfully or not; content waits for this
-   * before it loads. After a failed read the page stays blocked (`isBlocked`) and the read is retried.
+   * before it loads. After a failed read the page stays blocked and the read is retried.
    */
   ready(): Promise<void> {
-    return (this.loading ??= this.refresh());
+    return (this.loading ??= this.reconcile());
   }
 
   /**
-   * Reads the record again (on load, when another tab or the service worker changed it, and on each retry),
-   * then writes any denial or clear this page couldn't write before.
+   * Another tab or the worker changed the record. The mirror stops counting as current at once (synchronously,
+   * so no stored copy is served on it from now on), answers to requests already out no longer count, and the
+   * record is read again.
    */
-  async refresh(): Promise<void> {
-    let read: DenialRecord;
-    try {
-      read = await this.backend.getDenial();
-    } catch (error) {
-      console.warn("Couldn't read the access state", error);
-      this.scheduleRetry();
-      return;
-    }
+  changed(): Promise<void> {
     this.change(() => {
-      const wasAuthorisedUnknown = this.record === null && this.authorisedUnknown;
-      this.take(read);
-      this.authorisedUnknown = false;
-      // An authorised answer while unknown can't be ordered against a denial found now; ask again.
-      if (wasAuthorisedUnknown && this.isDenied() && this.online()) void this.probe();
+      this.epoch += 1;
+      this.verified = false;
     });
-    await this.persist();
-  }
-
-  /** Records an owner denial seen by this page and tells the other tabs. */
-  async reportDenied(): Promise<void> {
-    try {
-      const next = await this.backend.recordDenial();
-      this.change(() => {
-        this.take(next);
-      });
-      this.post();
-    } catch {
-      // The database can't take it now: the denial counts for this page and is written once it can.
-      this.change(() => {
-        this.unpersisted.denied = true;
-        this.unpersisted.count += 1;
-      });
-      this.scheduleRetry();
-    }
+    return this.reconcile();
   }
 
   /**
-   * Clears what an authorised answer (a 2xx from `/api`) proves, given `stamp`, what this page knew when it
-   * sent that request:
-   * - an unpersisted denial, if none was seen after the request was sent;
-   * - the record's denial, if the record still has the stamp's generation (checked in the clearing
-   *   transaction, so a denial recorded meanwhile by any tab or the worker wins);
-   * - an unknown record, if it still is unknown and was when the request was sent.
+   * An owner denial this page (or the worker, through its message) observed. It is latched synchronously,
+   * before this returns, so the page is denied from that moment; the returned promise settles once the
+   * database work that follows has run (written, or left for a retry). Callers that must not wait on the
+   * database don't await it.
    */
-  async confirmAuthorised(stamp: DenialStamp): Promise<void> {
+  reportDenied(): Promise<void> {
     this.change(() => {
-      if (this.unpersisted.denied && stamp.local === this.unpersisted.count) this.unpersisted.denied = false;
-      if (this.record === null && stamp.generation === null) this.authorisedUnknown = true;
+      this.epoch += 1;
+      this.latched = this.epoch;
     });
-    const record = this.record;
-    if (record === null || !record.denied || stamp.generation !== record.generation) return;
-    if (this.unpersistedClear === record.generation) return;
-    try {
-      const next = await this.backend.clearDenial(stamp.generation);
-      this.change(() => {
-        this.take(next);
-      });
-      if (!next.denied) this.post();
-    } catch {
-      // Hidden for this page now and written once the database works; a newer denial still shows.
-      const generation = stamp.generation;
-      this.change(() => {
-        if (this.record?.generation === generation) this.unpersistedClear = generation;
-      });
-      this.scheduleRetry();
-    }
+    return this.reconcile();
+  }
+
+  /**
+   * An authorised answer (a 2xx from `/api`) to a request sent with `stamp`. It counts only if the epoch hasn't
+   * moved since the request was sent. Then, synchronously: a latched denial is dropped (it was observed
+   * before the request was sent), the page is unblocked even if the record isn't verified, and the record's
+   * denial is treated as clear if the answer supersedes it; the database clear follows in `reconcile`.
+   */
+  confirmAuthorised(stamp: DenialStamp): Promise<void> {
+    if (stamp.epoch !== this.epoch) return Promise.resolve();
+    this.change(() => {
+      this.authorised = stamp;
+      this.latched = null;
+      this.settleAuthorised();
+    });
+    return this.reconcile();
   }
 
   /**
    * Asks the server whether the account is allowed (`GET /api/me`, never answered by the service worker).
-   * The request, its classification and the body check all run under one deadline, so a response whose body
-   * stalls fails like a dropped connection instead of leaving the check pending. Only a 200 whose body is
-   * exactly the Worker's `{ "ok": true }` clears the flag (in every tab, unless a newer denial came in
-   * meanwhile); the Worker's 403 records the denial again; anything else leaves it.
+   * Calls made while one is running share it. The request, its classification and the body check all run
+   * under one deadline, so a response whose body stalls fails like a dropped connection. Only a 200 whose
+   * body is exactly the Worker's `{ "ok": true }` clears the flag (in every tab, unless a newer denial came
+   * in meanwhile); the Worker's 403 latches the denial again; anything else leaves it.
    */
-  async probe(): Promise<ProbeResult> {
+  probe(): Promise<ProbeResult> {
+    if (this.probing) return this.probing;
+    const probing = this.runProbe().finally(() => {
+      if (this.probing === probing) this.probing = null;
+    });
+    this.probing = probing;
+    return probing;
+  }
+
+  private async runProbe(): Promise<ProbeResult> {
     const stamp = this.stamp();
     let answer: "ok" | "denied" | "session" | "failed";
     try {
@@ -246,7 +241,8 @@ export class Denial {
       return "failed";
     }
     if (answer === "denied") {
-      await this.reportDenied();
+      // Latched synchronously; the database write is not waited for.
+      void this.reportDenied();
       return "denied";
     }
     if (answer === "session") {
@@ -255,59 +251,140 @@ export class Denial {
     }
     reportConnection("online");
     if (answer === "failed") return "failed";
-    await this.confirmAuthorised(stamp);
+    void this.confirmAuthorised(stamp);
     return "ok";
   }
 
   /**
-   * Writes an unpersisted denial or clear now that the database answered a read. Each goes through the
-   * record's own transaction, so it is ordered against every other tab's and the worker's writes. On failure
-   * it stays pending and is tried again later.
+   * Runs the database work one pass at a time; a call while a pass runs makes it run another pass afterwards.
+   * Each pass: (1) writes a latched denial, (2) writes the clear of a superseded denial, (3) reads the record
+   * if it isn't verified. A failure stops the loop, keeps the state (fail closed), and retries later.
    */
-  private async persist(): Promise<void> {
-    try {
-      if (this.unpersisted.denied) {
-        const count = this.unpersisted.count;
-        const next = await this.backend.recordDenial();
-        this.change(() => {
-          this.take(next);
-          // A denial seen while this write ran is newer than it and stays pending.
-          if (this.unpersisted.count === count) this.unpersisted.denied = false;
-        });
-        this.post();
-      }
-      const clear = this.unpersistedClear;
-      if (clear !== null) {
-        const next = await this.backend.clearDenial(clear);
-        this.change(() => {
-          this.take(next);
-          if (this.unpersistedClear === clear) this.unpersistedClear = null;
-        });
-        if (!next.denied) this.post();
-      }
-    } catch (error) {
-      console.warn("Couldn't save the access state", error);
-      this.scheduleRetry();
-      return;
+  private reconcile(): Promise<void> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
     }
-    if (this.unpersisted.denied || this.unpersistedClear !== null) this.scheduleRetry();
-    else this.retryDelay = RETRY_MIN_MS;
+    const running = (async () => {
+      try {
+        this.again = false;
+        do await this.pass();
+        while (this.takeAgain());
+        this.retryDelay = RETRY_MIN_MS;
+      } catch (error) {
+        console.warn("Couldn't read or save the access state", error);
+        this.scheduleRetry();
+      } finally {
+        this.running = null;
+      }
+    })();
+    this.running = running;
+    return running;
+  }
+
+  /** Whether another pass was asked for during the last one; resets the request. */
+  private takeAgain(): boolean {
+    const again = this.again;
+    this.again = false;
+    return again;
+  }
+
+  private async pass(): Promise<void> {
+    const latch = this.latched;
+    if (latch !== null) {
+      const start = this.epoch;
+      const next = await this.backend.recordDenial();
+      this.own = { generation: next.generation, latched: latch };
+      this.change(() => {
+        this.take(next, start);
+        // The latched denial is in the record now. If the latch was dropped meanwhile, an authorised answer
+        // superseded it while this write ran; `settleAuthorised` carries that to the generation just written.
+        // A newer latch still needs a write of its own.
+        if (this.latched === latch) this.latched = null;
+        else if (this.latched !== null) this.again = true;
+        this.settleAuthorised();
+      });
+      this.post();
+    }
+    const cleared = this.cleared;
+    if (cleared !== null && this.record?.denied === true && this.record.generation === cleared) {
+      const start = this.epoch;
+      const next = await this.backend.clearDenial(cleared);
+      this.change(() => {
+        this.take(next, start);
+      });
+      if (!next.denied) this.post();
+    }
+    if (!this.verified) {
+      const start = this.epoch;
+      const next = await this.backend.getDenial();
+      this.change(() => {
+        this.take(next, start);
+        this.settleAuthorised();
+      });
+    }
+  }
+
+  /**
+   * Applies the newest authorised answer to the record's denial, if it shows one. The answer supersedes it if
+   * the request knew that generation, or if the generation is this page's own write of a denial latched
+   * before the request was sent and nothing else was recorded in between (`supersedes`). Otherwise the
+   * denial may be newer than the answer, so it shows; if the answer counted for the current epoch, the
+   * server is asked once more (at most once per epoch) with a stamp that knows the generation.
+   */
+  private settleAuthorised(): void {
+    const stamp = this.authorised;
+    const record = this.record;
+    if (stamp === null || this.latched !== null || record === null || !record.denied) return;
+    if (record.generation === this.cleared) return;
+    if (this.supersedes(stamp, record.generation)) {
+      this.cleared = record.generation;
+      this.again = true;
+    } else if (stamp.epoch === this.epoch) this.recheck();
+  }
+
+  /** Whether an authorised answer to a request sent with `stamp` came after the denial at `generation`. */
+  private supersedes(stamp: DenialStamp, generation: number): boolean {
+    if (generation === stamp.generation) return true;
+    // This page's own write, of a denial latched no later than the request was sent, and the only
+    // generation recorded since the request's (so no other tab's denial is folded in).
+    const own = this.own;
+    return (
+      own !== null &&
+      own.generation === generation &&
+      own.latched <= stamp.epoch &&
+      stamp.generation !== null &&
+      generation === stamp.generation + 1
+    );
+  }
+
+  /**
+   * Starts one fresh probe, after any probe already running: that one's stamp predates what this page just
+   * learnt, so joining it wouldn't help.
+   */
+  private recheck(): void {
+    if (this.recheckedAt === this.epoch || !this.online()) return;
+    this.recheckedAt = this.epoch;
+    void (this.probing ?? Promise.resolve()).finally(() => void this.probe());
   }
 
   /**
    * Takes a record read or written just now, unless the mirror already knows a newer state. A denial always
    * moves the generation on and a clear keeps it, so a record is newer when its generation is higher, or
-   * equal and cleared. An unpersisted clear ends once the record has moved past its generation or is clear.
+   * equal and cleared. The answer reflects the database as of its transaction, so it verifies the mirror
+   * unless a change was announced (or a denial latched) after it started.
    */
-  private take(next: DenialRecord): void {
+  private take(next: DenialRecord, start: number): void {
     const current = this.record;
-    if (current !== null) {
-      if (next.generation < current.generation) return;
-      if (next.generation === current.generation && (next.denied || !current.denied)) return;
+    const newer =
+      current === null ||
+      next.generation > current.generation ||
+      (next.generation === current.generation && current.denied && !next.denied);
+    if (newer) {
+      this.record = next;
+      if (this.cleared !== null && (next.generation !== this.cleared || !next.denied)) this.cleared = null;
     }
-    this.record = next;
-    if (this.unpersistedClear !== null && (next.generation !== this.unpersistedClear || !next.denied))
-      this.unpersistedClear = null;
+    if (this.epoch === start) this.verified = true;
   }
 
   /** Runs `update` and tells the listeners if what the page shows (denied or blocked) changed. */
@@ -318,14 +395,14 @@ export class Denial {
       for (const listener of this.listeners) listener();
   }
 
-  /** Tries the database again later while the record is unknown or a write is pending. */
+  /** Runs the database work again later, after a failure. */
   private scheduleRetry(): void {
     if (this.retryTimer !== null) return;
     const delay = this.retryDelay;
     this.retryDelay = Math.min(delay * 2, RETRY_MAX_MS);
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
-      void this.refresh();
+      void this.reconcile();
     }, delay);
   }
 
@@ -385,14 +462,25 @@ export function setDenial(next: Denial): void {
   current = next;
 }
 
-/** Re-reads the record when the service worker says it recorded a denial. */
+/**
+ * Follows the service worker's messages. The worker posts DENIAL_MESSAGE with `denied: true` as soon as it
+ * observes an owner denial, before (and whether or not) it manages to record it, so each page latches the
+ * denial itself and writes it too; any other DENIAL_MESSAGE just announces a change.
+ */
 export function watchServiceWorker(): void {
   if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) return;
   navigator.serviceWorker.addEventListener("message", (event: MessageEvent<unknown>) => {
-    const data = event.data;
-    if (typeof data === "object" && data !== null && (data as { type?: unknown }).type === DENIAL_MESSAGE)
-      void current.refresh();
+    handleWorkerMessage(event.data);
   });
+}
+
+/** Applies one service worker message to the denial state; exported for tests. */
+export function handleWorkerMessage(data: unknown): void {
+  if (typeof data !== "object" || data === null) return;
+  const message = data as { type?: unknown; denied?: unknown };
+  if (message.type !== DENIAL_MESSAGE) return;
+  if (message.denied === true) void current.reportDenied();
+  else void current.changed();
 }
 
 /** Whether the account is refused, re-rendering when that changes. */

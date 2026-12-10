@@ -57,9 +57,18 @@ const { install, navigation, cover } = createHandlers({
     isDenied: async () => (await db.getDenial()).denied,
     record: async () => {
       await db.recordDenial();
-      for (const client of await worker.clients.matchAll({ includeUncontrolled: true }))
-        client.postMessage({ type: DENIAL_MESSAGE });
     },
+    // The pages latch the denial on this message (src/state/denial.ts `handleWorkerMessage`), without
+    // waiting for the worker's own write.
+    announce: () => {
+      worker.clients
+        .matchAll({ includeUncontrolled: true })
+        .then((clients) => {
+          for (const client of clients) client.postMessage({ type: DENIAL_MESSAGE, denied: true });
+        })
+        .catch(() => undefined);
+    },
+    retryMs: 1_000,
   },
 });
 

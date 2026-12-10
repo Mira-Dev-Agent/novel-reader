@@ -896,6 +896,10 @@ export class DownloadManager {
    * first chapter is stored; without the lock, the count here could still be 0 at that point and the delete
    * would remove the flag of a download that is about to store chapters. No task or job run under the lock
    * waits for this clean-up, so waiting for the lock can't deadlock.
+   *
+   * That protection needs a lock that excludes other tabs. Where the browser has no Web Locks the fallback
+   * lock covers this page only, so the records are kept instead (this tab still stops its own job and cover
+   * saving): an empty download record is harmless, and an explicit delete still removes it.
    */
   private async cleanUpIfEmpty(slug: string, state: NovelState): Promise<void> {
     if (state.files.size > 0) return;
@@ -907,6 +911,7 @@ export class DownloadManager {
     await this.stopSaving(state);
     // A download may have started meanwhile; it keeps what it saves.
     if (state.files.size > 0 || state.job?.running) return;
+    if (!this.locks.crossTab) return;
     await this.locks.request(downloadLockName(slug), async () => {
       // Checked again under the lock: a download of this tab may have run while this waited.
       if (state.files.size > 0 || state.job?.running) return;

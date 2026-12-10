@@ -2,10 +2,13 @@ import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { OfflineDb, openDatabase } from "@/src/offline/db.ts";
+import { DENIAL_MESSAGE } from "@/src/lib/refusal.ts";
 import {
   Denial,
   PROBE_PATH,
+  handleWorkerMessage,
   memoryDenialBackend,
+  setDenial,
   type DenialBackend,
   type DenialChannel,
 } from "@/src/state/denial.ts";
@@ -83,7 +86,10 @@ describe("denial flag", () => {
     vi.stubGlobal("fetch", () => Promise.resolve(forbidden()));
     expect(await a.probe()).toBe("denied");
     expect(a.isDenied()).toBe(true);
-    expect(a.generation()).toBe(generation + 1);
+    // Latched at once; the write that records it again follows on its own.
+    await vi.waitFor(() => {
+      expect(a.generation()).toBe(generation + 1);
+    });
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
     expect(await a.probe()).toBe("offline");
     vi.stubGlobal("fetch", () => Promise.resolve(new Response(null, { status: 503 })));
@@ -178,7 +184,8 @@ describe("denial record that can't be read or written", () => {
     vi.useFakeTimers();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const { backend, fail } = flaky({ generation: 2, denied: true });
-    fail.get = 1;
+    // The first read and the one after the answer both fail.
+    fail.get = 2;
     const denial = new Denial(backend, null, () => true);
     await denial.ready();
     const fetch = vi.fn(() => Promise.resolve(Response.json({ ok: true })));
@@ -277,5 +284,203 @@ describe("probe body and deadline", () => {
       expect(denial.isDenied()).toBe(true);
       expect(denial.generation()).toBe(1);
     }
+  });
+});
+
+/** A backend over a shared in-memory record whose next calls can be failed or held. */
+function controlled(inner: DenialBackend) {
+  const fail = { get: 0, record: 0, clear: 0 };
+  let hold: Promise<void> | null = null;
+  const broken = () => Promise.reject(new DOMException("unavailable", "UnknownError"));
+  const held = async <T>(call: () => Promise<T>) => {
+    const gate = hold;
+    // The transaction runs once the gate opens, as a write queued behind a slow one would.
+    if (gate) await gate;
+    return call();
+  };
+  const backend: DenialBackend = {
+    getDenial: () => (fail.get-- > 0 ? broken() : held(() => inner.getDenial())),
+    recordDenial: () => (fail.record-- > 0 ? broken() : held(() => inner.recordDenial())),
+    clearDenial: (generation) => (fail.clear-- > 0 ? broken() : held(() => inner.clearDenial(generation))),
+  };
+  /** Holds every following call until the returned function is called. */
+  const holdNext = () => {
+    let open: () => void = () => undefined;
+    hold = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return () => {
+      hold = null;
+      open();
+    };
+  };
+  return { backend, fail, holdNext };
+}
+
+/** Two tabs over one in-memory record, with a stand-in BroadcastChannel; tab A's database calls can fail. */
+function pair() {
+  const record = memoryDenialBackend();
+  const handlers = new Map<string, () => void>();
+  const channel = (name: string): DenialChannel => ({
+    post: () => {
+      for (const [other, handler] of handlers) if (other !== name) queueMicrotask(handler);
+    },
+    listen: (handler) => {
+      handlers.set(name, handler);
+    },
+  });
+  const a = controlled(record);
+  return {
+    record,
+    control: a,
+    a: new Denial(a.backend, channel("a"), () => false),
+    b: new Denial(record, channel("b"), () => false),
+  };
+}
+
+describe("announced changes and the denial state", () => {
+  it("holds stored content back when another tab's denial is announced and reading it fails", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { a, b, control } = pair();
+    await a.ready();
+    await b.ready();
+    expect(a.isBlocked()).toBe(false);
+    control.fail.get = 1;
+    await b.reportDenied();
+    // The announcement arrives and A's read of the record fails: A can't know the denial yet, but it no
+    // longer counts its old "allowed" either.
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.isDenied()).toBe(false);
+    expect(a.isBlocked()).toBe(true);
+    // The read is retried and finds the denial.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(a.isDenied()).toBe(true);
+  });
+
+  it("unblocks after an announcement only on an answer to a request sent after it", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { a, b, control } = pair();
+    await a.ready();
+    await b.ready();
+    const before = a.stamp();
+    control.fail.get = 2;
+    await b.reportDenied();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.isBlocked()).toBe(true);
+    // A request sent before the announcement doesn't count; one sent after it does.
+    await a.confirmAuthorised(before);
+    expect(a.isBlocked()).toBe(true);
+    await a.confirmAuthorised(a.stamp());
+    expect(a.isBlocked()).toBe(false);
+  });
+
+  it("holds stored content back when a newer generation is announced over a clear this page couldn't write", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const { a, b, control, record } = pair();
+    await record.recordDenial();
+    await a.ready();
+    await b.ready();
+    control.fail.clear = 1;
+    await a.confirmAuthorised(a.stamp());
+    // Clear for this page only: its write failed.
+    expect(a.isDenied()).toBe(false);
+    expect(a.isBlocked()).toBe(false);
+    control.fail.get = 1;
+    control.fail.clear = 1;
+    await b.reportDenied();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(a.isBlocked()).toBe(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(a.isDenied()).toBe(true);
+    expect(await record.getDenial()).toEqual({ generation: 2, denied: true });
+  });
+});
+
+describe("a denial and the write that records it", () => {
+  it("is denied as soon as the denial is observed, while the write is still pending", async () => {
+    const { backend, holdNext } = controlled(memoryDenialBackend());
+    const denial = new Denial(backend, null, () => false);
+    await denial.ready();
+    const open = holdNext();
+    const writing = denial.reportDenied();
+    expect(denial.isDenied()).toBe(true);
+    expect(denial.isBlocked()).toBe(true);
+    open();
+    await writing;
+    expect(denial.isDenied()).toBe(true);
+    expect(denial.generation()).toBe(1);
+  });
+
+  it("carries a success that arrives during the write to the generation that write produces", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const inner = memoryDenialBackend({ generation: 3, denied: false });
+    const { backend, fail, holdNext } = controlled(inner);
+    const denial = new Denial(backend, null, () => false);
+    await denial.ready();
+    fail.record = 1;
+    await denial.reportDenied();
+    expect(denial.isDenied()).toBe(true);
+    // Storage recovers, but the retried write is slow; a probe sent after the denial succeeds meanwhile.
+    const open = holdNext();
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.stubGlobal("fetch", () => Promise.resolve(Response.json({ ok: true })));
+    expect(await denial.probe()).toBe("ok");
+    expect(denial.isDenied()).toBe(false);
+    const changes = vi.fn();
+    denial.subscribe(changes);
+    // The write lands (generation 4) and is cleared at once, without the page going back to denied.
+    open();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(denial.isDenied()).toBe(false);
+    expect(changes).not.toHaveBeenCalled();
+    expect(await inner.getDenial()).toEqual({ generation: 4, denied: false });
+  });
+
+  it("doesn't carry a success over a denial another tab recorded before this page's write", async () => {
+    const inner = memoryDenialBackend({ generation: 3, denied: false });
+    const { backend, holdNext } = controlled(inner);
+    const denial = new Denial(backend, null, () => false);
+    await denial.ready();
+    const open = holdNext();
+    const writing = denial.reportDenied();
+    // Joins the held write, so it is not awaited here.
+    void denial.confirmAuthorised(denial.stamp());
+    expect(denial.isDenied()).toBe(false);
+    // Another tab's denial lands first (its announcement hasn't arrived yet); this page's write is 5.
+    await inner.recordDenial();
+    open();
+    await writing;
+    expect(denial.isDenied()).toBe(true);
+    expect(await inner.getDenial()).toEqual({ generation: 5, denied: true });
+  });
+});
+
+describe("worker messages", () => {
+  it("latches a denial the worker announces, and writes it", async () => {
+    const inner = memoryDenialBackend();
+    const denial = new Denial(inner, null, () => false);
+    await denial.ready();
+    setDenial(denial);
+    handleWorkerMessage({ type: DENIAL_MESSAGE, denied: true });
+    expect(denial.isDenied()).toBe(true);
+    await vi.waitFor(async () => {
+      expect(await inner.getDenial()).toEqual({ generation: 1, denied: true });
+    });
+  });
+});
+
+describe("probe sharing", () => {
+  it("sends one request for checks asked for while one is running", async () => {
+    const denial = new Denial(memoryDenialBackend({ generation: 1, denied: true }), null, () => false);
+    await denial.ready();
+    const fetch = vi.fn(() => Promise.resolve(Response.json({ ok: true })));
+    vi.stubGlobal("fetch", fetch);
+    const results = await Promise.all([denial.probe(), denial.probe()]);
+    expect(results).toEqual(["ok", "ok"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

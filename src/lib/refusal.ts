@@ -3,7 +3,11 @@
  * React APIs here).
  */
 
-/** Message the service worker posts to pages after recording an owner denial (see src/state/denial.ts). */
+/**
+ * Message about the shared denial record (see src/state/denial.ts). The service worker posts it with
+ * `denied: true` as soon as it observes an owner denial; pages post it, without `denied`, to each other on the
+ * `novel-reader-state` channel after changing the record.
+ */
 export const DENIAL_MESSAGE = "denial-changed";
 
 /** The parts of a `Response` the classification reads. */

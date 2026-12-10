@@ -9,7 +9,8 @@
  *   places that write or delete covers, so none of them can interleave with another.
  *
  * Web Locks are exclusive per name and granted in request order across every tab and worker of the origin.
- * Where they are missing, `memoryLocks` gives the same guarantees within this one page.
+ * Where they are missing, `memoryLocks` gives the same guarantees within this one page only, and says so
+ * (`crossTab` is false), so work that is safe only with cross-tab exclusion can be skipped.
  */
 
 export const downloadLockName = (slug: string): string => `novel-reader-download:${slug}`;
@@ -20,10 +21,18 @@ export interface LockManagerLike {
   request: <T>(name: string, task: () => Promise<T>) => Promise<T>;
   /** Names of the locks held right now, by any tab or worker this manager can see. */
   held: () => Promise<string[]>;
+  /** Whether holding a lock excludes every tab and worker of the origin, not just holders of this manager. */
+  crossTab: boolean;
 }
 
-/** Exclusive locks within this page only, granted in request order; used where Web Locks are missing, and by tests. */
-export function memoryLocks(): LockManagerLike & { pending: () => string[] } {
+/**
+ * Exclusive locks among the holders of this one manager, granted in request order. Where Web Locks are missing
+ * it serves a single page (`crossTab` false); tests share one manager between simulated tabs, which makes it
+ * cover all of them (`crossTab` true, the default).
+ */
+export function memoryLocks({ crossTab = true }: { crossTab?: boolean } = {}): LockManagerLike & {
+  pending: () => string[];
+} {
   /** Per name: the tail of the queue, settling once the last requested task has finished. */
   const tails = new Map<string, Promise<void>>();
   const holding = new Map<string, number>();
@@ -57,6 +66,7 @@ export function memoryLocks(): LockManagerLike & { pending: () => string[] } {
       return result;
     },
     held: () => Promise.resolve([...holding.keys()]),
+    crossTab,
     pending: () => [...waiting.keys()],
   };
 }
@@ -66,12 +76,13 @@ let fallback: LockManagerLike | null = null;
 /** The origin's Web Locks, or locks within this page where the browser has none. */
 export function webLocks(): LockManagerLike {
   const locks = typeof navigator !== "undefined" && "locks" in navigator ? navigator.locks : null;
-  if (!locks) return (fallback ??= memoryLocks());
+  if (!locks) return (fallback ??= memoryLocks({ crossTab: false }));
   return {
     request: (name, task) => locks.request(name, task),
     held: async () => {
       const snapshot = await locks.query();
       return (snapshot.held ?? []).flatMap((lock) => (lock.name ? [lock.name] : []));
     },
+    crossTab: true,
   };
 }

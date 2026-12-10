@@ -61,3 +61,42 @@ describe("App while the account is refused", () => {
     });
   });
 });
+
+describe("App while the denial record can't be read", () => {
+  it("checks with the server on reconnecting after opening offline", async () => {
+    const backend = memoryDenialBackend();
+    const denial = new Denial({ ...backend, getDenial: () => Promise.reject(new Error("unreadable")) });
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await denial.ready();
+    setDenial(denial);
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    probe = () => Response.json({ ok: true });
+    // Offline: every request fails until the connection returns.
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (!navigator.onLine) return Promise.reject(new TypeError("offline"));
+      requests.push(url);
+      return Promise.resolve(url === "/api/me" ? probe() : new Response(null, { status: 503 }));
+    });
+    await act(async () => {
+      render(<App />);
+      await Promise.resolve();
+    });
+    expect(requests).not.toContain("/api/me");
+    expect(denial.isBlocked()).toBe(true);
+    online.mockReturnValue(true);
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+      window.dispatchEvent(new Event("online"));
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(requests.filter((url) => url === "/api/me")).toHaveLength(1);
+    });
+    // The authorised answer unblocks sync and stored copies although the record is still unreadable.
+    await vi.waitFor(() => {
+      expect(denial.isBlocked()).toBe(false);
+    });
+    online.mockRestore();
+  });
+});

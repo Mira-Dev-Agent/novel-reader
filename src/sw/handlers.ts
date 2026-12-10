@@ -55,10 +55,17 @@ export interface HandlerEnv {
      * are then held back, since an unread record may hold a denial.
      */
     isDenied: () => Promise<boolean>;
-    /** Records an owner denial (a new generation) and tells the open pages to read the record again. */
+    /** Records an owner denial (a new generation); rejects when the database can't take it. */
     record: () => Promise<void>;
+    /** Tells the open pages, at once, that the worker observed an owner denial; never throws. */
+    announce: () => void;
+    /** The first delay before writing a denial again after a failed write; it doubles on each failure. */
+    retryMs: number;
   };
 }
+
+/** Attempts at writing an observed denial per worker wake-up; later cover requests start new ones. */
+const DENIAL_WRITE_ATTEMPTS = 5;
 
 /** What a cached cover read gets while the account is refused: the same refusal the Worker sends. */
 const deniedResponse = () =>
@@ -76,6 +83,13 @@ export interface Handlers {
 }
 
 export function createHandlers(env: HandlerEnv): Handlers {
+  /** Owner denials this worker observed, and how many of them the shared record is known to include. */
+  let observed = 0;
+  let written = 0;
+  /** 403 answers whose body is still being read to tell whether they are the owner denial. */
+  let classifying = 0;
+  let persisting: Promise<void> | null = null;
+
   async function cachedShell(): Promise<Response | undefined> {
     return (await env.openCache(env.shellCache)).match(SHELL_URL);
   }
@@ -136,10 +150,11 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * cached shell, so the app opens offline; on a timeout the request still finishes in the background.
    *
    * Another build's page is returned as it is only when this worker has no shell of its own cached (it was
-   * evicted). The page just arrived over the network, and its assets are served by the same deploy and are
-   * not this worker's precached files, so they go to the network too (routing.ts); they load whenever the page
-   * itself could. The alternative, an error page, would leave the app unusable while it is online. The update
-   * check then brings a worker whose cache matches the server's build, so the next offline start works.
+   * evicted). Its assets are not this worker's precached files, so they go to the network (routing.ts); that
+   * works only while the connection holds, and an asset requested after it drops fails. This is best effort:
+   * the alternative, an error page, would leave the app unusable even while online. The update check asked
+   * for here may also fail (offline, or the server unreachable), in which case the browser's own periodic
+   * check finds the newer worker later.
    */
   async function navigation(request: Request): Promise<Response> {
     const network = env.fetch(request);
@@ -168,34 +183,39 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * were never downloaded aren't added. A 404 (the cover was removed) is passed on so the page shows its
    * generated cover.
    *
-   * A 403 is passed straight through with no cached fallback; when it is the Worker's owner denial, the
-   * denial is recorded too, even with no page open, so the next page load starts denied. Before any cached
-   * cover is served, the denial record is read; while it is set the cached copy is refused like the network
-   * one, and while it can't be read no cached copy is served at all.
+   * A 403 is passed straight through at once, with no cached fallback. Its body is classified in the
+   * background (under `waitUntil`), so a body that stalls can't hold the response; when it is the Worker's
+   * owner denial, the denial is observed (`observeDenial`), even with no page open.
+   *
+   * The worker's own denial state, kept in memory between requests, fails closed:
+   * - an observed denial counts at once, before and whether or not it reaches the shared record. The open
+   *   pages are told immediately and latch it themselves; the write is retried while it fails;
+   * - while any 403's body is still being classified, the worker can't tell whether it is a denial, so no
+   *   cached cover is served;
+   * - otherwise the shared record is read before a cached cover is served, as the last step before returning
+   *   it; while it says denied the cached copy is refused like the network one, and while it can't be read no
+   *   cached copy is served at all.
    *
    * The network's answer is handled (`settle`) whenever it arrives, whatever this request was answered with:
    * a 403 that comes after the deadline, when the cached copy has already been served, still records the
    * denial, and a fresh copy that comes late still refreshes the cache. `waitUntil` keeps the worker alive
-   * for that work. When the network answers in time with the owner denial, the denial is recorded before
-   * the 403 is returned, so the page that asked already sees it.
+   * for that work.
    */
   async function cover(request: Request, waitUntil: (work: Promise<unknown>) => void): Promise<Response> {
     const key = new URL(request.url).pathname;
+    // A denial observed earlier that the record still lacks: try writing it again now the worker is awake.
+    if (observed > written) waitUntil(persistDenial());
     const cache = await env.openCache(env.coversCache);
     const network = env.fetch(request.url, { credentials: "same-origin", redirect: "manual" });
-    // Registered before anything else reads the response, so `settle` takes its clones before the body is
-    // used. A failed fetch is handled by the fallback below.
+    // Registered before anything else reads the response, so `settle` runs (and counts a 403 as being
+    // classified) before the code below sees the response. A failed fetch is handled by the fallback below.
     const settled = network.then((response) => settle(cache, key, response)).catch(() => undefined);
     waitUntil(settled);
     try {
       const response = await withTimeout(network, env.timeoutMs);
       if (response !== "timeout") {
         if (response.ok && response.type === "basic") return response;
-        if (response.status === 404) return response;
-        if (response.status === 403) {
-          await settled;
-          return response;
-        }
+        if (response.status === 404 || response.status === 403) return response;
         return (await cached(cache, key)) ?? response;
       }
     } catch {
@@ -206,31 +226,83 @@ export function createHandlers(env: HandlerEnv): Handlers {
 
   /**
    * What the network's cover answer means beyond the response itself: a fresh copy refreshes the cached one,
-   * and the Worker's owner denial is recorded in the shared record. Both read clones taken synchronously at
-   * the start, so the response stays readable for the page.
+   * and the Worker's owner denial is observed. Both read clones, so the response stays readable for the page.
+   * A 403 counts as being classified from the moment it arrives (synchronously, before the response reaches
+   * any other code) until its body has been read.
    */
   async function settle(cache: CacheLike, key: string, response: Response): Promise<void> {
     if (response.ok && response.type === "basic") {
       await refresh(cache, key, response.clone());
       return;
     }
-    if (response.status === 403 && (await refusalOf(response)) === "denied")
-      await env.denial.record().catch(() => undefined);
+    if (response.status !== 403) return;
+    classifying += 1;
+    let denied: boolean;
+    try {
+      denied = (await refusalOf(response)) === "denied";
+    } finally {
+      classifying -= 1;
+    }
+    if (denied) await observeDenial();
   }
 
   /**
-   * The cached copy of a cover; the refusal while the account is denied; nothing while the denial record
-   * can't be read (it is read again on the next request).
+   * An owner denial seen by the worker. It counts in memory at once, the open pages are told at once (they
+   * latch it and write it too), and then it is written to the shared record, so a page opened later with no
+   * other page around starts denied.
+   */
+  function observeDenial(): Promise<void> {
+    observed += 1;
+    env.denial.announce();
+    return persistDenial();
+  }
+
+  /**
+   * Writes the observed denials to the shared record, one write at a time, retrying with a growing delay up to
+   * DENIAL_WRITE_ATTEMPTS times. Every call joins the write loop already running. A write covers only the
+   * denials observed before it started; one observed during it gets another write.
+   */
+  function persistDenial(): Promise<void> {
+    persisting ??= (async () => {
+      let delay = env.denial.retryMs;
+      let failures = 0;
+      while (observed > written && failures < DENIAL_WRITE_ATTEMPTS) {
+        const covering = observed;
+        try {
+          await env.denial.record();
+          written = Math.max(written, covering);
+        } catch {
+          failures += 1;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          delay *= 2;
+        }
+      }
+    })().finally(() => {
+      persisting = null;
+    });
+    return persisting;
+  }
+
+  /**
+   * The cached copy of a cover, unless the worker isn't sure the account is allowed: the refusal while a
+   * denial is known (observed but not yet written, or in the record), nothing while a 403 is still being
+   * classified or the record can't be read. Once an observed denial is written, the record alone decides, so
+   * a page's later clear of it takes effect here too. The denial checks come after the cache read, and the
+   * record read is the last await, so a denial observed or committed while the cache answered still refuses
+   * the copy.
    */
   async function cached(cache: CacheLike, key: string): Promise<Response | undefined> {
-    let denied: boolean;
+    const hit = await cache.match(key);
+    if (!hit) return undefined;
+    let recorded: boolean;
     try {
-      denied = await env.denial.isDenied();
+      recorded = await env.denial.isDenied();
     } catch {
       return undefined;
     }
-    if (denied) return deniedResponse();
-    return cache.match(key);
+    if (recorded || observed > written) return deniedResponse();
+    if (classifying > 0) return undefined;
+    return hit;
   }
 
   /**

@@ -4,9 +4,9 @@
  * in the address bar by the novel's own slug or by the library.
  *
  * While the account is refused (src/state/denial.ts) only the denial screen renders, never a page or a
- * downloaded copy. On load in that state, or while the denial record couldn't be read, with the browser
- * online, the server is asked once whether the account is allowed. The pages are mounted afresh once the refusal clears, so they load everything
- * again rather than keep the refusal they got.
+ * downloaded copy. On load in that state, or while the denial state is unsure, the server is asked whether
+ * the account is allowed, and again on reconnecting while that still holds. The pages are mounted afresh once
+ * the refusal clears, so they load everything again rather than keep the refusal they got.
  */
 import { useEffect, type ReactNode } from "react";
 import type { Lang, Library } from "@/shared/schema.ts";
@@ -32,8 +32,17 @@ export function App() {
   useEffect(() => store.start(), []);
   const denied = useDenied();
   useEffect(() => {
-    // Also while the denial record couldn't be read: an authorised answer unblocks downloaded copies and sync.
-    if (getDenial().isBlocked() && navigator.onLine) void getDenial().probe();
+    // Also while the denial state is unsure (the record unread or unreadable): an authorised answer unblocks
+    // downloaded copies and sync. Checked again on reconnecting, since a page opened offline can't check on
+    // load; `probe` shares a check already running, so repeated events send one request.
+    const check = () => {
+      if (getDenial().isBlocked() && navigator.onLine) void getDenial().probe();
+    };
+    check();
+    addEventListener("online", check);
+    return () => {
+      removeEventListener("online", check);
+    };
   }, []);
   if (denied) return <Denied lang={view.settings.lang} />;
   return <Reader lang={view.settings.lang} />;

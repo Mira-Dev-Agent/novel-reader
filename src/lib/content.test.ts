@@ -66,6 +66,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -321,6 +322,25 @@ describe("stored copies and the denial record", () => {
     await getDenial().reportDenied();
     release();
     expect(await loading).toMatchObject({ kind: "denied" });
+  });
+
+  it("never returns a stored copy after the owner denial while the write recording it is still pending", async () => {
+    vi.useFakeTimers();
+    setContentDb(fakeDb({ chapter }).db);
+    const backend = memoryDenialBackend();
+    // The database takes the denial only after the content deadline has passed.
+    const denial = new Denial(
+      { ...backend, recordDenial: () => new Promise(() => undefined) },
+      null,
+      () => false,
+    );
+    await denial.ready();
+    setDenial(denial);
+    fetchMock.mockResolvedValue(Response.json({ error: "forbidden" }, { status: 403 }));
+    const loading = loadChapter("novel", "001", "en").catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await loading).toMatchObject({ kind: "denied" });
+    expect(denial.isDenied()).toBe(true);
   });
 
   it("holds stored copies back while the denial record can't be read", async () => {

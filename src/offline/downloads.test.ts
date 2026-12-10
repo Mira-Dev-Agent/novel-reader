@@ -323,6 +323,17 @@ describe("DownloadManager", () => {
     expect(await db.getChapterData("novel", "2", "en")).toBeDefined();
   });
 
+  it("keeps the download record after the last chapter when its lock can't exclude other tabs", async () => {
+    const { manager, db, settled } = setup(undefined, undefined, { locks: memoryLocks({ crossTab: false }) });
+    const novel = manifest([chapter("1")]);
+    await manager.download(novel, ["1"], { novel: true });
+    await settled();
+    await manager.remove(novel, ["1"]);
+    // Another tab may have just written its whole-novel flag here; without a shared lock it is kept.
+    expect(await db.getNovel("novel")).toBeDefined();
+    expect(manager.get("novel").stored.size).toBe(0);
+  });
+
   it("deletes the cover records and download record along with the last chapter, leaving cached images", async () => {
     const deleteCovers = vi.fn(() => Promise.resolve());
     const { manager, db, settled } = setup(undefined, undefined, {

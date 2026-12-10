@@ -394,7 +394,7 @@ export class SyncStore {
       if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
       return "retry";
     }
-    if (!(await this.report(answer, seen))) return "retry";
+    if (!this.report(answer, seen)) return "retry";
     if (answer.ok) return "ok";
     return [400, 413, 422].includes(answer.status) ? "drop" : "retry";
   }
@@ -420,7 +420,7 @@ export class SyncStore {
       if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
       return null;
     }
-    if (!(await this.report(answer, seen)) || !answer.ok) return null;
+    if (!this.report(answer, seen) || !answer.ok) return null;
     const parsed = SyncState.safeParse(answer.body);
     if (parsed.success) return parsed.data;
     console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
@@ -429,22 +429,23 @@ export class SyncStore {
 
   /**
    * Reports how the server answered; false when the request was refused (an expired session, the owner
-   * denial, which records the denial flag, or another 403). `seen` is what the page knew about denials when
-   * the request was sent, so its success clears the flag only if no denial came in meanwhile. Runs after the
-   * request's deadline: only the record's own transactions are awaited here, never the network.
+   * denial, which latches the denial flag, or another 403). `seen` is what the page knew about denials when
+   * the request was sent, so its success clears the flag only if nothing about denials changed meanwhile.
+   * Both change the flag synchronously; their database writes run on their own and aren't waited for, so a
+   * slow or failing database can't hold the send lock.
    */
-  private async report(answer: Answer, seen: DenialStamp): Promise<boolean> {
+  private report(answer: Answer, seen: DenialStamp): boolean {
     if (answer.refusal === "session") {
       reportConnection("session");
       return false;
     }
     if (answer.refusal === "denied") {
-      await getDenial().reportDenied();
+      void getDenial().reportDenied();
       return false;
     }
     reportConnection("online");
     if (answer.refusal === "refused") return false;
-    if (answer.ok) await getDenial().confirmAuthorised(seen);
+    if (answer.ok) void getDenial().confirmAuthorised(seen);
     return true;
   }
 
