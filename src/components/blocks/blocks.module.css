@@ -233,7 +233,7 @@ sup.fn {
 /* A marker that opens its footnote: the bare number, as a button. */
 .fnMarker {
   position: relative;
-  padding: 0 2px;
+  padding: 0;
   border: 0;
   border-radius: 3px;
   background: none;
@@ -241,6 +241,8 @@ sup.fn {
   font: inherit;
   line-height: inherit;
   cursor: pointer;
+  /* Taps act at once instead of waiting to see whether they start a double-tap zoom. */
+  touch-action: manipulation;
   transition: var(--press-transition);
 }
 /* A 24px touch target centred on the number, drawn outside the text so the line keeps its spacing. */
@@ -268,7 +270,7 @@ sup.fn {
   scroll-margin-top: 16px;
 }
 .notes > div:target {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--press);
   border-radius: 4px;
 }
 .fnBack {

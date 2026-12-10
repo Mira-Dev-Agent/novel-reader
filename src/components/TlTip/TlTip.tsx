@@ -10,8 +10,13 @@
  *   scrolling and cancels it. A touch anywhere else hides the tip.
  *
  * Footnotes: the marker is a button, so a click, tap, Enter or Space opens the footnote (pressing it again
- * closes it). The tip shows the footnote's text and a link to it in the footnote list. A press outside the
- * tip, or focus moving elsewhere, closes it.
+ * closes it). The tip shows the footnote's text and a link to it in the footnote list. Opened from the keyboard,
+ * focus moves to that link, so screen readers announce the footnote and Tab reaches the link; Escape closes
+ * the tip and returns focus to the marker. A press outside the tip, or focus moving to another element
+ * outside it, closes it.
+ *
+ * In-page links in the text and the tip (note numbers, back links, the link to a footnote) first open any
+ * collapsed foreword or afterword around their target.
  *
  * Scrolling or Escape hides it in every case.
  */
@@ -20,6 +25,7 @@ import type { Lang, Rich, TlNote } from "@/shared/schema.ts";
 import { RichText } from "@/src/components/blocks/RichText.tsx";
 import tl from "@/src/components/blocks/tl.module.css";
 import { cx } from "@/src/lib/cx.ts";
+import { fragmentOf, openDetailsAround } from "@/src/lib/details.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { isContentScroll } from "@/src/lib/scroll.ts";
 
@@ -46,6 +52,8 @@ export function TlTip({
   const [shown, setShown] = useState<{ el: HTMLElement; kind: Kind; n: number } | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
   const tipId = useId();
+  /** Set when a footnote is opened from the keyboard, so the next render moves focus into the tip. */
+  const focusTip = useRef(false);
 
   useEffect(() => {
     const article = root.current;
@@ -114,14 +122,27 @@ export function TlTip({
       if (e.pointerType === "mouse" && shownKind === "tl") hideSoon();
     };
     const onClick = (e: MouseEvent) => {
+      const fragment = fragmentOf(e.target);
+      if (fragment) openDetailsAround(fragment);
       const marker = markerOf(e.target);
       if (!marker) return;
       if (shownBy === marker) hide();
-      else show(marker, "fn");
+      else {
+        // Enter and Space on a button give a click with no pointer presses (detail 0).
+        focusTip.current = e.detail === 0;
+        show(marker, "fn");
+      }
     };
     // Following the tip's link to the footnote list closes the tip.
     const onTipClick = (e: MouseEvent) => {
+      const fragment = fragmentOf(e.target);
+      if (fragment) openDetailsAround(fragment);
       if (e.target instanceof Element && e.target.closest("a")) hide();
+    };
+    // Focus leaving the open footnote's tip for anything but its marker closes it.
+    const onTipFocusOut = (e: FocusEvent) => {
+      const next = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+      if (shownKind === "fn" && next && !tip.contains(next) && next !== shownBy) hide();
     };
     const onFocusIn = (e: FocusEvent) => {
       const el = anchorOf(e.target);
@@ -189,6 +210,7 @@ export function TlTip({
     article.addEventListener("contextmenu", onContextMenu);
     article.addEventListener("click", onClick);
     tip.addEventListener("click", onTipClick);
+    tip.addEventListener("focusout", onTipFocusOut);
     tip.addEventListener("pointerenter", onTipEnter);
     tip.addEventListener("pointerleave", onTipLeave);
     document.addEventListener("pointerdown", onDown);
@@ -201,6 +223,7 @@ export function TlTip({
     return () => {
       clearTimeout(hideTimer);
       cancelPress();
+      setExpanded(shownBy, false);
       article.removeEventListener("pointerover", onOver);
       article.removeEventListener("pointerout", onOut);
       article.removeEventListener("focusin", onFocusIn);
@@ -208,6 +231,7 @@ export function TlTip({
       article.removeEventListener("contextmenu", onContextMenu);
       article.removeEventListener("click", onClick);
       tip.removeEventListener("click", onTipClick);
+      tip.removeEventListener("focusout", onTipFocusOut);
       tip.removeEventListener("pointerenter", onTipEnter);
       tip.removeEventListener("pointerleave", onTipLeave);
       document.removeEventListener("pointerdown", onDown);
@@ -217,7 +241,7 @@ export function TlTip({
       document.removeEventListener("keydown", onKey);
       removeEventListener("scroll", onScroll, { capture: true });
     };
-  }, [root, notes, footnotes]);
+  }, [root]);
 
   // Places the tip above the words when there's room, otherwise below, kept inside the viewport.
   useLayoutEffect(() => {
@@ -232,6 +256,8 @@ export function TlTip({
     const top = anchor.top - box.height - 8 >= 8 ? anchor.top - box.height - 8 : anchor.bottom + 8;
     tip.style.left = `${String(left)}px`;
     tip.style.top = `${String(top)}px`;
+    if (focusTip.current && shown.kind === "fn") tip.querySelector<HTMLElement>("a")?.focus();
+    focusTip.current = false;
   }, [shown]);
 
   const t = strings(lang);
