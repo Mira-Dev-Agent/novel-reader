@@ -110,7 +110,13 @@ describe("contents page download controls", () => {
     // The size line is shown with the menu but isn't one of its items.
     expect(menu.textContent).not.toContain("Stored on this device");
     expect(menu.parentElement?.textContent).toContain("Stored on this device: 0 B");
-    // Focus leaving the menu closes it.
+    // A blur with no new focus target (Safari blurs pressed buttons) leaves it open; focus moving out closes it.
+    fireEvent.focusOut(screen.getByRole("menuitem", { name: "Download all (5)" }), { relatedTarget: null });
+    expect(screen.getByRole("menu", { name: "Download options" })).toBeTruthy();
+    // Pressing the trigger then closes its own menu.
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("menu", { name: "Download options" })).toBeNull();
+    fireEvent.click(trigger);
     fireEvent.focusOut(screen.getByRole("menuitem", { name: "Download all (5)" }), {
       relatedTarget: document.body,
     });

@@ -21,9 +21,6 @@
   font-weight: 400;
   text-align: left;
 }
-.popup:focus {
-  outline: none;
-}
 .info {
   padding: 6px 10px 8px;
   font-size: 12.5px;

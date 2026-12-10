@@ -78,8 +78,10 @@ export function ActionMenu({
       ref={wrap}
       className={cx(styles.wrap, className)}
       onBlur={(e) => {
-        // Tabbing (or clicking) away closes the menu; moves between the trigger and the items don't.
-        if (open && !(e.relatedTarget instanceof Node && wrap.current?.contains(e.relatedTarget)))
+        // Focus moving to an element outside closes the menu (tabbing away). A blur with no new focus target
+        // is ignored: Safari blurs a button when it is pressed, so closing here would let the trigger's click
+        // reopen the menu it should close. Presses outside are handled by the pointerdown listener.
+        if (open && e.relatedTarget instanceof Node && !wrap.current?.contains(e.relatedTarget))
           setOpen(false);
       }}
     >
@@ -92,8 +94,7 @@ export function ActionMenu({
         menuId: open ? menuId : undefined,
       })}
       {open && (
-        // Focusable so a click on the info text keeps focus inside, rather than closing the menu.
-        <div className={styles.popup} tabIndex={-1}>
+        <div className={styles.popup}>
           {info && <div className={styles.info}>{info}</div>}
           <div ref={menu} id={menuId} role="menu" aria-label={label}>
             {actions.map((action) => (
