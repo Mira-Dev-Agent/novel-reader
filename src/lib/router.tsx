@@ -4,8 +4,8 @@
  *   /downloads              downloaded novels and storage use
  *   /<slug>                 a novel's contents page
  *   /<slug>/chapters/<id>   a chapter
- * Anything else resolves to the library. `downloads` is reserved: a novel with that slug couldn't be reached. In-app links change the address without reloading the page,
- * and Back/Forward re-render from the new address.
+ * Anything else resolves to the library. `downloads` is reserved: a novel with that slug couldn't be reached.
+ * In-app links change the address without reloading the page, and Back/Forward re-render from the new address.
  */
 import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "react";
 import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "@/shared/schema.ts";
