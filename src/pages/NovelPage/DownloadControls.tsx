@@ -10,6 +10,8 @@
  *
  * Part control: the same icons for the whole part (a ring filled to the stored share while its chapters
  * download), opening a menu to download the rest of the part, stop its download, or delete its downloads.
+ * Deleting while the part downloads also stops its waiting and in-flight chapters, so none is stored after
+ * the delete.
  */
 import type { ChapterGroup } from "@/shared/content.ts";
 import type { ChapterEntry, Lang, NovelManifest } from "@/shared/schema.ts";
@@ -156,13 +158,11 @@ export function PartDownload({
     });
   if (stored.length)
     actions.push({
-      label: t.deleteSome(stored.length),
+      label: inJob.length ? t.stopAndDelete(stored.length) : t.deleteSome(stored.length),
       danger: true,
-      onSelect: () =>
-        void downloads.remove(
-          novel,
-          stored.map((c) => c.id),
-        ),
+      // remove() takes the chapters it is given out of the running download first, so the part's waiting and
+      // in-flight chapters are passed too; with only the stored ones they would carry on and be stored again.
+      onSelect: () => void downloads.remove(novel, [...new Set([...stored, ...inJob].map((c) => c.id))]),
     });
   return (
     <ActionMenu

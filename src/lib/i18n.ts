@@ -100,6 +100,8 @@ const en = {
   partCount: (done: number, total: number) => `${String(done)}/${String(total)} downloaded`,
   downloadRest: (n: number) => (n === 1 ? "Download 1 chapter" : `Download ${String(n)} chapters`),
   deleteSome: (n: number) => (n === 1 ? "Delete 1 download" : `Delete ${String(n)} downloads`),
+  stopAndDelete: (n: number) =>
+    n === 1 ? "Stop and delete 1 download" : `Stop and delete ${String(n)} downloads`,
   novelDownloads: "Download options",
   downloadAll: (n: number) => `Download all (${String(n)})`,
   downloadUnread: (n: number) => `Download unread (${String(n)})`,
@@ -235,6 +237,7 @@ const ja: Strings = {
   partCount: (done: number, total: number) => `${String(total)}話中${String(done)}話ダウンロード済み`,
   downloadRest: (n: number) => `${String(n)}話をダウンロード`,
   deleteSome: (n: number) => `${String(n)}話のダウンロードを削除`,
+  stopAndDelete: (n: number) => `中止して${String(n)}話のダウンロードを削除`,
   novelDownloads: "ダウンロードの操作",
   downloadAll: (n: number) => `すべてダウンロード（${String(n)}）`,
   downloadUnread: (n: number) => `未読をダウンロード（${String(n)}）`,
