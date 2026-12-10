@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.0 — unreleased
+
+- **Language switch:** the EN / 日本語 switch in the top bar is one toggle: tapping it anywhere, including the side already shown, switches to the other language. Screen readers announce it as one button with the current language.
+- **Fix:** tapping the language switch on a phone no longer flashes a square highlight box over the rounded buttons.
+
 ## 1.3.0 — 2026-12-10
 
 - **Scrolling:** the top bar stays at the top of the window and only the page content scrolls, in its own area below it, so the scrollbar starts under the bar. Back, Forward and reload return to the place on the page where the reader left it, and keyboard scrolling works without clicking into the page first.
