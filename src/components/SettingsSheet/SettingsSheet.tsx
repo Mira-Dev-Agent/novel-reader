@@ -24,8 +24,12 @@ export function SettingsSheet({
   // Closes on Escape or a press outside the sheet (the settings button toggles it itself).
   useEffect(() => {
     if (!open) return;
+    // Escape returns focus to the settings button, since focus inside the sheet is lost once it turns inert.
+    // A press outside leaves focus wherever that press put it.
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key !== "Escape") return;
+      onClose();
+      toggle.current?.focus();
     };
     const onDown = (e: PointerEvent) => {
       const target = e.target instanceof Element ? e.target : null;
