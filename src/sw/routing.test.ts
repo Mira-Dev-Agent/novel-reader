@@ -3,6 +3,7 @@ import {
   SHELL_CACHE_PREFIX,
   COVERS_CACHE,
   coverSlug,
+  readBuildMarker,
   installProblem,
   isImmutable,
   routeRequest,
@@ -15,6 +16,15 @@ import {
 const ORIGIN = "https://reader.example.test";
 const precached = new Set(["/assets/index-abc.js", "/icons/icon.svg", "/manifest.webmanifest"]);
 const req = (path: string, mode = "cors", method = "GET") => ({ url: ORIGIN + path, method, mode });
+
+describe("readBuildMarker", () => {
+  it("reads the revision from the marker the build writes, and nothing from a page without one", () => {
+    expect(readBuildMarker('<head><meta name="app-build" content="0a1b2c3d4e5f6789"></head>')).toBe(
+      "0a1b2c3d4e5f6789",
+    );
+    expect(readBuildMarker("<head><title>Reader</title></head>")).toBeNull();
+  });
+});
 
 describe("coverSlug", () => {
   it("reads the novel slug from a cover path only", () => {

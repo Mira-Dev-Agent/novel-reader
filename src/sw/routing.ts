@@ -24,6 +24,18 @@ export const COVERS_CACHE = `${PREFIX}covers-v1`;
 export const SHELL_URL = "/";
 /** How long a navigation or cover request may take before the cached copy is used instead. */
 export const NETWORK_TIMEOUT_MS = 4_000;
+/**
+ * The build marker vite.config.ts writes into index.html's head: `<meta name="app-build" content="<revision>">`,
+ * where the revision is the one its service worker carries. vite.config.ts writes the same format (it can't
+ * import this module).
+ */
+const BUILD_MARKER = /<meta name="app-build" content="([0-9a-f]+)">/;
+
+/** The build revision an index.html was built with, or null when it has no marker (builds before 1.5.0). */
+export function readBuildMarker(html: string): string | null {
+  return BUILD_MARKER.exec(html)?.[1] ?? null;
+}
+
 /** Message a page sends to a waiting worker to make it take over now. */
 export const SKIP_WAITING = "SKIP_WAITING";
 

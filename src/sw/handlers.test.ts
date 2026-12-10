@@ -26,16 +26,29 @@ function memoryCache(entries: Record<string, Response> = {}): CacheLike & { entr
       map.set(key, response);
       return Promise.resolve();
     },
+    delete: (key) => Promise.resolve(map.delete(key)),
   };
 }
+
+const REVISION = "abc123";
+/** An index.html as a build writes it, with the build marker when `revision` is given. */
+const page = (body: string, revision?: string, init: ResponseInit = {}) =>
+  new Response(
+    `<html><head>${revision === undefined ? "" : `<meta name="app-build" content="${revision}">`}</head>${body}</html>`,
+    { status: 200, headers: { "content-type": "text/html; charset=utf-8" }, ...init },
+  );
 
 function setup(
   fetch: HandlerEnv["fetch"],
   caches: Record<string, CacheLike>,
   locks = memoryLocks(),
   denial: HandlerEnv["denial"] = { isDenied: () => Promise.resolve(false), record: () => Promise.resolve() },
+  extra: Partial<HandlerEnv> = {},
 ) {
   return createHandlers({
+    revision: REVISION,
+    precacheUrls: [],
+    matchAny: () => Promise.resolve(undefined),
     fetch,
     openCache: (name) => Promise.resolve(caches[name] ?? memoryCache()),
     shellCache: "shell",
@@ -43,6 +56,7 @@ function setup(
     timeoutMs: 50,
     locks,
     denial,
+    ...extra,
   });
 }
 
@@ -96,6 +110,87 @@ describe("navigation", () => {
     await vi.advanceTimersByTimeAsync(60);
     respond(new Response("late"));
     expect(await (await answer).text()).toBe("late");
+  });
+});
+
+describe("build marker", () => {
+  const ownShell = () => memoryCache({ [SHELL_URL]: page("own", REVISION) });
+  const install = (
+    fetch: HandlerEnv["fetch"],
+    caches: Record<string, CacheLike>,
+    extra: Partial<HandlerEnv> = {},
+  ) => setup(fetch, caches, memoryLocks(), undefined, extra).install();
+
+  it("fails the install when the server's shell belongs to another build", async () => {
+    const shell = memoryCache();
+    await expect(install(() => Promise.resolve(page("newer", "fff999")), { shell })).rejects.toThrow(
+      /another build/,
+    );
+    expect(shell.entries.has(SHELL_URL)).toBe(false);
+  });
+
+  it("deletes a leftover shell from another build and fails, so the retry fetches it afresh", async () => {
+    const shell = memoryCache({ [SHELL_URL]: page("leftover", "fff999") });
+    const fetch = vi.fn(() => Promise.resolve(page("own", REVISION)));
+    await expect(install(fetch, { shell })).rejects.toThrow(/another build/);
+    expect(shell.entries.has(SHELL_URL)).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+    await install(fetch, { shell });
+    expect(await shell.entries.get(SHELL_URL)?.text()).toContain("own");
+  });
+
+  it("installs under a worker from before the marker, ignoring that build's unmarked shell", async () => {
+    // The older worker's shell cache, named after its own revision, holds an index.html with no marker.
+    const old = memoryCache({ [SHELL_URL]: page("old"), "/assets/app-1.js": new Response("js") });
+    const shell = memoryCache();
+    const fetch = vi.fn((input: RequestInfo) =>
+      Promise.resolve(input === SHELL_URL ? page("own", REVISION) : new Response("fresh")),
+    );
+    await install(
+      fetch,
+      { shell, "novel-reader-shell-0123": old },
+      {
+        precacheUrls: ["/assets/app-1.js", "/manifest.webmanifest"],
+        matchAny: (key) => old.match(key),
+      },
+    );
+    expect(await shell.entries.get(SHELL_URL)?.text()).toContain("own");
+    // The immutable asset is copied from the older build; the rest comes from the network.
+    expect(await shell.entries.get("/assets/app-1.js")?.text()).toBe("js");
+    expect(fetch.mock.calls.map(([input]) => input)).toEqual([SHELL_URL, "/manifest.webmanifest"]);
+    expect(await old.entries.get(SHELL_URL)?.text()).toContain("old");
+  });
+
+  it("serves the worker's own shell when the network returns another build's page", async () => {
+    const { navigation } = setup(() => Promise.resolve(page("newer", "fff999")), { shell: ownShell() });
+    expect(await (await navigation(navigate())).text()).toContain("own");
+  });
+
+  it("serves the worker's own shell when the network returns a page with no marker", async () => {
+    const { navigation } = setup(() => Promise.resolve(page("old")), { shell: ownShell() });
+    expect(await (await navigation(navigate())).text()).toContain("own");
+  });
+
+  it("returns the network's page when it belongs to this build, with its body intact", async () => {
+    const { navigation } = setup(() => Promise.resolve(page("fresh", REVISION)), { shell: ownShell() });
+    expect(await (await navigation(navigate())).text()).toContain("fresh");
+  });
+
+  it("falls back to the cached shell when the page's body stalls", async () => {
+    vi.useFakeTimers();
+    const stalled = new Response(new ReadableStream<Uint8Array>(), {
+      status: 200,
+      headers: { "content-type": "text/html" },
+    });
+    const { navigation } = setup(() => Promise.resolve(stalled), { shell: ownShell() });
+    const answer = navigation(navigate());
+    await vi.advanceTimersByTimeAsync(60);
+    expect(await (await answer).text()).toContain("own");
+  });
+
+  it("returns another build's page when no shell is cached yet", async () => {
+    const { navigation } = setup(() => Promise.resolve(page("newer", "fff999")), { shell: memoryCache() });
+    expect(await (await navigation(navigate())).text()).toContain("newer");
   });
 });
 
