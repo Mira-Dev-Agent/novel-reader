@@ -1047,3 +1047,20 @@ describe("commands from pages", () => {
     expect(skipWaiting).toHaveBeenCalledOnce();
   });
 });
+
+describe("a run whose lock query fails", () => {
+  it("still sends the request, keeping every other run's open entry", async () => {
+    const gate = memoryGate();
+    await gate.begin("other", new Set());
+    const locks: LockManagerLike = {
+      ...memoryLocks(),
+      held: () => Promise.reject(new Error("query")),
+    };
+    const fetch = vi.fn<HandlerEnv["fetch"]>(() => Promise.resolve(image("fresh")));
+    const { cover } = setup(fetch, {}, locks, denialEnv(), { gate });
+    const work: Promise<unknown>[] = [];
+    expect(await (await cover(coverRequest(), (w) => work.push(w))).text()).toBe("fresh");
+    await Promise.all(work);
+    expect(gate.current().entries).toEqual([{ generation: 1, run: "other", clearedFrom: null }]);
+  });
+});

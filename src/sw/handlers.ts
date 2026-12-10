@@ -332,12 +332,12 @@ export function createHandlers(env: HandlerEnv): Handlers {
       if (response !== "timeout") {
         if (response.ok && response.type === "basic") return response;
         if (response.status === 404 || response.status === 403) return response;
-        return (await cached(cache, key, durable)) ?? response;
+        return (await cached(cache, key)) ?? response;
       }
     } catch {
       // Offline: use the stored copy below.
     }
-    return (await cached(cache, key, durable)) ?? Response.error();
+    return (await cached(cache, key)) ?? Response.error();
   }
 
   /**
@@ -356,7 +356,9 @@ export function createHandlers(env: HandlerEnv): Handlers {
           .filter((entry) => entry.clearedFrom === null && entry.run !== run)
           .map((entry) => entry.run),
       );
-      const live = others.size > 0 ? await liveRuns() : null;
+      // A failed lock query leaves liveness unknown, like having no cross-tab locks: no run is taken for
+      // abandoned, every open entry is kept, and the request is still entered and sent.
+      const live = others.size > 0 ? await liveRuns().catch(() => null) : null;
       const abandoned = new Set(live === null ? [] : [...others].filter((other) => !live.has(other)));
       return await env.gate.begin(run, abandoned);
     } catch {
@@ -364,7 +366,10 @@ export function createHandlers(env: HandlerEnv): Handlers {
     }
   }
 
-  /** The runs whose run lock is held now, or null when that can't be known (no cross-tab locks). */
+  /**
+   * The runs whose run lock is held now, or null when that can't be known (no cross-tab locks); rejects when
+   * the lock query fails.
+   */
   async function liveRuns(): Promise<Set<string> | null> {
     if (!env.locks.crossTab) return null;
     const names = await env.locks.held();
@@ -380,7 +385,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * and the Worker's owner denial is observed. Both read clones, so the response stays readable for the page.
    * A 403 counts as being classified from the moment it arrives (synchronously, before the response reaches
    * any other code) until its body has been read or `timeoutMs` has passed. `local` and `durable` are the
-   * request's generations in the memory and durable gates (`durable` is null when it couldn't be entered).
+   * request's generations in the memory and durable gates.
    *
    * A 403 still unclassified at the deadline is unresolved at once, and its body is still classified when it
    * arrives: the callback for that is attached before anything is awaited, and the work it starts (writing a
@@ -392,7 +397,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
     key: string,
     response: Response,
     local: number,
-    durable: number | null,
+    durable: number,
   ): Promise<void> {
     if (response.ok && response.type === "basic") {
       // The clone is taken before anything is awaited, while the page hasn't read the body yet.
@@ -425,7 +430,7 @@ export function createHandlers(env: HandlerEnv): Handlers {
   async function classified(
     refusal: Awaited<ReturnType<typeof refusalOf>>,
     local: number,
-    durable: number | null,
+    durable: number,
   ): Promise<void> {
     if (refusal === "unreadable") return settleGate(local, durable, "unresolved");
     if (refusal !== "denied") return settleGate(local, durable, "settled");
@@ -438,9 +443,9 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * Ends request `local` in the memory gate at once, and queues the same change to entry `durable` of the
    * durable gate, whose writes run in order and are retried (`flushGate`).
    */
-  function settleGate(local: number, durable: number | null, outcome: CoverOutcome): Promise<void> {
+  function settleGate(local: number, durable: number, outcome: CoverOutcome): Promise<void> {
     memoryGate = settleCoverIn(memoryGate, local, outcome);
-    if (durable !== null) gateWrites.push({ generation: durable, outcome });
+    gateWrites.push({ generation: durable, outcome });
     return flushGate();
   }
 
@@ -552,19 +557,14 @@ export function createHandlers(env: HandlerEnv): Handlers {
    * The cached copy of a cover, unless the worker isn't sure the account is allowed: the refusal while a
    * denial is known (latched but not yet written, or in the record); nothing while a 403 is still being
    * classified, while the memory or durable gate holds covers back (`coverGateBlocks`: an unresolved 403, or
-   * a request an earlier run of the worker left open), while the record or the gate can't be read, or when
-   * this request couldn't be entered in the durable gate (`durable` is null) before it was sent. Once an
-   * observation is written, the record alone decides, so a page's later clear of it takes effect here too.
+   * a request another run left open), or while the record or the gate can't be read. Once an observation is
+   * written, the record alone decides, so a page's later clear of it takes effect here too.
    * The denial checks come after the cache read, and reading the record and the gate is the last await, so a
    * denial or gate change committed while the cache answered still refuses the copy.
    */
-  async function cached(
-    cache: CacheLike,
-    key: string,
-    durable: number | null,
-  ): Promise<Response | undefined> {
+  async function cached(cache: CacheLike, key: string): Promise<Response | undefined> {
     const hit = await cache.match(key);
-    if (!hit || durable === null) return undefined;
+    if (!hit) return undefined;
     let recorded: boolean;
     let gate: CoverGate;
     try {
