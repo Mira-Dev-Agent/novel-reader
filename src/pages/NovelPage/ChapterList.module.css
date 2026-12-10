@@ -4,11 +4,18 @@
   padding: 0;
   border-top: 1px solid var(--line);
 }
+/* A row: the chapter link (or edit-mode checkbox label) filling the width, then its download control. */
+.chapters li {
+  display: flex;
+  align-items: center;
+  border-bottom: 1px solid var(--line);
+}
 .chapters li a {
+  flex: 1;
+  min-width: 0;
   display: flex;
   gap: 12px;
   padding: 13px 6px;
-  border-bottom: 1px solid var(--line);
   text-decoration: none;
   color: inherit;
   font-size: 15px;
@@ -59,11 +66,12 @@
   color: #fff;
 }
 .chapters li label {
+  flex: 1;
+  min-width: 0;
   display: flex;
   gap: 12px;
   align-items: center;
   padding: 13px 6px;
-  border-bottom: 1px solid var(--line);
   font-size: 15px;
   cursor: pointer;
   user-select: none;
@@ -88,15 +96,25 @@
 .chapterGroups.editing {
   margin-bottom: 72px;
 }
-/* Part heading above each run of chapters; the first part sits directly under the Chapters heading. */
+/* Part heading above each run of chapters, with the part's download count and control at the end; the first
+   part sits directly under the Chapters heading. */
+.partRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 28px 2px 6px 0;
+  min-height: 36px;
+}
+.group:first-child .partRow {
+  margin-top: 0;
+}
 .partHeading {
-  margin: 28px 0 8px;
+  flex: 1;
+  min-width: 0;
+  margin: 0;
   padding: 0 6px;
   font: 600 14px var(--ui);
   color: var(--muted);
-}
-.group:first-child .partHeading {
-  margin-top: 0;
 }
 .partHeading.ja {
   font-family: var(--font-ja);

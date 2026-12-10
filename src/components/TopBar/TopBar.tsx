@@ -17,16 +17,19 @@ type Title = LibraryEntry["title"];
  * The top bar on every page, above the scrolling content: the site menu button, the app name (a link to the library)
  * and page title, the language switch and the settings button. On chapter pages the novel's titles follow below, one per line.
  *
- * `menu` is page-specific content added to the site menu below its Home and Library links.
+ * `menu` is page-specific content added to the site menu below its Home and Library links; `actions` are
+ * page-specific controls placed before the settings button.
  */
 export function TopBar({
   title,
   menu,
   novel,
   onLang,
+  actions,
 }: {
   title: string;
   menu?: ReactNode;
+  actions?: ReactNode;
   novel?: Title;
   onLang?: (lang: Lang) => void;
 }) {
@@ -101,6 +104,7 @@ export function TopBar({
             </span>
           ))}
         </button>
+        {actions}
         <IconButton
           ref={settingsButton}
           icon={ICONS.type}

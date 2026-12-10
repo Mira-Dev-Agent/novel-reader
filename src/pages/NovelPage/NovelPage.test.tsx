@@ -93,3 +93,22 @@ describe("contents page edit mode", () => {
     expect(boxes.map((box) => box.checked)).toEqual([true, true, true, true, true]);
   });
 });
+
+describe("contents page download controls", () => {
+  it("gives each chapter, each part and the top bar a download control, hidden in edit mode", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const parts = [{ title: { en: "Part One", ja: "第一部" }, first: "b" }];
+    render(<NovelPage entry={entry} novel={{ ...novel, parts }} />);
+    expect(screen.getAllByRole("button", { name: /^Download Chapter \d: Title [a-e]$/ })).toHaveLength(5);
+    expect(screen.getByRole("button", { name: "Downloads: Part One: 0/4 downloaded" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Download options" }));
+    expect(screen.getByRole("menuitem", { name: "Download all (5)" })).toBeTruthy();
+    expect(screen.getByRole("menu", { name: "Download options" }).textContent).toContain(
+      "Stored on this device: 0 B",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+    expect(screen.queryAllByRole("button", { name: /^Download Chapter/ })).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /^Downloads: Part One/ })).toBeNull();
+  });
+});

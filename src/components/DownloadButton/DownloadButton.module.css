@@ -1,0 +1,82 @@
+/* Round download control at the end of a chapter row or part heading. */
+.button {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  /* The icon changes on tap, so the browser's square tap highlight isn't needed. */
+  -webkit-tap-highlight-color: transparent;
+}
+/* Hover highlight only on devices with a real pointer; on touch screens :hover would stay stuck after a tap. */
+@media (hover: hover) {
+  .button:hover {
+    background: var(--accent-soft);
+  }
+}
+.button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.glyph {
+  width: 24px;
+  height: 24px;
+  overflow: visible;
+}
+.line {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.filled {
+  fill: currentColor;
+}
+/* The check is drawn in the page background colour, so it reads as cut out of the filled circle. */
+.check {
+  fill: none;
+  stroke: var(--bg);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.track {
+  fill: none;
+  stroke: color-mix(in srgb, currentColor 25%, transparent);
+  stroke-width: 2;
+}
+.arc {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  transition: stroke-dasharray 0.2s;
+}
+.stop {
+  fill: currentColor;
+}
+.spin {
+  animation: spin 1s linear infinite;
+}
+.spin .stop {
+  /* The stop square stays upright while the ring turns around it. */
+  animation: spin 1s linear infinite reverse;
+  transform-origin: 12px 12px;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .spin,
+  .spin .stop {
+    animation: none;
+  }
+}

@@ -4,21 +4,30 @@ import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { chapterNumber, chapterTitle, partIsJa, partTitle, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
+import type { NovelDownloads } from "@/src/offline/downloads.ts";
 import { store } from "@/src/state/store.ts";
+import { ChapterDownload, PartCount, PartDownload } from "@/src/pages/NovelPage/DownloadControls.tsx";
 import { SectionHeading } from "@/src/pages/NovelPage/SectionHeading.tsx";
 import styles from "@/src/pages/NovelPage/ChapterList.module.css";
 import { SELECT_ACTIONS, quickSelect, type SelectAction } from "@/src/pages/NovelPage/quickSelect.ts";
 
+/**
+ * The contents page's chapter list, under its part headings. Each row links to its chapter and ends with the
+ * chapter's download control; each part heading has the part's download control and count. Edit mode swaps
+ * the links for checkboxes (and hides the download controls) to mark chapters read or unread.
+ */
 export function ChapterList({
   novel,
   lang,
   marks,
   currentId,
+  downloads,
 }: {
   novel: NovelManifest;
   lang: Lang;
   marks: Readonly<Record<string, string>>;
   currentId: string | undefined;
+  downloads: NovelDownloads;
 }) {
   const t = strings(lang);
   const [editing, setEditing] = useState(false);
@@ -84,12 +93,20 @@ export function ChapterList({
         {groups.map((group) => (
           <div key={group.part?.first ?? ""} className={styles.group}>
             {group.part && (
-              <h3
-                className={cx(styles.partHeading, partIsJa(group.part, lang) && styles.ja)}
-                lang={partIsJa(group.part, lang) ? "ja" : undefined}
-              >
-                {partTitle(group.part, lang)}
-              </h3>
+              <div className={styles.partRow}>
+                <h3
+                  className={cx(styles.partHeading, partIsJa(group.part, lang) && styles.ja)}
+                  lang={partIsJa(group.part, lang) ? "ja" : undefined}
+                >
+                  {partTitle(group.part, lang)}
+                </h3>
+                {!editing && (
+                  <>
+                    <PartCount group={group} state={downloads} lang={lang} />
+                    <PartDownload novel={novel} group={group} state={downloads} lang={lang} />
+                  </>
+                )}
+              </div>
             )}
             <ul className={styles.chapters}>
               {group.chapters.map(({ chapter, index }) => {
@@ -122,9 +139,15 @@ export function ChapterList({
                         {inner}
                       </label>
                     ) : (
-                      <Link href={`/${novel.slug}/chapters/${chapter.id}`} className={className || undefined}>
-                        {inner}
-                      </Link>
+                      <>
+                        <Link
+                          href={`/${novel.slug}/chapters/${chapter.id}`}
+                          className={className || undefined}
+                        >
+                          {inner}
+                        </Link>
+                        <ChapterDownload novel={novel} chapter={chapter} state={downloads} lang={lang} />
+                      </>
                     )}
                   </li>
                 );

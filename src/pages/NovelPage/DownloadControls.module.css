@@ -1,0 +1,41 @@
+/* Cell at the end of a chapter row holding its download control; empty cells keep the rows aligned. */
+.cell {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  width: 36px;
+  height: 36px;
+  margin: 0 2px 0 4px;
+}
+/* "Updated" dot on the check: a button of its own, with a larger hit area than the visible dot. */
+.dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.dot span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--thread-sister);
+  box-shadow: 0 0 0 2px var(--bg);
+}
+.dot:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.count {
+  font: 500 12px var(--ui);
+  color: var(--muted);
+  white-space: nowrap;
+}

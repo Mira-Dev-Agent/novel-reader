@@ -84,6 +84,7 @@ const en = {
   notDownloaded: "This isn't downloaded, and the app is offline. Connect to the internet to read it.",
   sessionExpired: "Your sign-in has expired, and this isn't downloaded. Sign in again to read it.",
   downloads: "Downloads",
+  download: "Download",
   downloadChapter: (label: string) => `Download ${label}`,
   downloadingChapter: (label: string) => `Downloading ${label}`,
   downloadedChapter: (label: string) => `${label}: downloaded`,
@@ -211,6 +212,7 @@ const ja: Strings = {
   sessionExpired:
     "ログインの有効期限が切れ、この話はダウンロードされていません。読むには再ログインしてください。",
   downloads: "ダウンロード",
+  download: "ダウンロード",
   downloadChapter: (label: string) => `${label}をダウンロード`,
   downloadingChapter: (label: string) => `${label}をダウンロード中`,
   downloadedChapter: (label: string) => `${label}：ダウンロード済み`,

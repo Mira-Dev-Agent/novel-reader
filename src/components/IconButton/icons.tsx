@@ -9,6 +9,7 @@ export const ICONS = {
   type: "M4 19 9 5l5 14M6 14h6M15 19l3-8 3 8M16 17h4",
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
+  download: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14",
 };
 
 export const Icon = ({ d }: { d: string }) => (
