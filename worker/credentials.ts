@@ -15,11 +15,12 @@
  * Concurrent requests on an isolate without usable credentials share one signer call. The shared promise
  * resolves with plain data, which other requests may await. If the request that started the call is cancelled,
  * the Workers runtime may cancel the call's I/O with it, so the promise may never settle. Each shared call
- * therefore has a deadline, `SIGNER_TIMEOUT_MS` after it started (its own fetch gives up by then):
- * - a request finding a shared call past its deadline drops it and starts a new one, without waiting;
- * - a waiter still waiting at the deadline moves to the call's replacement, which the first such waiter
- *   starts and records on the dead call, so every waiter on it shares that one replacement and its result,
- *   including a failure. A waiter whose replacement also misses its deadline answers `ok: false`.
+ * therefore has a deadline, `SIGNER_TIMEOUT_MS` after it started; its own fetch is aborted by then. A call past
+ * its deadline is dead, and gets exactly one successor, recorded on it by `successor` (synchronously, so no
+ * other request can slip in between). Whoever notices first creates it: a new request finding the dead call
+ * (which then waits for the successor) or a waiter whose wait ran out. Every waiter on the dead call then
+ * shares that successor and its result, including a failure, even if the successor has already finished. A
+ * waiter whose successor also misses its deadline answers `ok: false`.
  * A shared call that failed is not repeated by its waiters.
  *
  * After S3 refuses a request (403), `refreshAfterRefusal` decides whether to try fresh credentials. S3 also
@@ -165,6 +166,7 @@ async function requestCredentials(
   config: SignerConfig,
   id: string,
   assertion: string,
+  deadline: number,
 ): Promise<CredentialsResult> {
   if (!config.url.startsWith("https://")) {
     console.error("Signer: configuration error (url)");
@@ -183,7 +185,8 @@ async function requestCredentials(
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
       redirect: "manual",
-      signal: AbortSignal.timeout(SIGNER_TIMEOUT_MS),
+      // Ends with the call's deadline, which already started before signing.
+      signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
     });
   } catch (error) {
     console.error("Signer: request failed", error instanceof Error ? error.name : "error");
@@ -232,21 +235,31 @@ function within<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 
 /** Starts a signer call that concurrent requests for the same configuration can join. */
 function startShared(config: SignerConfig, id: string, assertion: string): SharedCall {
-  const promise = requestCredentials(config, id, assertion).finally(() => {
+  const startedAt = Date.now();
+  const promise = requestCredentials(config, id, assertion, startedAt + SIGNER_TIMEOUT_MS).finally(() => {
     if (inFlight?.promise === promise) inFlight = null;
   });
-  inFlight = { configId: id, promise, startedAt: Date.now(), replacement: null };
+  inFlight = { configId: id, promise, startedAt, replacement: null };
   return inFlight;
 }
 
-/** The running shared call for `id`, or null. A call past its deadline is dropped and counts as none. */
-function liveShared(id: string): SharedCall | null {
-  if (inFlight?.configId !== id) return null;
-  if (Date.now() - inFlight.startedAt >= SIGNER_TIMEOUT_MS) {
-    inFlight = null;
-    return null;
+function isLive(call: SharedCall): boolean {
+  return Date.now() - call.startedAt < SIGNER_TIMEOUT_MS;
+}
+
+/**
+ * The successor of a dead call: the one already recorded on it, or else the running call for the same
+ * configuration if that is live, or else a new call. Recorded on `dead` before returning.
+ */
+function successor(dead: SharedCall, config: SignerConfig, assertion: string): SharedCall {
+  if (!dead.replacement) {
+    const current = inFlight;
+    dead.replacement =
+      current && current !== dead && current.configId === dead.configId && isLive(current)
+        ? current
+        : startShared(config, dead.configId, assertion);
   }
-  return inFlight;
+  return dead.replacement;
 }
 
 /** Waits for `call` until its deadline; null if it hasn't settled by then. */
@@ -265,14 +278,14 @@ export async function readCredentials(config: SignerConfig, assertion: string): 
   if (entry?.configId === id && entry.credentials.expiresAtMs - Date.now() > REFRESH_MARGIN_MS)
     return { ok: true, entry };
 
-  const shared = liveShared(id);
+  const shared = inFlight?.configId === id ? inFlight : null;
   if (!shared) return startShared(config, id, assertion).promise;
+  // A dead call is never joined: its successor is (and is recorded for the dead call's own waiters).
+  if (!isLive(shared)) return (await untilDeadline(successor(shared, config, assertion))) ?? { ok: false };
   // A settled shared call (success or failure) is the answer; only a call that missed its deadline is replaced.
   const joined = await untilDeadline(shared);
   if (joined) return joined;
-  // The first waiter past the deadline records the replacement; later ones, even much later, reuse it.
-  shared.replacement ??= liveShared(id) ?? startShared(config, id, assertion);
-  return (await untilDeadline(shared.replacement)) ?? { ok: false };
+  return (await untilDeadline(successor(shared, config, assertion))) ?? { ok: false };
 }
 
 /**
@@ -288,5 +301,5 @@ export async function refreshAfterRefusal(
     return null;
   // Marked before any await, so concurrent refusals of the same entry don't each start a call.
   used.forcedRefresh = true;
-  return requestCredentials(config, used.configId, assertion);
+  return requestCredentials(config, used.configId, assertion, Date.now() + SIGNER_TIMEOUT_MS);
 }

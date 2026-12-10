@@ -333,27 +333,39 @@ describe("signer mode", () => {
       expect(signerCalls).toHaveLength(1);
     });
 
-    /** Fakes timers and the clock; `hangs` is how many signer calls never answer, in order. */
-    function stalledSigner(hangs: number) {
+    /**
+     * Fakes timers and the clock. The first `hangs` signer calls never answer, the rest go to `after`. Returns
+     * `reached(n)`, which resolves once the `n`th call has reached the signer, so tests wait for a call to
+     * start without advancing fake time.
+     */
+    function stalledSigner(hangs: number, after: SignerStub = defaultSigner) {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
       vi.setSystemTime(Date.UTC(2026, 11, 11, 4, 0, 0));
       let left = hangs;
+      let calls = 0;
+      const waiters: { n: number; resolve: () => void }[] = [];
       signer = async (request) => {
+        calls++;
+        for (const w of waiters) if (w.n <= calls) w.resolve();
         if (left > 0) {
           left--;
           // Stands in for a call whose originating request was cancelled: it never answers.
           return new Promise<Response>(() => undefined);
         }
-        return defaultSigner(request);
+        return after(request);
       };
+      return (n: number) =>
+        calls >= n
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => {
+              waiters.push({ n, resolve });
+            });
     }
 
     it("replace a call that never settles, and later renewals don't wait on it", async () => {
-      stalledSigner(1);
+      const reached = stalledSigner(1);
       void readCredentials(config, assertion);
-      await vi.waitFor(() => {
-        expect(signerCalls).toHaveLength(1);
-      });
+      await reached(1);
       const waiting = readCredentials(config, assertion);
       await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
       expect((await waiting).ok).toBe(true);
@@ -370,11 +382,9 @@ describe("signer mode", () => {
     });
 
     it("give every waiter on a dead call the same replacement, however late it joined", async () => {
-      stalledSigner(1);
+      const reached = stalledSigner(1);
       void readCredentials(config, assertion);
-      await vi.waitFor(() => {
-        expect(signerCalls).toHaveLength(1);
-      });
+      await reached(1);
       const early = readCredentials(config, assertion);
       await vi.advanceTimersByTimeAsync(3000);
       const late = readCredentials(config, assertion);
@@ -384,15 +394,33 @@ describe("signer mode", () => {
       expect(signerCalls).toHaveLength(2);
     });
 
-    it("let a request after a dead replacement start a fresh call without waiting", async () => {
-      stalledSigner(2);
-      void readCredentials(config, assertion);
-      await vi.waitFor(() => {
-        expect(signerCalls).toHaveLength(1);
+    for (const [outcome, after, ok] of [
+      ["succeeds", defaultSigner, true],
+      ["fails", () => Response.json({ error: "unavailable" }, { status: 503 }), false],
+    ] as const) {
+      it(`give a dead call's waiters the successor a new request started, after it ${outcome}`, async () => {
+        const reached = stalledSigner(1, after);
+        void readCredentials(config, assertion);
+        await reached(1);
+        const waiting = readCredentials(config, assertion);
+        // The clock passes the deadline without firing the waiter's timer, so a new request notices first.
+        vi.setSystemTime(Date.now() + SIGNER_TIMEOUT_MS);
+        expect((await readCredentials(config, assertion)).ok).toBe(ok);
+        expect(signerCalls).toHaveLength(2);
+        // The successor has finished; the waiter now wakes and must reuse it, not start a third call.
+        await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
+        expect((await waiting).ok).toBe(ok);
+        expect(signerCalls).toHaveLength(2);
       });
+    }
+
+    it("let a request after a dead replacement start a fresh call without waiting", async () => {
+      const reached = stalledSigner(2);
+      void readCredentials(config, assertion);
+      await reached(1);
       const waiting = readCredentials(config, assertion);
       await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
-      expect(signerCalls).toHaveLength(2);
+      await reached(2);
       await vi.advanceTimersByTimeAsync(SIGNER_TIMEOUT_MS);
       expect((await waiting).ok).toBe(false);
       // No timer is advanced from here: a request joining the dead replacement would never finish.
