@@ -70,7 +70,8 @@ export function hasAppUpdateNotice({ phase, offer, message }: ReturnType<typeof 
 export function AppUpdateNotices({ t, inSheet = false }: { t: Strings; inSheet?: boolean }) {
   if (!inSheet) return <AppUpdateRows t={t} />;
   return (
-    <div className={styles.inSheet}>
+    // A live region, so a result arriving while focus stays on Check for app update is announced.
+    <div className={styles.inSheet} aria-live="polite">
       <AppUpdateRows t={t} />
     </div>
   );

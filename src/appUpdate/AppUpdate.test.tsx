@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
 import { CHECK_INTERVAL_MS, LAST_CHECK_KEY, checkDaily, resetAppUpdate } from "@/src/appUpdate/state.ts";
@@ -318,25 +319,63 @@ describe("Settings app row", () => {
     expect(screen.queryByText(t.appUpdateTitle("1.1.0"))).toBeNull();
   });
 
-  it("shows the update prompt inside the open sheet, and under the top bar once it closes", async () => {
-    setAppHint({ version: "1.0.0", code: 10000 });
-    const sheet = (open: boolean) => (
+  /** Notices and a sheet whose open state closes on its own outside-press and Escape handling. */
+  function SheetHarness() {
+    const [open, setOpen] = useState(true);
+    return (
       <>
         <Notices />
-        <SettingsSheet open={open} toggle={{ current: null }} onClose={() => undefined} />
+        <p>Page</p>
+        <SettingsSheet
+          open={open}
+          toggle={{ current: null }}
+          onClose={() => {
+            setOpen(false);
+          }}
+        />
       </>
     );
-    const { rerender } = render(sheet(true));
+  }
+
+  /** A full press: pointerdown (which the sheet checks for outside presses), then click. */
+  const press = (element: Element) => {
+    fireEvent.pointerDown(element);
+    fireEvent.click(element);
+  };
+
+  const sheetDialog = () => document.querySelector("[role=dialog]");
+
+  it("shows the update prompt inside the open sheet, where Update works without closing it", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    render(<SheetHarness />);
     await flush();
-    fireEvent.click(screen.getByRole("button", { name: t.checkForAppUpdate }));
+    const check = screen.getByRole("button", { name: t.checkForAppUpdate });
+    check.focus();
+    press(check);
+    // The button stays focusable while the check runs.
+    expect(document.activeElement).toBe(check);
     await flush();
+    expect(document.activeElement).toBe(check);
     // One prompt, inside the sheet, since the open sheet covers the bar under the top bar.
-    const title = screen.getByText(t.appUpdateTitle("1.1.0"));
-    expect(screen.getByRole("dialog", { name: t.settings }).contains(title)).toBe(true);
-    rerender(sheet(false));
-    const moved = screen.getByText(t.appUpdateTitle("1.1.0"));
-    expect(document.querySelector("[role=dialog]")?.contains(moved)).toBe(false);
-    fireEvent.click(screen.getByRole("button", { name: t.update }));
+    expect(screen.getAllByText(t.appUpdateTitle("1.1.0"))).toHaveLength(1);
+    expect(sheetDialog()?.contains(screen.getByText(t.appUpdateTitle("1.1.0")))).toBe(true);
+    press(screen.getByRole("button", { name: t.update }));
+    await flush();
+    expect(saved).toEqual(["library-1.1.0.apk"]);
+    expect(sheetDialog()?.getAttribute("aria-hidden")).toBe("false");
+  });
+
+  it("moves the update prompt under the top bar once the sheet closes", async () => {
+    setAppHint({ version: "1.0.0", code: 10000 });
+    render(<SheetHarness />);
+    await flush();
+    press(screen.getByRole("button", { name: t.checkForAppUpdate }));
+    await flush();
+    press(screen.getByText("Page"));
+    expect(sheetDialog()?.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getAllByText(t.appUpdateTitle("1.1.0"))).toHaveLength(1);
+    expect(sheetDialog()?.contains(screen.getByText(t.appUpdateTitle("1.1.0")))).toBe(false);
+    press(screen.getByRole("button", { name: t.update }));
     await flush();
     expect(saved).toEqual(["library-1.1.0.apk"]);
   });

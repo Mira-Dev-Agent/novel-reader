@@ -30,9 +30,10 @@ export function AppRow({ open, t }: { open: boolean; t: Strings }) {
           <button
             type="button"
             className={styles.appButton}
-            disabled={busy}
+            // aria-disabled rather than disabled: a disabled button drops keyboard focus while the check runs.
+            aria-disabled={busy}
             onClick={() => {
-              void checkNow();
+              if (!busy) void checkNow();
             }}
           >
             {t.checkForAppUpdate}
