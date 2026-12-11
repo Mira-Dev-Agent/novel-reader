@@ -226,7 +226,7 @@ export async function fetchVerifiedApk(
 }
 
 /** The file name a verified APK is saved under. */
-export const apkFileName = (manifest: AppManifest): string => `library-${manifest.version}.apk`;
+export const apkFileName = (manifest: AppManifest): string => `arcanum-${manifest.version}.apk`;
 
 /**
  * Hands a verified file to the browser's download through a blob URL and `<a download>`. On Android, Chrome

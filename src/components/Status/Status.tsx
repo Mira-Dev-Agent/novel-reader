@@ -4,6 +4,7 @@ import type { ContentError } from "@/src/lib/content.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { signInAgain } from "@/src/state/session.ts";
+import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
 import styles from "@/src/components/Status/Status.module.css";
 
 /**
@@ -29,7 +30,7 @@ export function Status({
   if (!error)
     return (
       <div className={styles.status} role="status">
-        {t.loading}
+        <Spinner label={t.loading} />
       </div>
     );
   const message =

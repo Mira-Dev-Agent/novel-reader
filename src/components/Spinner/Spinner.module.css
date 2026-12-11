@@ -1,0 +1,57 @@
+/* A ring with one turning arc; sized by the variant, coloured by currentColor. */
+.spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--accent);
+  vertical-align: middle;
+}
+.page .ring {
+  width: 32px;
+  height: 32px;
+}
+/* The height of a line of UI text, so a line holding it keeps its height. */
+.inline .ring {
+  width: 1.1em;
+  height: 1.1em;
+}
+.ring {
+  display: block;
+  animation: turn 0.9s linear infinite;
+}
+.track,
+.arc {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.5;
+}
+.track {
+  opacity: 0.2;
+}
+/* A quarter of the circumference (2πr ≈ 56.5) drawn, the rest a gap. */
+.arc {
+  stroke-dasharray: 14 43;
+  stroke-linecap: round;
+}
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ring {
+    animation: none;
+  }
+}
+/* Read by screen readers but not drawn. */
+.label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}

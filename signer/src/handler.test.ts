@@ -161,6 +161,7 @@ describe("issuing", () => {
             "arn:aws:s3:::test-bucket/novels/*/chapters/*",
             "arn:aws:s3:::test-bucket/novels/*/covers/*",
             "arn:aws:s3:::test-bucket/app/android/latest.json",
+            "arn:aws:s3:::test-bucket/app/android/Arcanum.apk",
             "arn:aws:s3:::test-bucket/app/android/Library.apk",
           ],
         },

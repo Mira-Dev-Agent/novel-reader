@@ -29,6 +29,7 @@ import { json } from "@/worker/http.ts";
 import { serveRenew } from "@/worker/renew.ts";
 import type { ReadingState } from "@/worker/state.ts";
 import { handleSync, type StateApi } from "@/worker/sync.ts";
+import { Timing } from "@/worker/timing.ts";
 
 export { ReadingState } from "@/worker/state.ts";
 
@@ -94,11 +95,15 @@ function contentSource(env: Env, request: Request): ContentSource {
 }
 
 async function handleApi(request: Request, url: URL, env: Env): Promise<Response> {
-  const access = await verifyAccess(request, {
-    teamDomain: env.ACCESS_TEAM_DOMAIN,
-    audience: env.ACCESS_AUD,
-    ownerEmails: env.OWNER_EMAILS,
-  });
+  // Content responses report the Access check's time with their own steps (content.ts, timing.ts).
+  const timing = new Timing();
+  const access = await timing.measure("access", () =>
+    verifyAccess(request, {
+      teamDomain: env.ACCESS_TEAM_DOMAIN,
+      audience: env.ACCESS_AUD,
+      ownerEmails: env.OWNER_EMAILS,
+    }),
+  );
   if (!access.ok) {
     if (access.reason === "unavailable") return json(503, { error: "access_unavailable" });
     if (access.reason === "not_owner") return json(403, { error: "forbidden" });
@@ -123,7 +128,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     } catch {
       return json(404, { error: "not_found" });
     }
-    return serveContent(key, request, contentSource(env, request));
+    return serveContent(key, request, contentSource(env, request), timing);
   }
   const app = await handleAppRoute(
     request.method,

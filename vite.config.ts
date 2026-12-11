@@ -30,7 +30,7 @@ const alias = [{ find: /^@\//, replacement: here(".") + "/" }];
  * for Access issuing a fresh token at the end of the renewal frame's redirect chain.
  *
  * `/api/app/...` runs the Worker's own app download handlers (shared/appRoutes.ts) with a reader for a local
- * folder laid out like the bucket (`app/android/latest.json`, `app/android/Library.apk`), named by
+ * folder laid out like the bucket (`app/android/latest.json`, `app/android/Arcanum.apk`), named by
  * `NOVEL_READER_APP_DIR`; without it both routes answer 404. The handlers only ever ask for their two fixed
  * keys, and the folder reader (scripts/preview-app.ts) refuses links that lead out of the folder, so no
  * request can read another file.
