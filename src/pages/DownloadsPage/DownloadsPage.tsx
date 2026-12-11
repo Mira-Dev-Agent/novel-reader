@@ -13,7 +13,7 @@ import { APP_NAME, formatBytes, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { downloads, useDownloadsVersion, type NovelUsage } from "@/src/offline/downloads.ts";
 import { useView } from "@/src/state/store.ts";
-import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
+import { LoadingStatus } from "@/src/components/Spinner/LoadingStatus.tsx";
 import styles from "@/src/pages/DownloadsPage/DownloadsPage.module.css";
 
 export function DownloadsPage({ library }: { library: Library }) {
@@ -60,9 +60,8 @@ export function DownloadsPage({ library }: { library: Library }) {
         <h1>{t.downloads}</h1>
         <p className={styles.sub}>{t.downloadsSub}</p>
         {usage === null ? (
-          // Announced as a status, since a screen reader isn't on this line when it appears.
-          <p className={styles.note} role="status">
-            <Spinner label={t.loading} size="inline" />
+          <p className={styles.note}>
+            <LoadingStatus label={t.loading} />
           </p>
         ) : usage.length === 0 ? (
           <p className={styles.note}>{t.noDownloads}</p>

@@ -7,7 +7,7 @@ import { useLibrary } from "@/src/state/library.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
-import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
+import { LoadingStatus } from "@/src/components/Spinner/LoadingStatus.tsx";
 import styles from "@/src/components/SiteMenu/SiteMenu.module.css";
 
 /**
@@ -137,10 +137,8 @@ export function SiteMenu({
                     {library === "error" ? (
                       t.libraryUnavailable
                     ) : (
-                      // A status inside the item, so the list keeps its list item and loading is announced.
-                      <span role="status">
-                        <Spinner label={t.loading} size="inline" />
-                      </span>
+                      // A status inside the item, so the list keeps its list item; announced when the drawer opens.
+                      <LoadingStatus label={t.loading} active={open} />
                     )}
                   </li>
                 )}

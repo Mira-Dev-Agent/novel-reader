@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import { LoadingStatus } from "@/src/components/Spinner/LoadingStatus.tsx";
 import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { strings } from "@/src/lib/i18n.ts";
@@ -27,5 +28,20 @@ describe("Spinner", () => {
       expect(container.querySelectorAll("[role='status'], [aria-live]")).toHaveLength(1);
       unmount();
     }
+  });
+});
+
+describe("LoadingStatus", () => {
+  it("enters as an empty live region and gets its label a frame later, again each time it turns active", async () => {
+    const { rerender } = render(<LoadingStatus label="Loading" active={false} />);
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("");
+    rerender(<LoadingStatus label="Loading" active />);
+    expect(status.textContent).toBe("");
+    await waitFor(() => {
+      expect(status.textContent).toBe("Loading");
+    });
+    rerender(<LoadingStatus label="Loading" active={false} />);
+    expect(status.textContent).toBe("");
   });
 });

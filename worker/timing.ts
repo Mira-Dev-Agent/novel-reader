@@ -3,9 +3,10 @@
  * shows where a slow content request spent its time. Each entry is a step name and its duration in whole
  * milliseconds; a step that ran more than once (a credential refresh after a refusal) appears once per run.
  *
- * The Workers runtime advances `Date.now()` only across I/O, so a step that did no I/O (credentials already
- * cached in this isolate) measures 0 ms, and only waiting on the network is counted. Nothing but step names and
- * durations is sent.
+ * Deployed Workers advance `Date.now()` only across I/O, so there a step that did no I/O (credentials already
+ * cached in this isolate) measures 0 ms and the durations are time spent waiting on the network; a local
+ * runtime's clock also counts computation. A request refused by the Access check gets no header. Nothing but
+ * step names and durations is sent.
  */
 export class Timing {
   private readonly entries: { name: string; ms: number }[] = [];
