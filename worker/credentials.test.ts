@@ -854,7 +854,6 @@ describe("contract with the bundled signer", () => {
             "arn:aws:s3:::test-bucket/novels/*/covers/*",
             "arn:aws:s3:::test-bucket/app/android/latest.json",
             "arn:aws:s3:::test-bucket/app/android/Arcanum.apk",
-            "arn:aws:s3:::test-bucket/app/android/Library.apk",
           ],
         },
       ],
