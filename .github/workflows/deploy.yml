@@ -21,13 +21,36 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs before anything is deployed (scripts/release.ts `preflight`): the run's commit must be the current head of
+  # main, so re-running an older run never puts older code live; its package.json version must be MAJOR.MINOR.PATCH
+  # and not lower than the highest published release; and CHANGELOG.md must have a non-empty section for it. A
+  # GitHub lookup that fails stops the run instead of being read as "not found".
+  preflight:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Check the commit, version and release notes
+        run: node scripts/release-cli.ts preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   deploy:
     # Runs after the signer job, so a Worker that depends on new signer code never goes live before it. It
     # runs when that job succeeded or was skipped (signer deploys disabled), never after a failed or
     # cancelled one. Manual runs from other branches never deploy.
-    needs: signer
+    needs: [preflight, signer]
     if: >-
       !cancelled() && vars.DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main' &&
+      needs.preflight.result == 'success' &&
       (needs.signer.result == 'success' || needs.signer.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -83,6 +106,7 @@ jobs:
   # concurrency, URL) is managed outside CI. AWS CLI answers are discarded, so no function details reach the
   # public log.
   signer:
+    needs: preflight
     if: vars.SIGNER_DEPLOY_ENABLED == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -136,3 +160,30 @@ jobs:
             --zip-file fileb://signer/signer.zip --output text --query LastUpdateStatus > /dev/null
           aws lambda wait function-updated --function-name novel-reader-signer
           echo "Signer code updated"
+
+  # Creates the GitHub release for the deployed version (scripts/release.ts `publish`) once the Worker deploy has
+  # succeeded, so a release always matches what is live. Tag v<version> on the deployed commit, notes from that
+  # version's CHANGELOG section, Latest only when no higher version is published. A re-run finds the release and
+  # does nothing; a tag already on another commit fails. A deploy without a version bump finds the existing
+  # release and leaves the live site ahead of its release tag. Re-running only this job retries a failed publish
+  # without deploying again. Only this job may write to the repository, and only its publishing step gets the token.
+  release:
+    needs: [preflight, deploy]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      needs.preflight.result == 'success' && needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Publish the release
+        run: node scripts/release-cli.ts publish
+        env:
+          GH_TOKEN: ${{ github.token }}
