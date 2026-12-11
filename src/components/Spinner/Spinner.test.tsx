@@ -43,5 +43,20 @@ describe("LoadingStatus", () => {
     });
     rerender(<LoadingStatus label="Loading" active={false} />);
     expect(status.textContent).toBe("");
+    // Reopened: empty again first, then filled.
+    rerender(<LoadingStatus label="Loading" active />);
+    expect(status.textContent).toBe("");
+    await waitFor(() => {
+      expect(status.textContent).toBe("Loading");
+    });
+  });
+
+  it("starts empty when mounted active, and is filled a frame later", async () => {
+    render(<LoadingStatus label="Loading" />);
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("");
+    await waitFor(() => {
+      expect(status.textContent).toBe("Loading");
+    });
   });
 });

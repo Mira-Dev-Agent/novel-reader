@@ -137,8 +137,8 @@ export function SiteMenu({
                     {library === "error" ? (
                       t.libraryUnavailable
                     ) : (
-                      // A status inside the item, so the list keeps its list item; announced when the drawer opens.
-                      <LoadingStatus label={t.loading} active={open} />
+                      // A status inside the item, so the list keeps its list item; announced once the drawer and submenu are open.
+                      <LoadingStatus label={t.loading} active={open && libraryOpen} />
                     )}
                   </li>
                 )}
