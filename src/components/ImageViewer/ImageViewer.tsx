@@ -5,6 +5,7 @@ import { strings } from "@/src/lib/i18n.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS } from "@/src/components/IconButton/icons.tsx";
+import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
 import styles from "@/src/components/ImageViewer/ImageViewer.module.css";
 
 /** Zoom limits, as multiples of the size at which the whole image fits the screen. */
@@ -340,7 +341,7 @@ export function ImageViewer({ src, alt, onClose }: { src: string; alt: string; o
           <>
             {!fit && (
               <p className={cx(styles.status, styles.pending)} aria-live="polite">
-                {t.loading}
+                <Spinner label={t.loading} className={styles.spinner} />
               </p>
             )}
             <img

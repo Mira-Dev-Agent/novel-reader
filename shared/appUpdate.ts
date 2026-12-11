@@ -3,7 +3,7 @@
  * before serving it), the local preview server and the reader app (which checks it again before offering or
  * downloading anything).
  *
- * The bucket holds three fixed objects under `app/android/`: the newest APK (`Library.apk`), its checksum
+ * The bucket holds three fixed objects under `app/android/`: the newest APK (`Arcanum.apk`), its checksum
  * file and `latest.json`, `{ version, versionCode, url, sha256, size }`. The Worker serves the manifest and
  * the APK at two fixed paths (shared/appRoutes.ts), so `url` always names the APK route.
  *
@@ -16,7 +16,7 @@ import { z } from "zod";
 /** Bucket key of the update manifest. */
 export const APP_LATEST_KEY = "app/android/latest.json";
 /** Bucket key of the newest APK, replaced on each release. */
-export const APP_APK_KEY = "app/android/Library.apk";
+export const APP_APK_KEY = "app/android/Arcanum.apk";
 /** Route that serves the manifest. */
 export const APP_LATEST_PATH = "/api/app/android/latest";
 /** Route that serves the APK; the manifest's `url` must be exactly this. */

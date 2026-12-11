@@ -50,7 +50,7 @@ sign-in has expired. Adding `NOVEL_READER_SESSION_RENEWABLE=1` still serves the 
 (`/api/auth/renew`) while expired, and serving it ends the expiry, so the quiet renewal can be tried locally.
 Both servers also answer `/api/me` with `{ "ok": true }`, and serve the Android app download routes
 (`/api/app/android/latest` and `/api/app/android/apk`) through the Worker's own handlers, reading
-`app/android/latest.json` and `app/android/Library.apk` from the folder named by `NOVEL_READER_APP_DIR`.
+`app/android/latest.json` and `app/android/Arcanum.apk` from the folder named by `NOVEL_READER_APP_DIR`.
 
 Generated files are committed: `node scripts/fetch-fonts.ts` refreshes the self-hosted fonts in
 `src/assets/fonts/` and `src/styles/fonts.css`, and `node scripts/make-icons.ts` redraws the app icons in
@@ -62,6 +62,13 @@ The app is installable (web manifest) and has a service worker (`src/sw/`, built
 app shell, assets and fonts, so it opens without a connection. Inside the Android app, chapters are downloaded on
 request into IndexedDB (`src/offline/`); content loads fall back to those copies when offline or signed out. Covers
 of downloaded novels are kept in a cache the service worker serves.
+
+A downloaded chapter saved with the version tag the novel's manifest gives for it (`rev`) is read from IndexedDB
+before any request, so it opens without the network. "Current" means current for the manifest the page has: the
+one loaded this session, or the stored snapshot when offline. A chapter updated on the server after that manifest
+was loaded shows its older text until the manifest reloads. A chapter without a tag, or with a different one,
+loads from the server, and the copy (any version) is still the fallback on the failures listed above. Stored
+copies are never read while the account is denied or its denial state is unknown (`src/state/denial.ts`).
 
 Downloads are offered only inside the Android app (`src/offline/enabled.ts`). The page recognises the app by its
 launch hint (`src/appUpdate/hint.ts`): `?app=<version>` on the launch URL, or the app's `android-app://<package>`
@@ -88,17 +95,17 @@ covers from the shared cache after it goes offline.
 
 The Worker reads these secrets (set with `wrangler secret put`, never committed):
 
-| Secret                                     | Purpose                                                                   |
-| ------------------------------------------ | ------------------------------------------------------------------------- |
-| `ACCESS_TEAM_DOMAIN`                       | Cloudflare Access team domain, e.g. `https://<team>.cloudflareaccess.com` |
-| `ACCESS_AUD`                               | Audience tag of the Access application                                    |
-| `OWNER_EMAILS`                             | Comma-separated emails allowed to use the API                             |
-| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket (`key` mode)                         |
-| `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region (`key` mode)                                |
-| `SIGNER_URL`                               | The signer's Function URL (`signer` mode)                                 |
-| `SIGNER_KEY_ID`, `SIGNER_KEY`              | Channel key ID and 32-byte base64url channel key (`signer` mode)          |
-| `ASSETLINKS_PACKAGE`                       | Android app package name for `/.well-known/assetlinks.json` (optional)    |
-| `ASSETLINKS_FINGERPRINTS`                  | Comma-separated SHA-256 signing certificate fingerprints for that file    |
+| Secret                                     | Purpose                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `ACCESS_TEAM_DOMAIN`                       | Cloudflare Access team domain, e.g. `https://<team>.cloudflareaccess.com`                   |
+| `ACCESS_AUD`                               | Audience tag of the Access application                                                      |
+| `OWNER_EMAILS`                             | Comma-separated emails allowed to use the API                                               |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket (`key` mode)                                           |
+| `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region (`key` mode)                                                  |
+| `SIGNER_URL`                               | The signer's Function URL (`signer` mode)                                                   |
+| `SIGNER_KEY_ID`, `SIGNER_KEY`              | Channel key ID and 32-byte base64url channel key (`signer` mode)                            |
+| `ASSETLINKS_PACKAGE`                       | Android app package name(s), comma-separated, for `/.well-known/assetlinks.json` (optional) |
+| `ASSETLINKS_FINGERPRINTS`                  | Comma-separated SHA-256 signing certificate fingerprints for that file                      |
 
 The plain variable `CONTENT_SOURCE` (set in the dashboard; `keep_vars` keeps it across deploys) chooses how the
 bucket is read: `key` (the default when unset) signs requests in the Worker with the read-only key; `signer` signs
@@ -151,8 +158,8 @@ the policy is `frame-src 'self'` and an expired sign-in always shows "Sign in ag
 
 ### Android app downloads
 
-The same bucket holds the Android app's newest release under fixed keys: `app/android/Library.apk`, its
-`Library.apk.sha256` and `app/android/latest.json`, `{ version, versionCode, url, sha256, size }`. The
+The same bucket holds the Android app's newest release under fixed keys: `app/android/Arcanum.apk`, its
+`Arcanum.apk.sha256` and `app/android/latest.json`, `{ version, versionCode, url, sha256, size }`. The
 Worker serves the manifest at `/api/app/android/latest` and the APK at `/api/app/android/apk`, behind the
 same sign-in and owner check as the rest of the API. The APK route answers only the app's own `fetch`,
 which sends an `X-Library-Updater: 1` header that no navigation can add, and also checks the browser's Fetch

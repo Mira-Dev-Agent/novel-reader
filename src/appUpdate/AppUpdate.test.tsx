@@ -86,7 +86,7 @@ describe("app update notice", () => {
     fireEvent.click(screen.getByRole("button", { name: t.update }));
     expect(screen.getByText(t.appUpdatePhases.checking)).toBeTruthy();
     await flush();
-    expect(saved).toEqual(["library-1.1.0.apk"]);
+    expect(saved).toEqual(["arcanum-1.1.0.apk"]);
     expect(screen.getByText(t.appUpdateSaved("1.1.0"))).toBeTruthy();
   });
 
@@ -251,7 +251,7 @@ describe("Settings app row", () => {
     expect(screen.queryByRole("button", { name: t.checkForAppUpdate })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: t.downloadApp("1.1.0") }));
     await flush();
-    expect(saved).toEqual(["library-1.1.0.apk"]);
+    expect(saved).toEqual(["arcanum-1.1.0.apk"]);
   });
 
   it("asks again before downloading a version published after the row loaded", async () => {
@@ -266,7 +266,7 @@ describe("Settings app row", () => {
     expect(screen.getByText(t.appUpdateConfirm)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: t.update }));
     await flush();
-    expect(saved).toEqual(["library-1.2.0.apk"]);
+    expect(saved).toEqual(["arcanum-1.2.0.apk"]);
   });
 
   it("reinstalls the installed version from Settings", async () => {
@@ -275,7 +275,7 @@ describe("Settings app row", () => {
     await flush();
     fireEvent.click(screen.getByRole("button", { name: t.downloadApp("1.1.0") }));
     await flush();
-    expect(saved).toEqual(["library-1.1.0.apk"]);
+    expect(saved).toEqual(["arcanum-1.1.0.apk"]);
   });
 
   it("doesn't offer a published version older than the installed one", async () => {
@@ -371,7 +371,7 @@ describe("Settings app row", () => {
     expect(document.querySelectorAll("[role=dialog] [role=status]")).toHaveLength(1);
     press(screen.getByRole("button", { name: t.update }));
     await flush();
-    expect(saved).toEqual(["library-1.1.0.apk"]);
+    expect(saved).toEqual(["arcanum-1.1.0.apk"]);
     expect(sheetDialog()?.getAttribute("aria-hidden")).toBe("false");
   });
 
@@ -387,7 +387,7 @@ describe("Settings app row", () => {
     expect(sheetDialog()?.contains(screen.getByText(t.appUpdateTitle("1.1.0")))).toBe(false);
     press(screen.getByRole("button", { name: t.update }));
     await flush();
-    expect(saved).toEqual(["library-1.1.0.apk"]);
+    expect(saved).toEqual(["arcanum-1.1.0.apk"]);
   });
 
   it("says the app is up to date when nothing newer is published", async () => {

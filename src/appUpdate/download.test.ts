@@ -60,7 +60,7 @@ describe("verified app download", () => {
     await settle();
     expect(outcome).toEqual({ kind: "saved", manifest: offer });
     expect(phases).toEqual(["checking", "downloading", "verifying"]);
-    expect(saved).toEqual([{ name: "library-1.1.0.apk", bytes: APK_A }]);
+    expect(saved).toEqual([{ name: "arcanum-1.1.0.apk", bytes: APK_A }]);
     expect(server.requests).toEqual(["/api/app/android/latest", "/api/app/android/apk"]);
     // The APK route answers only requests that carry the updater's header.
     expect(server.apkHeaders.map((headers) => headers.get("x-library-updater"))).toEqual(["1"]);
@@ -97,7 +97,7 @@ describe("verified app download", () => {
         "/api/app/android/latest",
         "/api/app/android/apk",
       ]);
-      expect(saved).toEqual([{ name: "library-1.1.0.apk", bytes: APK_B }]);
+      expect(saved).toEqual([{ name: "arcanum-1.1.0.apk", bytes: APK_B }]);
     });
 
     it("stops with a mismatch when the retry still differs, and saves nothing", async () => {
@@ -154,7 +154,7 @@ describe("verified app download", () => {
       const outcome = await runUpdate(A_110, 10100, deps(), { reinstall: true });
       await settle();
       expect(outcome).toEqual({ kind: "saved", manifest: A_110 });
-      expect(saved).toEqual([{ name: "library-1.1.0.apk", bytes: APK_A }]);
+      expect(saved).toEqual([{ name: "arcanum-1.1.0.apk", bytes: APK_A }]);
     });
 
     it("judges a version published meanwhile against the installed one", async () => {
@@ -233,7 +233,7 @@ describe("verified app download", () => {
       const outcome = await runUpdate(A_110, INSTALLED_1_0_0, deps());
       await settle();
       expect(outcome).toEqual({ kind: "saved", manifest: A_110 });
-      expect(saved).toEqual([{ name: "library-1.1.0.apk", bytes: APK_A }]);
+      expect(saved).toEqual([{ name: "arcanum-1.1.0.apk", bytes: APK_A }]);
     });
   });
 

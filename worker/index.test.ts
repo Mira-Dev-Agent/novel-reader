@@ -174,6 +174,18 @@ describe("Android asset links", () => {
     expect((await get(undefined, "POST")).status).toBe(405);
   });
 
+  it("serves one statement per listed package, skipping invalid and repeated names", async () => {
+    env.ASSETLINKS_PACKAGE = ` ${PACKAGE}, test.example.older ,not a package,${PACKAGE}`;
+    env.ASSETLINKS_FINGERPRINTS = FP_B;
+    const statement = (packageName: string) => ({
+      relation: ["delegate_permission/common.handle_all_urls"],
+      target: { namespace: "android_app", package_name: packageName, sha256_cert_fingerprints: [FP_B] },
+    });
+    expect(await (await get()).json()).toEqual([statement(PACKAGE), statement("test.example.older")]);
+    env.ASSETLINKS_PACKAGE = "not a package, ,";
+    expect((await get()).status).toBe(404);
+  });
+
   it("never serves the app or anything else under the path", async () => {
     env.ASSETLINKS_PACKAGE = PACKAGE;
     env.ASSETLINKS_FINGERPRINTS = FP_B;
@@ -263,6 +275,16 @@ describe("content proxy", () => {
     );
     expect(upstream?.headers.get("authorization")).toMatch(/^AWS4-HMAC-SHA256 /);
     expect(upstream?.headers.get("if-none-match")).toBe('"old"');
+  });
+
+  it("reports the Access check and S3 durations, and nothing else, in Server-Timing", async () => {
+    for (const s3Status of [200, 404]) {
+      s3 = () => new Response(s3Status === 200 ? "{}" : "<Error/>", { status: s3Status });
+      const res = await call("/api/content/library.json");
+      expect(res.headers.get("server-timing")).toMatch(/^access;dur=\d+, s3;dur=\d+$/);
+    }
+    // Other API answers don't carry it.
+    expect((await call("/api/me")).headers.get("server-timing")).toBeNull();
   });
 
   it("forwards HEAD to S3 as HEAD and answers without a body", async () => {
@@ -443,7 +465,7 @@ describe("Android app download routes", () => {
     s3 = (url) => {
       if (url === `${BUCKET_URL}/app/android/latest.json` && latest !== null)
         return new Response(latest, { status: 200 });
-      if (url === `${BUCKET_URL}/app/android/Library.apk` && apk !== null)
+      if (url === `${BUCKET_URL}/app/android/Arcanum.apk` && apk !== null)
         return new Response(apk, { status: 200, headers: { "content-length": String(apk.byteLength) } });
       return new Response("<Error/>", { status: 403 });
     };
@@ -560,7 +582,7 @@ describe("Android app download routes", () => {
       "/api/app/android",
       "/api/app/android/",
       "/api/app/android/latest.json",
-      "/api/app/android/Library.apk",
+      "/api/app/android/Arcanum.apk",
       "/api/app/android/apk/",
       "/api/app/android/apk/x",
       "/api/app/android/%61pk",

@@ -40,7 +40,7 @@ export const CHECK_LOCK = "novel-reader-app-update-check";
 
 /**
  * An update waiting for the user's choice. `style` is how it is shown: `notice` for the daily check's
- * "App update <version> available", `prompt` for the "Library <version>" confirmation after an on-demand
+ * "App update <version> available", `prompt` for the "Arcanum <version>" confirmation after an on-demand
  * check or after a different version replaced the one being downloaded. `installedCode` is what it was
  * compared with (null for the Settings download outside the app).
  */

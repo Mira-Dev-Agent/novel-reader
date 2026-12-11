@@ -5,9 +5,11 @@
  * Android fetches the file without signing in, so Cloudflare Access lets this one path through. Nothing in it
  * is secret, but it names the app and so the site; the package name and the signing certificates' SHA-256
  * fingerprints therefore come from Worker settings rather than this repository:
- * - `ASSETLINKS_PACKAGE`: the Android package name;
+ * - `ASSETLINKS_PACKAGE`: the Android package name, or several separated by commas (one statement each, all
+ *   with the same fingerprints), so an app installed under an earlier package name stays verified;
  * - `ASSETLINKS_FINGERPRINTS`: comma-separated fingerprints (`AB:CD:...`, 32 bytes), one per signing key.
- * Without a package name or a valid fingerprint the path answers 404, as for any missing file.
+ * Invalid package names are skipped. Without a valid package name or a valid fingerprint the path answers 404,
+ * as for any missing file.
  */
 
 export const ASSETLINKS_PATH = "/.well-known/assetlinks.json";
@@ -20,20 +22,25 @@ export interface AssetLinksConfig {
   fingerprints: string | undefined;
 }
 
-/** The statement for a package and its fingerprints, or null when the settings are missing or invalid. */
+/** One statement per valid package, sharing the fingerprints, or null when the settings are missing or invalid. */
 export function assetLinks(config: AssetLinksConfig): unknown[] | null {
-  const packageName = config.packageName?.trim() ?? "";
+  const packages = [
+    ...new Set(
+      (config.packageName ?? "")
+        .split(",")
+        .map((value) => value.trim())
+        .filter((value) => PACKAGE.test(value)),
+    ),
+  ];
   const fingerprints = (config.fingerprints ?? "")
     .split(",")
     .map((value) => value.trim().toUpperCase())
     .filter((value) => FINGERPRINT.test(value));
-  if (!PACKAGE.test(packageName) || fingerprints.length === 0) return null;
-  return [
-    {
-      relation: ["delegate_permission/common.handle_all_urls"],
-      target: { namespace: "android_app", package_name: packageName, sha256_cert_fingerprints: fingerprints },
-    },
-  ];
+  if (packages.length === 0 || fingerprints.length === 0) return null;
+  return packages.map((packageName) => ({
+    relation: ["delegate_permission/common.handle_all_urls"],
+    target: { namespace: "android_app", package_name: packageName, sha256_cert_fingerprints: fingerprints },
+  }));
 }
 
 /** Answers a request for the statement: GET or HEAD only, JSON with a short cache lifetime, 404 when unset. */
