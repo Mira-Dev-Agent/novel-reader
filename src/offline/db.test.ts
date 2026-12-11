@@ -1,6 +1,6 @@
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EpochChangedError,
   MIGRATIONS,
@@ -170,7 +170,7 @@ describe("OfflineDb", () => {
     it("stores a chapter when nothing changed since the capture", async () => {
       const { db } = fresh();
       const guard = await db.captureChapterWrite("novel", "001");
-      expect(guard).toEqual({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, savedAt: {} });
+      expect(guard).toEqual({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
       await db.putChapterIfCurrent("novel", "001", files, guard);
       expect(await db.getStoredChapterFile("novel", "001", "ja")).toMatchObject({
         meta: { rev: "j1", size: 20 },
@@ -208,6 +208,21 @@ describe("OfflineDb", () => {
       // Captured after that write, the save goes through.
       await db.putChapterIfCurrent("novel", "001", files, await db.captureChapterWrite("novel", "001"));
       expect((await db.getStoredChapterFile("novel", "001", "en"))?.meta.rev).toBe("r1");
+    });
+
+    it("refuses the overwrite even when both writes happen within the same millisecond", async () => {
+      const { db } = fresh();
+      vi.spyOn(Date, "now").mockReturnValue(1_000);
+      try {
+        const before = await db.captureChapterWrite("novel", "001");
+        await db.putChapterIfCurrent("novel", "001", files, before);
+        const stale = await db.captureChapterWrite("novel", "001");
+        await db.putChapter("novel", "001", [{ lang: "en", data: { text: "newer" }, rev: "r2", size: 5 }]);
+        await refused(db.putChapterIfCurrent("novel", "001", files, stale));
+        expect((await db.getStoredChapterFile("novel", "001", "en"))?.meta.rev).toBe("r2");
+      } finally {
+        vi.restoreAllMocks();
+      }
     });
 
     it("moves the counters on in the delete's own transaction", async () => {

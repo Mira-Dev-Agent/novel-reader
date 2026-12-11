@@ -60,7 +60,7 @@ function storedDb(stored: Partial<Record<FileId, { data: unknown; rev: string | 
 }
 
 function saverFake(
-  capture: AutomaticCapture | null = { epoch: 0, chapterEpoch: 0, denialGeneration: 0, savedAt: {} },
+  capture: AutomaticCapture | null = { epoch: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 },
 ) {
   const saves: { id: string; files: readonly ChapterFileToStore[] }[] = [];
   const saver = {
@@ -246,7 +246,7 @@ describe("inside the app", () => {
     const { saver } = saverFake();
     saver.captureAutomatic.mockImplementation(() => {
       order.push("capture");
-      return Promise.resolve({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, savedAt: {} });
+      return Promise.resolve({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
     });
     fetchMock.mockImplementation((url: string) => {
       order.push("fetch");
@@ -272,6 +272,25 @@ describe("inside the app", () => {
     });
     await flush();
     expect(saves).toHaveLength(1);
+  });
+
+  it("asks the server again after a mismatched answer, and saves the corrected one", async () => {
+    const { saver, saves } = saverFake();
+    setPrefetchDeps({ saver, db: storedDb() });
+    let wrong = true;
+    fetchMock.mockImplementation((url: string) => {
+      const id = /chapters\/(.+)\.json/.exec(url)?.[1] as FileId;
+      return Promise.resolve(Response.json(id === "001.en" && wrong ? TEXT["002.en"] : TEXT[id]));
+    });
+    prefetchChapters(novel, entry("001"), null, "en");
+    await flush();
+    expect(saves).toEqual([]);
+    // The upload finishes; the next visit in this tab gets the right text and saves it.
+    wrong = false;
+    prefetchChapters(novel, entry("001"), null, "en");
+    await vi.waitFor(() => {
+      expect(saves.map((save) => save.id)).toEqual(["001"]);
+    });
   });
 
   it("saves nothing once the account is denied", async () => {

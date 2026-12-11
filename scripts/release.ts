@@ -116,14 +116,20 @@ async function tagCommit(ctx: GitHubContext, tag: string): Promise<string | null
     `/repos/${ctx.repo}/git/ref/tags/${tag}`,
   );
   if (!ref.found) return null;
-  // An annotated tag points at a tag object, which in turn points at the commit.
-  if (ref.value.object.type !== "tag") return ref.value.object.sha;
-  const tagObject = await lookup<{ object: { sha: string } }>(
-    ctx,
-    `/repos/${ctx.repo}/git/tags/${ref.value.object.sha}`,
-  );
-  if (!tagObject.found) throw new ReleaseError(`GitHub lookup failed: tag object for ${tag} answered 404`);
-  return tagObject.value.object.sha;
+  // An annotated tag points at a tag object, which points at the commit or at another tag object; a few
+  // levels are followed, and anything that isn't a commit in the end fails.
+  let target = ref.value.object;
+  for (let depth = 0; target.type === "tag"; depth += 1) {
+    if (depth >= 5) throw new ReleaseError(`Tag ${tag} nests too many tag objects`);
+    const tagObject = await lookup<{ object: { sha: string; type: string } }>(
+      ctx,
+      `/repos/${ctx.repo}/git/tags/${target.sha}`,
+    );
+    if (!tagObject.found) throw new ReleaseError(`GitHub lookup failed: tag object for ${tag} answered 404`);
+    target = tagObject.value.object;
+  }
+  if (target.type !== "commit") throw new ReleaseError(`Tag ${tag} points at a ${target.type}, not a commit`);
+  return target.sha;
 }
 
 /**

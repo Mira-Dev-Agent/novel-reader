@@ -17,9 +17,10 @@
  * Nothing about a job is saved, so retrying is starting the download again: chapters already stored at their
  * current version are skipped, and only what is missing or changed is fetched.
  *
- * Downloads come from the network, never the stored copies: through `backgroundChapter` (content.ts), which
- * joins a request already in flight or answered this session for the same file and version tag (a page's
- * load, or the reader's background loading), so a chapter being loaded isn't fetched twice. Cancelling a
+ * Downloads come from the network, never the stored copies. A file with a version tag goes through
+ * `backgroundChapter` (content.ts), which joins a request already in flight or answered this session for the
+ * same file and tag (a page's load, or the reader's background loading), so a chapter being loaded isn't
+ * fetched twice; one without a tag is always fetched afresh. Cancelling a
  * download stops it waiting; a shared request finishes for its other callers. Storing a chapter drops its old text from the memory cache, so the
  * reader shows the new version. The first download of a session asks the browser to keep the app's storage
  * persistent, so it isn't cleared under storage pressure; downloading doesn't wait for the answer.
@@ -65,9 +66,15 @@
  * are saved by a manual download.
  */
 import { useSyncExternalStore } from "react";
-import { chapterGroups, manifestKey } from "@/shared/content.ts";
+import { chapterGroups, chapterKey, manifestKey, parseChapter } from "@/shared/content.ts";
 import { LANGS, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
-import { ContentError, backgroundChapter, forgetChapter, type Fetched } from "@/src/lib/content.ts";
+import {
+  ContentError,
+  backgroundChapter,
+  fetchContent,
+  forgetChapter,
+  type Fetched,
+} from "@/src/lib/content.ts";
 import { appCoverStore } from "@/src/offline/covers.ts";
 import {
   EpochChangedError,
@@ -1243,7 +1250,12 @@ const covers = appCoverStore(offlineDb);
 
 export const downloads = new DownloadManager({
   db: offlineDb,
-  fetchChapter: (slug, id, lang, signal, rev) => untilAborted(backgroundChapter(slug, id, lang, rev), signal),
+  // A tagged file joins the reader's request for that version. An untagged one is fetched afresh: without a
+  // tag, an answer kept from earlier this session may be older than what the server has now.
+  fetchChapter: (slug, id, lang, signal, rev) =>
+    rev
+      ? untilAborted(backgroundChapter(slug, id, lang, rev), signal)
+      : fetchContent(chapterKey(slug, id, lang), parseChapter, signal),
   saveNovel: async (novel, signal, epoch) => {
     const json = JSON.stringify(novel);
     await offlineDb.putSnapshot(manifestKey(novel.slug), novel, new TextEncoder().encode(json).length);

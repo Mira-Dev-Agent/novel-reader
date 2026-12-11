@@ -421,7 +421,14 @@ export async function backgroundChapter(
   const cached = denial.isBlocked()
     ? undefined
     : (memory.get(cacheKey) as Promise<Fetched<ChapterFile>> | undefined);
-  if (cached) return cached;
+  // A joined request is checked against the denial state once it answers, the same as a new one.
+  const fetched = await (cached ?? startBackground(key, cacheKey));
+  if (getDenial().isDenied()) throw deniedError(key);
+  return fetched;
+}
+
+/** Starts the network request for `backgroundChapter` and puts it in the memory cache. */
+function startBackground(key: string, cacheKey: string): Promise<Fetched<ChapterFile>> {
   const started = fetchContent(key, parseChapter);
   memory.set(cacheKey, started);
   started.then(
@@ -437,9 +444,18 @@ export async function backgroundChapter(
       if (memory.get(cacheKey) === started) memory.delete(cacheKey);
     },
   );
-  const fetched = await started;
-  if (getDenial().isDenied()) throw deniedError(key);
-  return fetched;
+  return started;
+}
+
+/**
+ * Drops the memory cache's answer for one file at one version tag, so the next load of it asks the server
+ * again. Used when an answer turned out not to be the version it was cached under.
+ */
+export function dropCachedChapter(slug: string, id: string, lang: Lang, rev: string | undefined): void {
+  const cacheKey = memoryKey(chapterKey(slug, id, lang), rev);
+  memory.delete(cacheKey);
+  claim(cacheKey);
+  used.delete(cacheKey);
 }
 
 /**

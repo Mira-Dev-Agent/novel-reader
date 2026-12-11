@@ -29,7 +29,7 @@
  * Every record is data from an earlier session (or an older app), so readers re-validate it with the shared
  * parsers before use (content.ts, downloads.ts); this module only stores and returns it.
  */
-import { LANGS, type Lang } from "@/shared/schema.ts";
+import type { Lang } from "@/shared/schema.ts";
 
 export const DB_NAME = "novel-reader-offline";
 
@@ -75,13 +75,13 @@ export interface CoverRecord {
 /**
  * What an automatic save must still find when it writes (`putChapterIfCurrent`), read in one transaction when
  * the save is scheduled (`captureChapterWrite`): the novel's epoch, the chapter's deletion counter, the denial
- * record's generation, and when each stored language of the chapter was last written (absent: not stored).
+ * record's generation, and the chapter's write counter (moved on by every write or delete of its files).
  */
 export interface ChapterWriteGuard {
   epoch: number;
   chapterEpoch: number;
   denialGeneration: number;
-  savedAt: Partial<Record<Lang, number>>;
+  writes: number;
 }
 
 /** A chapter file to store, with the version tag and size it was downloaded with. */
@@ -384,13 +384,41 @@ export class EpochChangedError extends Error {
 
 /** Moves each chapter's deletion counter on by one, inside the caller's readwrite transaction. */
 function bumpIn(store: IDBObjectStore, slug: string, ids: readonly string[]): void {
+  noteWritesIn(store, slug, ids, 1);
+}
+
+/** Moves each chapter's write counter on by one (and its deletion counter by `epoch`), in the caller's transaction. */
+function noteWritesIn(store: IDBObjectStore, slug: string, ids: readonly string[], epoch: number): void {
   for (const id of ids) {
     const read = store.get([slug, id]);
     read.onsuccess = () => {
-      store.put({ slug, id, epoch: epochOf(read.result) + 1 });
+      store.put(counters(slug, id, read.result, { writes: 1, epoch }));
     };
   }
 }
+
+/**
+ * A chapter's counters record (`chapterEpochs` store): `epoch`, its deletion counter, and `writes`, moved on
+ * by every write or delete of its files. Returns `stored` moved on by `add`.
+ */
+function counters(
+  slug: string,
+  id: string,
+  stored: unknown,
+  add: { epoch?: number; writes?: number },
+): { slug: string; id: string; epoch: number; writes: number } {
+  return {
+    slug,
+    id,
+    epoch: epochOf(stored) + (add.epoch ?? 0),
+    writes: writesOf(stored) + (add.writes ?? 0),
+  };
+}
+
+const writesOf = (record: unknown): number =>
+  typeof record === "object" && record !== null && typeof (record as { writes?: unknown }).writes === "number"
+    ? (record as { writes: number }).writes
+    : 0;
 
 const epochOf = (record: unknown): number =>
   typeof record === "object" && record !== null && typeof (record as EpochRecord).epoch === "number"
@@ -587,23 +615,17 @@ export class OfflineDb {
 
   /** Reads the guard for an automatic save of one chapter, in one transaction; see `ChapterWriteGuard`. */
   async captureChapterWrite(slug: string, id: string): Promise<ChapterWriteGuard> {
-    const tx = (await this.db()).transaction(["epochs", "chapterEpochs", "state", "chapterMeta"], "readonly");
-    const meta = tx.objectStore("chapterMeta");
-    const [novel, chapter, denial, stored] = await Promise.all([
+    const tx = (await this.db()).transaction(["epochs", "chapterEpochs", "state"], "readonly");
+    const [novel, chapter, denial] = await Promise.all([
       request<unknown>(tx.objectStore("epochs").get(slug)),
       request<unknown>(tx.objectStore("chapterEpochs").get([slug, id])),
       request<unknown>(tx.objectStore("state").get(DENIAL_KEY)),
-      Promise.all(
-        LANGS.map((lang) => request(meta.get([slug, id, lang]) as IDBRequest<ChapterMeta | undefined>)),
-      ),
     ]);
-    const savedAt: Partial<Record<Lang, number>> = {};
-    for (const record of stored) if (record) savedAt[record.lang] = record.savedAt;
     return {
       epoch: epochOf(novel),
       chapterEpoch: epochOf(chapter),
       denialGeneration: denialOf(denial).generation,
-      savedAt,
+      writes: writesOf(chapter),
     };
   }
 
@@ -626,9 +648,9 @@ export class OfflineDb {
    * Stores one chapter's files like `putChapter`, but only while everything `guard` captured still holds: the
    * novel's epoch and the chapter's deletion counter are unchanged (no delete since), the denial record has no
    * new generation and doesn't say denied (no refusal recorded since, by any tab or the service worker), and
-   * no stored language of the chapter was written, added or removed since (no other tab or download replaced
-   * it, for example with a newer version). One readwrite transaction reads all of it first and either writes
-   * or aborts, writing nothing, with EpochChangedError.
+   * the chapter's write counter is unchanged (no other tab or download wrote or deleted any of its files
+   * since, for example with a newer version). One readwrite transaction reads all of it first and either
+   * writes, moving the write counter on, or aborts, writing nothing, with EpochChangedError.
    */
   async putChapterIfCurrent(
     slug: string,
@@ -640,31 +662,27 @@ export class OfflineDb {
     const outcome = { stale: false };
     try {
       await this.write(["chapterMeta", "chapterData", "epochs", "chapterEpochs", "state"], (tx) => {
-        const meta = tx.objectStore("chapterMeta");
         const novel = tx.objectStore("epochs").get(slug);
         const chapter = tx.objectStore("chapterEpochs").get([slug, id]);
         const denial = tx.objectStore("state").get(DENIAL_KEY);
-        const stored = LANGS.map((lang) => ({ lang, read: meta.get([slug, id, lang]) }));
-        const last = stored[stored.length - 1]?.read ?? denial;
-        // Every read is queued before any answers, and requests run in order, so the last one's callback sees
-        // all the results.
-        last.onsuccess = () => {
+        // All three reads are queued before any answers, and requests run in order, so the last one's callback
+        // sees every result.
+        denial.onsuccess = () => {
           const record = denialOf(denial.result);
-          const unchanged = stored.every(
-            ({ lang, read }) => (read.result as ChapterMeta | undefined)?.savedAt === guard.savedAt[lang],
-          );
           if (
             epochOf(novel.result) !== guard.epoch ||
             epochOf(chapter.result) !== guard.chapterEpoch ||
+            writesOf(chapter.result) !== guard.writes ||
             record.denied ||
-            record.generation !== guard.denialGeneration ||
-            !unchanged
+            record.generation !== guard.denialGeneration
           ) {
             outcome.stale = true;
             tx.abort();
             return;
           }
+          const meta = tx.objectStore("chapterMeta");
           const data = tx.objectStore("chapterData");
+          tx.objectStore("chapterEpochs").put(counters(slug, id, chapter.result, { writes: 1 }));
           for (const file of files) {
             meta.put({
               slug,
@@ -738,8 +756,9 @@ export class OfflineDb {
         } satisfies ChapterMeta);
         data.put({ slug, id, lang: file.lang, data: file.data } satisfies ChapterData);
       }
+      noteWritesIn(tx.objectStore("chapterEpochs"), slug, [id], 0);
     };
-    const stores = ["chapterMeta", "chapterData"];
+    const stores = ["chapterMeta", "chapterData", "chapterEpochs"];
     return epoch === undefined ? this.write(stores, run) : this.writeIfEpoch(slug, epoch, stores, run);
   }
 
@@ -748,27 +767,34 @@ export class OfflineDb {
     return this.read("chapterMeta", (s) => s.count(novelRange(slug)));
   }
 
-  /** Deletes the given files of a novel; with no list, all its chapter files. */
   /**
-   * Deletes single files, or every chapter of the novel. With `bump`, the deletion counters of those chapter
-   * ids move on in the same transaction, so a pending automatic save of them can't write after this delete,
-   * and the delete fails as a whole if the counters can't be written.
+   * Deletes single files, or every chapter of the novel (that case is guarded by the novel's epoch instead).
+   * Single files move their chapters' write counters on; with `bump`, the deletion counters of those chapter
+   * ids move on too. Both happen in the delete's own transaction, so a pending automatic save of them can't
+   * write after this delete, and the delete fails as a whole if the counters can't be written.
    */
   deleteChapters(
     slug: string,
     files?: readonly { id: string; lang: Lang }[],
     bump: readonly string[] = [],
   ): Promise<void> {
-    const stores = bump.length
-      ? ["chapterMeta", "chapterData", "chapterEpochs"]
-      : ["chapterMeta", "chapterData"];
+    const stores = files ? ["chapterMeta", "chapterData", "chapterEpochs"] : ["chapterMeta", "chapterData"];
     return this.write(stores, (tx) => {
       for (const name of ["chapterMeta", "chapterData"]) {
         const store = tx.objectStore(name);
         if (!files) store.delete(novelRange(slug));
         else for (const file of files) store.delete([slug, file.id, file.lang]);
       }
-      if (bump.length) bumpIn(tx.objectStore("chapterEpochs"), slug, bump);
+      if (!files) return;
+      const ids = [...new Set([...files.map((file) => file.id), ...bump])];
+      const bumped = new Set(bump);
+      const counterStore = tx.objectStore("chapterEpochs");
+      for (const id of ids) {
+        const read = counterStore.get([slug, id]);
+        read.onsuccess = () => {
+          counterStore.put(counters(slug, id, read.result, { writes: 1, epoch: bumped.has(id) ? 1 : 0 }));
+        };
+      }
     });
   }
 

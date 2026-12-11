@@ -882,6 +882,25 @@ describe("background chapter loads", () => {
     await expect(backgroundChapter("novel", "001", "en", TAG)).rejects.toMatchObject({ kind: "offline" });
   });
 
+  it("refuses a joined request when a denial arrives while it is pending", async () => {
+    let respond: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        respond = resolve;
+      }),
+    );
+    const first = backgroundChapter("novel", "001", "en", "r").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    const joined = backgroundChapter("novel", "001", "en", "r").catch((e: unknown) => e);
+    await getDenial().reportDenied();
+    respond(Response.json(chapter));
+    expect(await joined).toMatchObject({ kind: "denied" });
+    expect(await first).toMatchObject({ kind: "denied" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("refuses while the account is denied, without a request", async () => {
     const denial = new Denial(memoryDenialBackend({ generation: 1, denied: true }), null, () => true);
     setDenial(denial);

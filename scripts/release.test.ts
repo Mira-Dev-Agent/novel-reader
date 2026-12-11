@@ -193,9 +193,26 @@ describe("publish", () => {
     await expect(publish(lightweight, pkg("1.8.0"), CHANGELOG)).rejects.toThrow(/already points at/);
     const annotated = github({
       [TAG]: json({ object: { sha: "c".repeat(40), type: "tag" } }),
-      [`/repos/o/r/git/tags/${"c".repeat(40)}`]: json({ object: { sha: OTHER } }),
+      [`/repos/o/r/git/tags/${"c".repeat(40)}`]: json({ object: { sha: OTHER, type: "commit" } }),
     });
     await expect(publish(annotated, pkg("1.8.0"), CHANGELOG)).rejects.toThrow(/already points at/);
+  });
+
+  it("follows nested annotated tags to the commit, and refuses a tag on something else", async () => {
+    const outer = "c".repeat(40);
+    const inner = "d".repeat(40);
+    const nested = github({
+      [TAG]: json({ object: { sha: outer, type: "tag" } }),
+      [`/repos/o/r/git/tags/${outer}`]: json({ object: { sha: inner, type: "tag" } }),
+      [`/repos/o/r/git/tags/${inner}`]: json({ object: { sha: SHA, type: "commit" } }),
+      [RELEASE]: json({ id: 1 }),
+    });
+    await expect(publish(nested, pkg("1.8.0"), CHANGELOG)).resolves.toMatch(/nothing to do/);
+    const blob = github({
+      [TAG]: json({ object: { sha: outer, type: "tag" } }),
+      [`/repos/o/r/git/tags/${outer}`]: json({ object: { sha: SHA, type: "blob" } }),
+    });
+    await expect(publish(blob, pkg("1.8.0"), CHANGELOG)).rejects.toThrow(/not a commit/);
   });
 
   it("creates the release for an existing tag on the deployed commit", async () => {

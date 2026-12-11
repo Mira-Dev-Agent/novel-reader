@@ -28,7 +28,7 @@
  */
 import { parseChapter } from "@/shared/content.ts";
 import type { ChapterEntry, Lang, NovelManifest } from "@/shared/schema.ts";
-import { backgroundChapter, chapterRev } from "@/src/lib/content.ts";
+import { backgroundChapter, chapterRev, dropCachedChapter } from "@/src/lib/content.ts";
 import { offlineDb, type ChapterFileToStore, type OfflineDb } from "@/src/offline/db.ts";
 import { downloads, type AutomaticCapture } from "@/src/offline/downloads.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
@@ -121,8 +121,11 @@ async function fileFor(slug: string, chapter: ChapterEntry, lang: Lang, save: bo
     if (kept) return { file: kept, fetched: false };
   }
   const answer = await backgroundChapter(slug, chapter.id, lang, rev);
-  if (save && rev && (await chapterRev(answer.value)) !== rev)
+  if (save && rev && (await chapterRev(answer.value)) !== rev) {
+    // Dropped from the memory cache too, so the next attempt asks the server instead of reusing it.
+    dropCachedChapter(slug, chapter.id, lang, rev);
     throw new Error(`${chapter.id}.${lang} doesn't match its version tag`);
+  }
   return { file: { lang, data: answer.value, size: answer.size, rev: rev ?? null }, fetched: true };
 }
 
