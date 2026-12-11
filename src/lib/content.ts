@@ -448,6 +448,26 @@ function startBackground(key: string, cacheKey: string): Promise<Fetched<Chapter
 }
 
 /**
+ * One language of a chapter fetched afresh, bypassing the memory cache, for a manual download of a file
+ * without a version tag. It applies `backgroundChapter`'s denial checks: waits for the denial state, refuses
+ * while denied, and refuses an answer that arrives once the account is denied.
+ */
+export async function freshChapter(
+  slug: string,
+  id: string,
+  lang: Lang,
+  signal?: AbortSignal,
+): Promise<Fetched<ChapterFile>> {
+  const key = chapterKey(slug, id, lang);
+  const denial = getDenial();
+  await denial.ready();
+  if (denial.isDenied()) throw deniedError(key);
+  const fetched = await fetchContent(key, parseChapter, signal);
+  if (getDenial().isDenied()) throw deniedError(key);
+  return fetched;
+}
+
+/**
  * Drops the memory cache's answer for one file at one version tag, so the next load of it asks the server
  * again. Used when an answer turned out not to be the version it was cached under.
  */

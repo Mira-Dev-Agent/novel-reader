@@ -74,11 +74,13 @@ export interface CoverRecord {
 
 /**
  * What an automatic save must still find when it writes (`putChapterIfCurrent`), read in one transaction when
- * the save is scheduled (`captureChapterWrite`): the novel's epoch, the chapter's deletion counter, the denial
- * record's generation, and the chapter's write counter (moved on by every write or delete of its files).
+ * the save is scheduled (`captureChapterWrite`): the novel's epoch and whole-novel delete count, the chapter's
+ * deletion counter, the denial record's generation, and the chapter's write counter (moved on by every write
+ * or delete of its files).
  */
 export interface ChapterWriteGuard {
   epoch: number;
+  novelDeletes: number;
   chapterEpoch: number;
   denialGeneration: number;
   writes: number;
@@ -372,7 +374,17 @@ export function clearDenialIn(current: DenialRecord, generation: number): Denial
 interface EpochRecord {
   slug: string;
   epoch: number;
+  /**
+   * How many times the novel's chapters were all deleted (`deleteNovel`); absent counts as 0. Automatic saves
+   * compare it, since the epoch itself moves on before a delete waits for its locks.
+   */
+  deletes?: number;
 }
+
+const deletesOf = (record: unknown): number =>
+  typeof record === "object" && record !== null && typeof (record as EpochRecord).deletes === "number"
+    ? ((record as EpochRecord).deletes ?? 0)
+    : 0;
 
 /** A novel's downloads were deleted after this write's download started, so the write was dropped. */
 export class EpochChangedError extends Error {
@@ -590,7 +602,7 @@ export class OfflineDb {
       const read = store.get(slug);
       read.onsuccess = () => {
         next = epochOf(read.result) + 1;
-        store.put({ slug, epoch: next } satisfies EpochRecord);
+        store.put({ slug, epoch: next, deletes: deletesOf(read.result) } satisfies EpochRecord);
       };
     });
     return next;
@@ -623,6 +635,7 @@ export class OfflineDb {
     ]);
     return {
       epoch: epochOf(novel),
+      novelDeletes: deletesOf(novel),
       chapterEpoch: epochOf(chapter),
       denialGeneration: denialOf(denial).generation,
       writes: writesOf(chapter),
@@ -671,6 +684,7 @@ export class OfflineDb {
           const record = denialOf(denial.result);
           if (
             epochOf(novel.result) !== guard.epoch ||
+            deletesOf(novel.result) !== guard.novelDeletes ||
             epochOf(chapter.result) !== guard.chapterEpoch ||
             writesOf(chapter.result) !== guard.writes ||
             record.denied ||
@@ -1027,11 +1041,23 @@ export class OfflineDb {
 
   /** Deletes everything downloaded for a novel: chapters, cover records and its whole-download record. */
   deleteNovel(slug: string): Promise<void> {
-    return this.write(["chapterMeta", "chapterData", "covers", "novels"], (tx) => {
+    return this.write(["chapterMeta", "chapterData", "covers", "novels", "epochs"], (tx) => {
       tx.objectStore("chapterMeta").delete(novelRange(slug));
       tx.objectStore("chapterData").delete(novelRange(slug));
       tx.objectStore("covers").delete(novelRange(slug));
       tx.objectStore("novels").delete(slug);
+      // Counted in the delete's own transaction, so an automatic save captured at any point before it (even
+      // after the epoch moved on) can't write afterwards. The epoch is left as it is, so a manual download
+      // requested once the delete began still runs.
+      const epochs = tx.objectStore("epochs");
+      const read = epochs.get(slug);
+      read.onsuccess = () => {
+        epochs.put({
+          slug,
+          epoch: epochOf(read.result),
+          deletes: deletesOf(read.result) + 1,
+        } satisfies EpochRecord);
+      };
     });
   }
 }

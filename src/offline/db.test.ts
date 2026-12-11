@@ -170,7 +170,7 @@ describe("OfflineDb", () => {
     it("stores a chapter when nothing changed since the capture", async () => {
       const { db } = fresh();
       const guard = await db.captureChapterWrite("novel", "001");
-      expect(guard).toEqual({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
+      expect(guard).toEqual({ epoch: 0, novelDeletes: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
       await db.putChapterIfCurrent("novel", "001", files, guard);
       expect(await db.getStoredChapterFile("novel", "001", "ja")).toMatchObject({
         meta: { rev: "j1", size: 20 },
@@ -223,6 +223,21 @@ describe("OfflineDb", () => {
       } finally {
         vi.restoreAllMocks();
       }
+    });
+
+    it("refuses a save captured after a novel delete moved the epoch on but before it deleted the files", async () => {
+      const { db } = fresh();
+      await db.putChapter("novel", "001", [{ lang: "en", data: { text: "old" }, rev: "r0", size: 1 }]);
+      // The delete moves the epoch on first, then waits for its locks; a save is scheduled meanwhile.
+      await db.bumpEpoch("novel");
+      const during = await db.captureChapterWrite("novel", "001");
+      await db.deleteNovel("novel");
+      await refused(db.putChapterIfCurrent("novel", "001", files, during));
+      expect(await db.listChapterMeta("novel")).toEqual([]);
+      // The epoch is unchanged by the delete itself, and a save scheduled afterwards goes through.
+      expect(await db.getEpoch("novel")).toBe(1);
+      await db.putChapterIfCurrent("novel", "001", files, await db.captureChapterWrite("novel", "001"));
+      expect(await db.getStoredChapterFile("novel", "001", "en")).toBeDefined();
     });
 
     it("moves the counters on in the delete's own transaction", async () => {

@@ -66,12 +66,12 @@
  * are saved by a manual download.
  */
 import { useSyncExternalStore } from "react";
-import { chapterGroups, chapterKey, manifestKey, parseChapter } from "@/shared/content.ts";
+import { chapterGroups, manifestKey } from "@/shared/content.ts";
 import { LANGS, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
 import {
   ContentError,
   backgroundChapter,
-  fetchContent,
+  freshChapter,
   forgetChapter,
   type Fetched,
 } from "@/src/lib/content.ts";
@@ -1253,9 +1253,7 @@ export const downloads = new DownloadManager({
   // A tagged file joins the reader's request for that version. An untagged one is fetched afresh: without a
   // tag, an answer kept from earlier this session may be older than what the server has now.
   fetchChapter: (slug, id, lang, signal, rev) =>
-    rev
-      ? untilAborted(backgroundChapter(slug, id, lang, rev), signal)
-      : fetchContent(chapterKey(slug, id, lang), parseChapter, signal),
+    rev ? untilAborted(backgroundChapter(slug, id, lang, rev), signal) : freshChapter(slug, id, lang, signal),
   saveNovel: async (novel, signal, epoch) => {
     const json = JSON.stringify(novel);
     await offlineDb.putSnapshot(manifestKey(novel.slug), novel, new TextEncoder().encode(json).length);

@@ -1053,7 +1053,7 @@ describe("automatic saves", () => {
     await a.settled();
     await b.settled();
     const captured = await a.manager.captureAutomatic("novel", "1");
-    expect(captured).toEqual({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
+    expect(captured).toEqual({ epoch: 0, novelDeletes: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
     if (!captured) return;
     await a.manager.saveAutomatic("novel", "1", files, captured);
     const state = a.manager.get("novel");

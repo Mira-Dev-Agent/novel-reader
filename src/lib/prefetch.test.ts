@@ -60,7 +60,13 @@ function storedDb(stored: Partial<Record<FileId, { data: unknown; rev: string | 
 }
 
 function saverFake(
-  capture: AutomaticCapture | null = { epoch: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 },
+  capture: AutomaticCapture | null = {
+    epoch: 0,
+    novelDeletes: 0,
+    chapterEpoch: 0,
+    denialGeneration: 0,
+    writes: 0,
+  },
 ) {
   const saves: { id: string; files: readonly ChapterFileToStore[] }[] = [];
   const saver = {
@@ -246,7 +252,7 @@ describe("inside the app", () => {
     const { saver } = saverFake();
     saver.captureAutomatic.mockImplementation(() => {
       order.push("capture");
-      return Promise.resolve({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
+      return Promise.resolve({ epoch: 0, novelDeletes: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
     });
     fetchMock.mockImplementation((url: string) => {
       order.push("fetch");

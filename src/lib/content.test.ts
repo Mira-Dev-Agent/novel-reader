@@ -7,6 +7,7 @@ import {
   clearContentCache,
   fetchContent,
   forgetChapter,
+  freshChapter,
   loadChapter,
   loadLibrary,
   setContentDb,
@@ -899,6 +900,27 @@ describe("background chapter loads", () => {
     expect(await joined).toMatchObject({ kind: "denied" });
     expect(await first).toMatchObject({ kind: "denied" });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches an untagged file afresh, refusing an answer that arrives once the account is denied", async () => {
+    const asked = answering();
+    await loadChapter("novel", "001", "en");
+    await freshChapter("novel", "001", "en");
+    expect(asked).toEqual(["001", "001"]);
+
+    let respond: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        respond = resolve;
+      }),
+    );
+    const pending = freshChapter("novel", "002", "en").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    await getDenial().reportDenied();
+    respond(Response.json(chapter));
+    expect(await pending).toMatchObject({ kind: "denied" });
   });
 
   it("refuses while the account is denied, without a request", async () => {
