@@ -218,6 +218,24 @@ interface Stored {
 const memory = new Map<string, Promise<Fetched<unknown>>>();
 let db: OfflineDb = offlineDb;
 
+/** How many finished background answers the memory cache keeps (`backgroundChapter`). */
+export const BACKGROUND_KEEP = 6;
+/**
+ * Memory entries made by background loads that have finished and no page has used yet, oldest first. Only
+ * the newest `BACKGROUND_KEEP` stay cached; a page's load that uses one takes it off this list, so text on
+ * screen is never evicted, and a pending entry isn't listed until it finishes, so it is never evicted either.
+ */
+const background: string[] = [];
+/** Memory entries a page has used, so a background answer that finishes later is never listed for eviction. */
+const used = new Set<string>();
+
+/** Marks a memory entry as used by a page and takes it off the background list. */
+function claim(cacheKey: string): void {
+  used.add(cacheKey);
+  const index = background.indexOf(cacheKey);
+  if (index >= 0) background.splice(index, 1);
+}
+
 const memoryKey = (key: string, rev: string | undefined): string => (rev ? `${key}\n${rev}` : key);
 
 async function readStored<T>(
@@ -286,6 +304,7 @@ function loadFromNetwork<T>(
   let network = getDenial().isBlocked()
     ? undefined
     : (memory.get(cacheKey) as Promise<Fetched<T>> | undefined);
+  claim(cacheKey);
   const fresh = !network;
   if (!network) {
     const started = fetchContent(key, parse);
@@ -344,7 +363,7 @@ export const loadManifest = (slug: string): Promise<NovelManifest> =>
  * `JSON.stringify(file)`, the exact body it uploads. Parsing that body again gives the same object with its keys
  * in the same order, so a stored copy hashes to the tag of the text it holds.
  */
-async function chapterRev(file: unknown): Promise<string> {
+export async function chapterRev(file: unknown): Promise<string> {
   const digest = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(file))),
   );
@@ -376,6 +395,54 @@ export const loadChapter = (slug: string, id: string, lang: Lang, rev?: string):
 export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + coverKey(slug, key);
 
 /**
+ * One language of a chapter from the network only, for background loading and the automatic saves built on
+ * it (prefetch.ts): a request already in flight or answered this session for the same key and version tag is
+ * joined, so a file the page has already loaded costs no request, and anything else goes out once and is kept
+ * in the memory cache for the page to use. Unlike `loadChapter` it never reads or returns a stored copy, so
+ * what it gives can be saved as the version `rev` names; and it returns the parsed file with its byte size.
+ *
+ * Denial: like `load`, it waits for the denial state, refuses while denied, and skips cached answers while the
+ * state is unsure. The caller checks the state again before saving anything.
+ *
+ * A finished answer no page has used goes on the background list, which keeps at most `BACKGROUND_KEEP` of
+ * them; older ones are dropped from the memory cache.
+ */
+export async function backgroundChapter(
+  slug: string,
+  id: string,
+  lang: Lang,
+  rev: string | undefined,
+): Promise<Fetched<ChapterFile>> {
+  const key = chapterKey(slug, id, lang);
+  const denial = getDenial();
+  await denial.ready();
+  if (denial.isDenied()) throw deniedError(key);
+  const cacheKey = memoryKey(key, rev);
+  const cached = denial.isBlocked()
+    ? undefined
+    : (memory.get(cacheKey) as Promise<Fetched<ChapterFile>> | undefined);
+  if (cached) return cached;
+  const started = fetchContent(key, parseChapter);
+  memory.set(cacheKey, started);
+  started.then(
+    () => {
+      if (memory.get(cacheKey) !== started || used.has(cacheKey)) return;
+      background.push(cacheKey);
+      while (background.length > BACKGROUND_KEEP) {
+        const oldest = background.shift();
+        if (oldest !== undefined) memory.delete(oldest);
+      }
+    },
+    () => {
+      if (memory.get(cacheKey) === started) memory.delete(cacheKey);
+    },
+  );
+  const fetched = await started;
+  if (getDenial().isDenied()) throw deniedError(key);
+  return fetched;
+}
+
+/**
  * Forgets the in-memory copies of a chapter, for every version tag, so the next load fetches it again.
  * Called when a newer version of the chapter is downloaded, so a page opened afterwards doesn't show the
  * older text kept from earlier.
@@ -383,12 +450,18 @@ export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + co
 export function forgetChapter(slug: string, id: string, lang: Lang): void {
   const key = chapterKey(slug, id, lang);
   for (const cached of [...memory.keys()])
-    if (cached === key || cached.startsWith(`${key}\n`)) memory.delete(cached);
+    if (cached === key || cached.startsWith(`${key}\n`)) {
+      memory.delete(cached);
+      claim(cached);
+      used.delete(cached);
+    }
 }
 
 /** Clears the session cache; used by tests. */
 export function clearContentCache(): void {
   memory.clear();
+  background.length = 0;
+  used.clear();
 }
 
 /** Replaces the downloads database; used by tests. */

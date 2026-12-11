@@ -147,6 +147,51 @@ describe("OfflineDb", () => {
     expect(await db.getCurrentChapter("novel", "002", "en", "r1")).toBeUndefined();
     expect(await db.getCurrentChapter("novel", "003", "en", "r1")).toBeUndefined();
   });
+
+  it("keeps a deletion counter per chapter, starting at 0", async () => {
+    const { db } = fresh();
+    expect(await db.getChapterEpoch("novel", "001")).toBe(0);
+    await db.bumpChapterEpochs("novel", ["001", "002"]);
+    await db.bumpChapterEpochs("novel", ["001"]);
+    expect(await db.getChapterEpoch("novel", "001")).toBe(2);
+    expect(await db.getChapterEpoch("novel", "002")).toBe(1);
+    expect(await db.getChapterEpoch("other", "001")).toBe(0);
+    // A chapter's counter leaves the novel's epoch alone.
+    expect(await db.getEpoch("novel")).toBe(0);
+  });
+
+  it("stores an automatic save only while both the novel's epoch and the chapter's counter are unchanged", async () => {
+    const { db } = fresh();
+    const files = [
+      { lang: "en" as const, data: { text: "en" }, rev: "r1", size: 10 },
+      { lang: "ja" as const, data: { text: "ja" }, rev: "j1", size: 20 },
+    ];
+    await db.putChapterIfCurrent("novel", "001", files, 0, 0);
+    expect(await db.getStoredChapterFile("novel", "001", "ja")).toMatchObject({
+      meta: { rev: "j1", size: 20 },
+      data: { text: "ja" },
+    });
+
+    await db.bumpChapterEpochs("novel", ["002"]);
+    await expect(db.putChapterIfCurrent("novel", "002", files, 0, 0)).rejects.toBeInstanceOf(
+      EpochChangedError,
+    );
+    await db.bumpEpoch("novel");
+    await expect(db.putChapterIfCurrent("novel", "003", files, 0, 0)).rejects.toBeInstanceOf(
+      EpochChangedError,
+    );
+    // Nothing of a refused save is written.
+    expect((await db.listChapterMeta("novel")).map((m) => m.id)).toEqual(["001", "001"]);
+    await db.putChapterIfCurrent("novel", "002", files, 1, 1);
+    expect(await db.getStoredChapterFile("novel", "002", "en")).toBeDefined();
+  });
+
+  it("reads a stored chapter file whatever its tag, and nothing when a record is missing", async () => {
+    const { db } = fresh();
+    await db.putChapter("novel", "001", [{ lang: "en", data: { text: "en" }, rev: null, size: 3 }]);
+    expect(await db.getStoredChapterFile("novel", "001", "en")).toMatchObject({ meta: { rev: null } });
+    expect(await db.getStoredChapterFile("novel", "001", "ja")).toBeUndefined();
+  });
 });
 
 describe("migrations", () => {

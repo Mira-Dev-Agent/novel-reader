@@ -47,12 +47,24 @@
  *   download that was waiting for the lock, or in setup, or running, when a delete began can't store
  *   anything after it, even if the stop message never reached its tab. A request made after the delete
  *   captures the new epoch and runs normally.
+ * - Deleting single chapters (`remove`) moves each chapter's own deletion counter on (db.ts) before waiting for
+ *   anything, then deletes every stored language of those chapters from the database itself, not only the
+ *   ones this tab knows of. The novel's epoch is left alone, so the novel's other downloads carry on.
  * - Covers are in use while the novel has a chapter stored or a download running. "Clear unused covers" (and
  *   a novel menu's "Delete all downloads") removes the cached images of every other novel.
+ *
+ * Automatic saves (`captureAutomatic`, `saveAutomatic`; driven by src/lib/prefetch.ts): the reader saves the
+ * chapter on screen and the next one as it reads. They aren't part of any job: they never show progress or an
+ * error, never resume after a sign-in renewal and don't ask for persistent storage. Each save checks, in its
+ * write transaction, both the novel's epoch and the chapter's deletion counter as they were when the save was
+ * scheduled, so a delete of the novel or of that chapter, in any tab, wins over it. A save in progress is
+ * tracked like a job's chapter, so a delete in this tab waits for it and then deletes what it wrote. Automatic
+ * saves store chapter files only; the novel's contents are kept by the reader as it loads them, and its covers
+ * are saved by a manual download.
  */
 import { useSyncExternalStore } from "react";
 import { chapterGroups, chapterKey, manifestKey, parseChapter } from "@/shared/content.ts";
-import type { ChapterEntry, Lang, NovelManifest } from "@/shared/schema.ts";
+import { LANGS, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
 import { ContentError, fetchContent, forgetChapter, type Fetched } from "@/src/lib/content.ts";
 import { appCoverStore } from "@/src/offline/covers.ts";
 import {
@@ -60,6 +72,7 @@ import {
   isQuotaError,
   offlineDb,
   StorageUnavailableError,
+  type ChapterFileToStore,
   type ChapterMeta,
   type NovelRecord,
   type OfflineDb,
@@ -69,6 +82,12 @@ import { coverLockName, downloadLockName, webLocks, type LockManagerLike } from 
 import { needsDownload, partKey, type StoredLangs } from "@/src/offline/status.ts";
 
 export type DownloadError = "quota" | "storage" | "offline" | "session" | "denied" | "failed";
+
+/** The novel's epoch and a chapter's deletion counter, read when an automatic save is scheduled. */
+export interface AutomaticCapture {
+  epoch: number;
+  chapterEpoch: number;
+}
 
 export interface JobView {
   running: boolean;
@@ -874,10 +893,17 @@ export class DownloadManager {
    */
   async remove(novel: NovelManifest, ids: readonly string[]): Promise<void> {
     const slug = novel.slug;
+    // Before anything is awaited, so an automatic save scheduled earlier, in any tab, can't store these
+    // chapters after this delete.
+    const bumped = this.options.db.bumpChapterEpochs(slug, ids).catch((error: unknown) => {
+      console.warn("Couldn't record the chapter deletes", error);
+    });
     const state = await this.load(slug);
     for (const id of ids) this.skip(slug, id);
+    await bumped;
     await this.settle(slug, ids);
-    const files = ids.flatMap((id) => [...(state.files.get(id)?.keys() ?? [])].map((lang) => ({ id, lang })));
+    // Every language, not only those this tab has heard of: another tab may have just stored one.
+    const files = ids.flatMap((id) => LANGS.map((lang) => ({ id, lang })));
     await this.deleteFiles(slug, state, files);
     const removed = new Set(ids);
     const touched = chapterGroups(novel)
@@ -897,6 +923,52 @@ export class DownloadManager {
     this.announce(slug);
     await this.cleanUpIfEmpty(slug, state);
     this.emit(slug);
+    this.announce(slug);
+  }
+
+  /**
+   * What an automatic save of chapter `id` must still find when it writes: the novel's epoch and the
+   * chapter's deletion counter, read now. Null when the database can't be read; the save is then dropped.
+   */
+  async captureAutomatic(slug: string, id: string): Promise<AutomaticCapture | null> {
+    try {
+      const [epoch, chapterEpoch] = await Promise.all([
+        this.options.db.getEpoch(slug),
+        this.options.db.getChapterEpoch(slug, id),
+      ]);
+      return { epoch, chapterEpoch };
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Stores a chapter's files for an automatic save, only if neither the novel's downloads nor the chapter were
+   * deleted since `captured` (EpochChangedError otherwise, with nothing written). Errors are left to the caller,
+   * which drops them; nothing here touches a job. Once stored, this tab's list and every other tab are updated.
+   */
+  async saveAutomatic(
+    slug: string,
+    id: string,
+    files: readonly ChapterFileToStore[],
+    captured: AutomaticCapture,
+  ): Promise<void> {
+    const key = inflightKey(slug, id);
+    const write = this.options.db.putChapterIfCurrent(slug, id, files, captured.epoch, captured.chapterEpoch);
+    const tracked = write.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.track(this.inflight, key, tracked);
+    await write;
+    const state = this.novels.get(slug);
+    if (state) {
+      const langs = new Map(state.files.get(id));
+      for (const file of files) langs.set(file.lang, { rev: file.rev, size: file.size });
+      state.files.set(id, langs);
+      state.revision += 1;
+      this.emit(slug);
+    } else this.notify();
     this.announce(slug);
   }
 

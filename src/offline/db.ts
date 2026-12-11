@@ -98,6 +98,10 @@ export const MIGRATIONS: readonly Migration[] = [
   (db) => {
     db.createObjectStore("state", { keyPath: "key" });
   },
+  (db) => {
+    // Per-chapter deletion counters (`bumpChapterEpochs`), keyed like the chapter stores without the language.
+    db.createObjectStore("chapterEpochs", { keyPath: ["slug", "id"] });
+  },
 ];
 
 /**
@@ -540,6 +544,91 @@ export class OfflineDb {
       };
     });
     return next;
+  }
+
+  /**
+   * The chapter's own deletion counter; 0 until one of its downloads is first deleted on its own. A save that
+   * captured an older value is refused (`putChapterIfCurrent`), the way the novel's epoch guards a whole
+   * novel's downloads, so deleting one chapter in one tab stops saves of that chapter in every tab without
+   * touching the novel's other downloads.
+   */
+  async getChapterEpoch(slug: string, id: string): Promise<number> {
+    return epochOf(await this.read("chapterEpochs", (s) => s.get([slug, id])));
+  }
+
+  /** Moves the deletion counter of each chapter on by one, in one transaction. */
+  bumpChapterEpochs(slug: string, ids: readonly string[]): Promise<void> {
+    return this.write(["chapterEpochs"], (tx) => {
+      const store = tx.objectStore("chapterEpochs");
+      for (const id of ids) {
+        const read = store.get([slug, id]);
+        read.onsuccess = () => {
+          store.put({ slug, id, epoch: epochOf(read.result) + 1 });
+        };
+      }
+    });
+  }
+
+  /** A stored chapter file's meta and data, read together in one transaction; undefined unless both exist. */
+  async getStoredChapterFile(
+    slug: string,
+    id: string,
+    lang: Lang,
+  ): Promise<{ meta: ChapterMeta; data: unknown } | undefined> {
+    const tx = (await this.db()).transaction(["chapterMeta", "chapterData"], "readonly");
+    const key = [slug, id, lang];
+    const [meta, data] = await Promise.all([
+      request(tx.objectStore("chapterMeta").get(key) as IDBRequest<ChapterMeta | undefined>),
+      request(tx.objectStore("chapterData").get(key) as IDBRequest<ChapterData | undefined>),
+    ]);
+    return meta && data ? { meta, data: data.data } : undefined;
+  }
+
+  /**
+   * Stores one chapter's files like `putChapter`, but only while both the novel's epoch is still `epoch` and
+   * the chapter's own deletion counter is still `chapterEpoch`: one readwrite transaction reads both first and
+   * either writes or aborts, writing nothing, with EpochChangedError.
+   */
+  async putChapterIfCurrent(
+    slug: string,
+    id: string,
+    files: readonly ChapterFileToStore[],
+    epoch: number,
+    chapterEpoch: number,
+  ): Promise<void> {
+    const savedAt = Date.now();
+    const outcome = { stale: false };
+    try {
+      await this.write(["chapterMeta", "chapterData", "epochs", "chapterEpochs"], (tx) => {
+        const novel = tx.objectStore("epochs").get(slug);
+        const chapter = tx.objectStore("chapterEpochs").get([slug, id]);
+        // Both reads are queued before either answers, and requests run in order, so the second callback
+        // sees both results.
+        chapter.onsuccess = () => {
+          if (epochOf(novel.result) !== epoch || epochOf(chapter.result) !== chapterEpoch) {
+            outcome.stale = true;
+            tx.abort();
+            return;
+          }
+          const meta = tx.objectStore("chapterMeta");
+          const data = tx.objectStore("chapterData");
+          for (const file of files) {
+            meta.put({
+              slug,
+              id,
+              lang: file.lang,
+              rev: file.rev,
+              size: file.size,
+              savedAt,
+            } satisfies ChapterMeta);
+            data.put({ slug, id, lang: file.lang, data: file.data } satisfies ChapterData);
+          }
+        };
+      });
+    } catch (error) {
+      if (outcome.stale) throw new EpochChangedError();
+      throw error;
+    }
   }
 
   /**

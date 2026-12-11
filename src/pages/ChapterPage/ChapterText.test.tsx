@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ChapterEntry, NovelManifest } from "@/shared/schema.ts";
-import { ChapterText } from "@/src/pages/ChapterPage/ChapterText.tsx";
+import { SCHEMA_VERSION, type ChapterEntry, type ChapterFile, type NovelManifest } from "@/shared/schema.ts";
+import { ContentError } from "@/src/lib/content.ts";
+import { ChapterText, SPINNER_DELAY_MS } from "@/src/pages/ChapterPage/ChapterText.tsx";
 
 const loadChapter = vi.hoisted(() => vi.fn(() => new Promise<never>(() => undefined)));
 vi.mock("@/src/lib/content.ts", async (original) => ({
@@ -10,9 +11,15 @@ vi.mock("@/src/lib/content.ts", async (original) => ({
   loadChapter,
 }));
 
+const prefetchChapters = vi.hoisted(() => vi.fn());
+vi.mock("@/src/lib/prefetch.ts", () => ({ prefetchChapters }));
+
 afterEach(() => {
   cleanup();
-  loadChapter.mockClear();
+  vi.useRealTimers();
+  loadChapter.mockReset();
+  loadChapter.mockImplementation(() => new Promise<never>(() => undefined));
+  prefetchChapters.mockClear();
 });
 
 const novel = { slug: "novel" } as NovelManifest;
@@ -28,6 +35,7 @@ const view = (chapter: ChapterEntry) => (
   <ChapterText
     novel={novel}
     chapter={chapter}
+    next={null}
     index={0}
     total={1}
     lang="en"
@@ -45,5 +53,101 @@ describe("ChapterText", () => {
     rerender(view(entry()));
     expect(loadChapter).toHaveBeenLastCalledWith("novel", "001", "en", undefined);
     expect(loadChapter).toHaveBeenCalledTimes(3);
+  });
+});
+
+const text: ChapterFile = {
+  schemaVersion: SCHEMA_VERSION,
+  body: [{ t: "p", c: [{ k: "t", text: "Chapter text" }] }],
+  tlNotes: [],
+};
+const next: ChapterEntry = {
+  id: "002",
+  no: "2",
+  title: { ja: "二" },
+  langs: ["en", "ja"],
+  rev: { en: "n1", ja: "m1" },
+};
+const withNext = (chapter: ChapterEntry, after: ChapterEntry | null, lang: "en" | "ja" = "en") => (
+  <ChapterText
+    novel={novel}
+    chapter={chapter}
+    next={after}
+    index={0}
+    total={2}
+    lang={lang}
+    keepFractionRef={{ current: null }}
+    onSwitch={() => undefined}
+  />
+);
+
+describe("loading state", () => {
+  it("shows the spinner only once the load has taken longer than the delay", () => {
+    vi.useFakeTimers();
+    render(view(entry({ en: "r1", ja: "j1" })));
+    expect(screen.queryByRole("status")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(SPINNER_DELAY_MS - 1);
+    });
+    expect(screen.queryByRole("status")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1);
+    });
+    expect(screen.getByRole("status")).toBeTruthy();
+  });
+
+  it("shows text that is already loaded without the spinner first", async () => {
+    loadChapter.mockImplementation(() => Promise.resolve(text) as Promise<never>);
+    render(view(entry({ en: "r1", ja: "j1" })));
+    expect(await screen.findByText("Chapter text")).toBeTruthy();
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("shows an error at once", async () => {
+    loadChapter.mockImplementation(() => Promise.reject(new ContentError("failed", "x")));
+    render(view(entry({ en: "r1", ja: "j1" })));
+    expect(await screen.findByRole("alert")).toBeTruthy();
+  });
+});
+
+describe("background loading", () => {
+  it("starts once the text is on screen, with the next chapter, and not again on a re-render", async () => {
+    loadChapter.mockImplementation(() => Promise.resolve(text) as Promise<never>);
+    const chapter = entry({ en: "r1", ja: "j1" });
+    const { rerender } = render(withNext(chapter, next));
+    await screen.findByText("Chapter text");
+    expect(prefetchChapters).toHaveBeenCalledTimes(1);
+    expect(prefetchChapters).toHaveBeenLastCalledWith(novel, chapter, next, "en");
+    // A re-render with equal entries (a refreshed manifest with nothing changed) schedules nothing new.
+    rerender(withNext({ ...chapter }, { ...next }));
+    expect(prefetchChapters).toHaveBeenCalledTimes(1);
+    // A newer version of the next chapter does.
+    const updated = { ...next, rev: { en: "n2", ja: "m1" } };
+    rerender(withNext(chapter, updated));
+    expect(prefetchChapters).toHaveBeenCalledTimes(2);
+    expect(prefetchChapters).toHaveBeenLastCalledWith(novel, chapter, updated, "en");
+  });
+
+  it("doesn't start while the text is loading or after it failed", async () => {
+    vi.useFakeTimers();
+    const { unmount } = render(withNext(entry({ en: "r1", ja: "j1" }), next));
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(prefetchChapters).not.toHaveBeenCalled();
+    unmount();
+    vi.useRealTimers();
+    loadChapter.mockImplementation(() => Promise.reject(new ContentError("failed", "x")));
+    render(withNext(entry({ en: "r1", ja: "j1" }), next));
+    await screen.findByRole("alert");
+    expect(prefetchChapters).not.toHaveBeenCalled();
+  });
+
+  it("starts from the placeholder of a chapter without the reading language", () => {
+    const jaOnly: ChapterEntry = { ...entry({ ja: "j1" }), langs: ["ja"] };
+    render(withNext(jaOnly, next));
+    expect(loadChapter).not.toHaveBeenCalled();
+    expect(prefetchChapters).toHaveBeenCalledTimes(1);
+    expect(prefetchChapters).toHaveBeenLastCalledWith(novel, jaOnly, next, "en");
   });
 });
