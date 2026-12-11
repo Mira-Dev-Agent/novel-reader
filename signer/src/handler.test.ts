@@ -162,12 +162,13 @@ describe("issuing", () => {
             "arn:aws:s3:::test-bucket/novels/*/covers/*",
             "arn:aws:s3:::test-bucket/app/android/latest.json",
             "arn:aws:s3:::test-bucket/app/android/Arcanum.apk",
-            "arn:aws:s3:::test-bucket/app/android/Library.apk",
           ],
         },
       ],
     });
-    expect(logs).toEqual([{ outcome: "issued", status: 200, ms: 0 }]);
+    expect(logs).toEqual([
+      { outcome: "issued", status: 200, ms: 0, settingsMs: 0, macMs: 0, accessMs: 0, stsMs: 0 },
+    ]);
   });
 
   it("is also reachable with a base64-encoded body", async () => {
@@ -565,5 +566,60 @@ describe("SSM settings reader", () => {
       expect((error as Error).message).not.toContain(OWNER);
       expect((error as Error).message).not.toContain(KEY_A);
     }
+  });
+});
+
+describe("phase timing in the log", () => {
+  it("logs each phase's duration next to the total", async () => {
+    readSettings.mockImplementation(() => {
+      clock += 40;
+      return Promise.resolve(structuredClone(settings));
+    });
+    certs.mockImplementation(() => {
+      clock += 25;
+      return Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k1", alg: "RS256" }] }));
+    });
+    assumeRole.mockImplementation(() => {
+      clock += 300;
+      return Promise.resolve({ ...ISSUED, expiration: new Date(clock + 900_000) });
+    });
+    const e = await event();
+    await call(e);
+    expect(logs).toEqual([
+      { outcome: "issued", status: 200, ms: 365, settingsMs: 40, macMs: 0, accessMs: 25, stsMs: 300 },
+    ]);
+  });
+
+  it("leaves out phases that never ran on an early refusal", async () => {
+    await call({ body: "{}", requestContext: { http: { method: "POST" } } });
+    await call(await event({ keyId: "zz" }));
+    expect(logs).toEqual([
+      { outcome: "channel_shape", status: 401, ms: 0 },
+      { outcome: "channel_mac", status: 401, ms: 0, settingsMs: 0, macMs: 0 },
+    ]);
+  });
+
+  it("logs the STS time of a failed call", async () => {
+    assumeRole.mockImplementation(() => {
+      clock += 120;
+      return Promise.reject(new Error("throttled"));
+    });
+    await call(await event());
+    expect(logs).toEqual([
+      { outcome: "sts_failed", status: 503, ms: 120, settingsMs: 0, macMs: 0, accessMs: 0, stsMs: 120 },
+    ]);
+  });
+
+  it("has no STS time when the budget is spent before STS", async () => {
+    certs.mockImplementation(() => {
+      clock += BUDGET_MS;
+      return Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k1", alg: "RS256" }] }));
+    });
+    const e = await event();
+    await call(e);
+    expect(logs).toEqual([
+      { outcome: "budget_spent", status: 503, ms: BUDGET_MS, settingsMs: 0, macMs: 0, accessMs: BUDGET_MS },
+    ]);
+    expect(assumeRole).not.toHaveBeenCalled();
   });
 });

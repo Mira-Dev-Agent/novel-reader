@@ -21,7 +21,10 @@
  * Answers are JSON with `Cache-Control: no-store`: 200 `CredentialsResponse`, or `{ error }` with 401
  * `channel` (any channel failure, without detail), 401 `unauthenticated`, 403 `forbidden`, 405, or 503
  * `unavailable`. Logs hold the outcome code and timing only: never the request, assertion, credentials or
- * settings.
+ * settings. Besides the total (`ms`), each log entry carries the time of every phase that ran: `settingsMs`
+ * (settings cache or SSM), `macMs` (channel key import and MAC check), `accessMs` (assertion check, including
+ * a cold Access key fetch) and `stsMs` (the STS call, logged whether it succeeded or failed). A phase that
+ * didn't run is left out, so a slow cold call shows which dependency it waited on.
  */
 import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
 import {
@@ -107,8 +110,18 @@ function readBody(event: FunctionUrlEvent): unknown {
 /** Handles one Function URL invocation with explicit dependencies; `handler` below supplies the real ones. */
 export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise<FunctionUrlResult> {
   const started = deps.now();
+  const phases: Record<string, number> = {};
+  // Runs one phase and records its duration under `<name>Ms`, also when it throws.
+  const timed = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
+    const at = deps.now();
+    try {
+      return await run();
+    } finally {
+      phases[`${name}Ms`] = deps.now() - at;
+    }
+  };
   const done = (outcome: string, result: FunctionUrlResult) => {
-    deps.log({ outcome, status: result.statusCode, ms: deps.now() - started });
+    deps.log({ outcome, status: result.statusCode, ms: deps.now() - started, ...phases });
     return result;
   };
   if (event.requestContext?.http?.method !== "POST")
@@ -117,21 +130,25 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
   const request = parseSignRequest(readBody(event), deps.now());
   if (!request) return done("channel_shape", reply(401, { error: "channel" }));
 
-  const settings = await deps.settings.get();
+  const settings = await timed("settings", () => deps.settings.get());
   const aws = deps.aws;
   if (!settings || !aws || !deps.roleArn)
     return done("settings_unavailable", reply(503, { error: "unavailable" }));
 
   const secret = settings.channelKeys[request.keyId];
-  const channelKey = secret ? await importChannelKey(secret, "verify") : null;
-  if (!channelKey || !(await verifyRequestMac(request, channelKey)))
-    return done("channel_mac", reply(401, { error: "channel" }));
-
-  const access = await deps.verifier.verify(request.assertion, {
-    teamOrigin: settings.teamOrigin,
-    audience: settings.accessAud,
-    ownerEmails: settings.ownerEmails,
+  const macOk = await timed("mac", async () => {
+    const channelKey = secret ? await importChannelKey(secret, "verify") : null;
+    return channelKey !== null && (await verifyRequestMac(request, channelKey));
   });
+  if (!macOk) return done("channel_mac", reply(401, { error: "channel" }));
+
+  const access = await timed("access", () =>
+    deps.verifier.verify(request.assertion, {
+      teamOrigin: settings.teamOrigin,
+      audience: settings.accessAud,
+      ownerEmails: settings.ownerEmails,
+    }),
+  );
   if (!access.ok) {
     if (access.reason === "unavailable")
       return done("access_unavailable", reply(503, { error: "unavailable" }));
@@ -142,11 +159,14 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
   const remaining = started + BUDGET_MS - deps.now();
   if (remaining < MIN_STS_MS) return done("budget_spent", reply(503, { error: "unavailable" }));
   try {
-    const issued = await deps.assumeRole(aws, {
-      roleArn: deps.roleArn,
-      policy: sessionPolicy(settings.bucket),
-      timeoutMs: remaining,
-    });
+    const roleArn = deps.roleArn;
+    const issued = await timed("sts", () =>
+      deps.assumeRole(aws, {
+        roleArn,
+        policy: sessionPolicy(settings.bucket),
+        timeoutMs: remaining,
+      }),
+    );
     return done(
       "issued",
       reply(200, {

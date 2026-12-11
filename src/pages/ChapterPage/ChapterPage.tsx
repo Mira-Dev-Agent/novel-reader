@@ -70,6 +70,7 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
               key={`${id}/${lang}`}
               novel={novel}
               chapter={nav.chapter}
+              next={nav.next}
               index={nav.index}
               total={nav.total}
               lang={lang}

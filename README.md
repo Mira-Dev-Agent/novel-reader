@@ -70,6 +70,12 @@ was loaded shows its older text until the manifest reloads. A chapter without a 
 loads from the server, and the copy (any version) is still the fallback on the failures listed above. Stored
 copies are never read while the account is denied or its denial state is unknown (`src/state/denial.ts`).
 
+While a chapter is open, `src/lib/prefetch.ts` loads its other language and the next chapter in both languages
+in the background, through the same memory cache the pages use (`backgroundChapter` in `src/lib/content.ts`), at
+most two files at a time. Inside the Android app it also saves both chapters as downloads, fetching only the
+languages not already stored at their current version; elsewhere the answers stay in memory (the newest six unused
+ones). Failures are silent and are retried only when a chapter page asks again.
+
 Downloads are offered only inside the Android app (`src/offline/enabled.ts`). The page recognises the app by its
 launch hint (`src/appUpdate/hint.ts`): `?app=<version>` on the launch URL, or the app's `android-app://<package>`
 referrer. Elsewhere it shows no download controls, no Downloads page and no download wording, keeps no snapshots
@@ -178,3 +184,17 @@ key.
 ## Versioning
 
 Semantic versioning; `package.json` is the single source of truth and the version is shown in the app's settings.
+
+### Releases
+
+The deploy workflow makes the GitHub releases (`scripts/release.ts`):
+
+- **Before deploying, the `preflight` job checks three things:**
+  - the run's commit is the current head of `main`, so re-running an older run never puts older code live;
+  - the `package.json` version isn't lower than the highest published release, and its tag `v<version>`, if it exists, is on this commit (new code needs a version bump);
+  - `CHANGELOG.md` has a non-empty `## <version> — <date>` section.
+- **The `signer` and `deploy` jobs repeat that check right before they change production,** so re-running a failed job of an older run can't roll production back.
+- **After a successful Worker deploy, the `release` job publishes `v<version>`** on the deployed commit, with that section as its notes.
+  - A version that already has its release on this commit (a re-run) is left as it is.
+  - A tag already on another commit fails the job.
+  - Re-running only the `release` job retries a failed publish without deploying again.

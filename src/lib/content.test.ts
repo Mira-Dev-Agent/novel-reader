@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_VERSION, type ChapterFile, type Library } from "@/shared/schema.ts";
 import {
+  BACKGROUND_KEEP,
   ContentError,
+  backgroundChapter,
   clearContentCache,
   fetchContent,
   forgetChapter,
+  freshChapter,
   loadChapter,
   loadLibrary,
   setContentDb,
@@ -811,5 +814,192 @@ describe("current downloads read before the network", () => {
     expect(denial.isBlocked()).toBe(false);
     await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("background chapter loads", () => {
+  /** Answers every chapter request with `chapter` and records the requested chapter ids. */
+  function answering() {
+    const asked: string[] = [];
+    fetchMock.mockImplementation((url: string) => {
+      asked.push(/chapters\/([^.]+)\./.exec(url)?.[1] ?? url);
+      return Response.json(chapter);
+    });
+    return asked;
+  }
+
+  // Outside the app, so the page's own loads go to the network and the memory cache only.
+  beforeEach(() => {
+    setAppHint(null);
+  });
+
+  it("joins the page's load of the same version and gives the parsed file with its size", async () => {
+    const asked = answering();
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(chapter);
+    const fetched = await backgroundChapter("novel", "001", "en", "r1");
+    expect(fetched.value).toEqual(chapter);
+    expect(fetched.size).toBeGreaterThan(0);
+    expect(asked).toEqual(["001"]);
+    // Another version tag is another request.
+    await backgroundChapter("novel", "001", "en", "r2");
+    expect(asked).toEqual(["001", "001"]);
+  });
+
+  it("is joined by the page's load while in flight", async () => {
+    const asked = answering();
+    const background = backgroundChapter("novel", "001", "en", "r1");
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(chapter);
+    await background;
+    expect(asked).toEqual(["001"]);
+  });
+
+  it("keeps only the newest unused background answers, and never drops one a page has used", async () => {
+    const asked = answering();
+    await backgroundChapter("novel", "001", "en", "r");
+    await loadChapter("novel", "001", "en", "r");
+    for (let n = 2; n <= BACKGROUND_KEEP + 2; n += 1)
+      await backgroundChapter("novel", String(n).padStart(3, "0"), "en", "r");
+    asked.length = 0;
+    // 001 was used by a page; 002 is the oldest unused answer and was dropped; the newest is kept.
+    await loadChapter("novel", "001", "en", "r");
+    await loadChapter("novel", String(BACKGROUND_KEEP + 2).padStart(3, "0"), "en", "r");
+    expect(asked).toEqual([]);
+    await loadChapter("novel", "002", "en", "r");
+    expect(asked).toEqual(["002"]);
+  });
+
+  it("forgets a failed request, so the next attempt asks again", async () => {
+    fetchMock.mockRejectedValueOnce(new TypeError("offline"));
+    await expect(backgroundChapter("novel", "001", "en", "r")).rejects.toMatchObject({ kind: "offline" });
+    const asked = answering();
+    await backgroundChapter("novel", "001", "en", "r");
+    expect(asked).toEqual(["001"]);
+  });
+
+  it("never answers with a stored copy inside the app", async () => {
+    setAppHint(IN_APP);
+    setContentDb(fakeDb({ chapter }).db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(backgroundChapter("novel", "001", "en", TAG)).rejects.toMatchObject({ kind: "offline" });
+  });
+
+  it("refuses a joined request when a denial arrives while it is pending", async () => {
+    let respond: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        respond = resolve;
+      }),
+    );
+    const first = backgroundChapter("novel", "001", "en", "r").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    const joined = backgroundChapter("novel", "001", "en", "r").catch((e: unknown) => e);
+    await getDenial().reportDenied();
+    respond(Response.json(chapter));
+    expect(await joined).toMatchObject({ kind: "denied" });
+    expect(await first).toMatchObject({ kind: "denied" });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fetches an untagged file afresh, refusing an answer that arrives once the account is denied", async () => {
+    const asked = answering();
+    await loadChapter("novel", "001", "en");
+    await freshChapter("novel", "001", "en");
+    expect(asked).toEqual(["001", "001"]);
+
+    let respond: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((resolve) => {
+        respond = resolve;
+      }),
+    );
+    const pending = freshChapter("novel", "002", "en").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+    });
+    await getDenial().reportDenied();
+    respond(Response.json(chapter));
+    expect(await pending).toMatchObject({ kind: "denied" });
+  });
+
+  it("refuses while the account is denied, without a request", async () => {
+    const denial = new Denial(memoryDenialBackend({ generation: 1, denied: true }), null, () => true);
+    setDenial(denial);
+    await expect(backgroundChapter("novel", "001", "en", "r")).rejects.toMatchObject({ kind: "denied" });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("quiet background requests", () => {
+  beforeEach(() => {
+    setAppHint(null);
+  });
+
+  it("don't report a failure to the connection state", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(backgroundChapter("novel", "001", "en", "r")).rejects.toMatchObject({ kind: "offline" });
+    expect(getConnection()).toBe("online");
+  });
+
+  it("report it for a page load that joins the failed request", async () => {
+    let fail: (error: Error) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    const background = backgroundChapter("novel", "001", "en", "r").catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    const page = loadChapter("novel", "001", "en", "r").catch((e: unknown) => e);
+    fail(new TypeError("Failed to fetch"));
+    expect(await page).toMatchObject({ kind: "offline" });
+    await background;
+    expect(getConnection()).toBe("offline");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("report it for a caller that asks to, such as a manual download", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(backgroundChapter("novel", "001", "en", "r", true)).rejects.toMatchObject({
+      kind: "offline",
+    });
+    expect(getConnection()).toBe("offline");
+  });
+});
+
+describe("reporting a quiet request's failure", () => {
+  beforeEach(() => {
+    setAppHint(null);
+  });
+
+  it("stops once the caller's cancel signal has aborted", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(backgroundChapter("novel", "001", "en", "r", cancelled.signal)).rejects.toMatchObject({
+      kind: "offline",
+    });
+    expect(getConnection()).toBe("online");
+    await expect(
+      backgroundChapter("novel", "002", "en", "r", new AbortController().signal),
+    ).rejects.toMatchObject({ kind: "offline" });
+    expect(getConnection()).toBe("offline");
+  });
+
+  it("doesn't call the app offline for a body that failed for another reason", async () => {
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      type: "basic",
+      headers: new Headers(),
+      text: () => Promise.reject(new RangeError("bad body")),
+    });
+    await expect(backgroundChapter("novel", "001", "en", "r", true)).rejects.toMatchObject({
+      kind: "offline",
+    });
+    expect(getConnection()).toBe("online");
   });
 });

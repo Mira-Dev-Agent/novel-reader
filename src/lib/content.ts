@@ -88,20 +88,26 @@ export interface Fetched<T> {
 /**
  * Fetches and checks one content file from the network, bypassing the memory cache and the downloads
  * (downloads use this directly, so they always store what the server has now). Reports the connection state.
- * `signal` is the caller's own cancel; the deadline runs on a separate internal signal.
+ * `signal` is the caller's own cancel; the deadline runs on a separate internal signal. With `quiet`, failures
+ * (offline, an expired sign-in) aren't reported to the connection state, so they show no notice and start no
+ * renewal; answers that work, and the owner denial, are still reported.
  */
 export async function fetchContent<T>(
   key: string,
   parse: (data: unknown) => ParseResult<T>,
   signal?: AbortSignal,
   timeoutMs: number = CONTENT_TIMEOUT_MS,
+  quiet = false,
 ): Promise<Fetched<T>> {
+  const reportFailure = quiet ? () => undefined : reportConnection;
   // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
   const seen = getDenial().stamp();
   const progress: Progress = { classifying403: false };
   let text: string;
   try {
-    text = await withDeadline(timeoutMs, signal, (deadline) => fetchText(key, deadline, signal, progress));
+    text = await withDeadline(timeoutMs, signal, (deadline) =>
+      fetchText(key, deadline, signal, progress, reportFailure),
+    );
   } catch (error) {
     if (!(error instanceof DeadlineError)) throw error;
     // The server answered 403 but its body never said whether it is the owner denial. That may be a denial,
@@ -111,7 +117,7 @@ export async function fetchContent<T>(
         cause: error,
         fallback: false,
       });
-    reportConnection("offline");
+    reportFailure("offline");
     throw new ContentError("offline", `${key}: timed out`, { cause: error });
   }
   // An authorised answer, read in full, clears the denial flag, but only if nothing about denials changed
@@ -148,6 +154,7 @@ async function fetchText(
   deadline: AbortSignal,
   cancel: AbortSignal | undefined,
   progress: Progress,
+  reportFailure: (failure: "offline" | "session") => void,
 ): Promise<string> {
   let response: Response;
   try {
@@ -159,14 +166,14 @@ async function fetchText(
     });
   } catch (error) {
     if (cancel?.aborted || deadline.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
+    if (isNetworkFailure(error)) reportFailure("offline");
     throw new ContentError("offline", "network error", { cause: error });
   }
   progress.classifying403 = response.status === 403;
   const refusal = await refusalOf(response);
   progress.classifying403 = false;
   if (refusal === "session") {
-    reportConnection("session");
+    reportFailure("session");
     throw new ContentError("session", `${key}: sign-in expired`);
   }
   if (refusal === "unreadable") {
@@ -190,10 +197,33 @@ async function fetchText(
     text = await response.text();
   } catch (error) {
     if (cancel?.aborted || deadline.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
+    if (isNetworkFailure(error)) reportFailure("offline");
     throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
   }
   return text;
+}
+
+/**
+ * Requests started by `backgroundChapter`, which don't report their failures themselves (`quiet`). A caller
+ * that isn't a background load and joins one reports its failure instead (`reportJoinedFailure`), so a page or
+ * a manual download still shows the offline notice or starts the sign-in renewal.
+ */
+const quietRequests = new WeakSet<Promise<unknown>>();
+
+/**
+ * Reports an offline or expired-sign-in failure of a quiet request, for a caller that reports failures. An
+ * offline failure is reported only when it is one `fetchContent` itself would report: a network failure or
+ * the deadline. Other errors are classed as offline for the stored-copy fallback without meaning the
+ * connection is down.
+ */
+function reportJoinedFailure(error: unknown): void {
+  if (!(error instanceof ContentError)) return;
+  if (error.kind === "session") reportConnection("session");
+  else if (
+    error.kind === "offline" &&
+    (isNetworkFailure(error.cause) || error.cause instanceof DeadlineError)
+  )
+    reportConnection("offline");
 }
 
 /** Failures the downloaded copy stands in for. */
@@ -217,6 +247,24 @@ interface Stored {
  */
 const memory = new Map<string, Promise<Fetched<unknown>>>();
 let db: OfflineDb = offlineDb;
+
+/** How many finished background answers the memory cache keeps (`backgroundChapter`). */
+export const BACKGROUND_KEEP = 6;
+/**
+ * Memory entries made by background loads that have finished and no page has used yet, oldest first. Only
+ * the newest `BACKGROUND_KEEP` stay cached; a page's load that uses one takes it off this list, so text on
+ * screen is never evicted, and a pending entry isn't listed until it finishes, so it is never evicted either.
+ */
+const background: string[] = [];
+/** Memory entries a page has used, so a background answer that finishes later is never listed for eviction. */
+const used = new Set<string>();
+
+/** Marks a memory entry as used by a page and takes it off the background list. */
+function claim(cacheKey: string): void {
+  used.add(cacheKey);
+  const index = background.indexOf(cacheKey);
+  if (index >= 0) background.splice(index, 1);
+}
 
 const memoryKey = (key: string, rev: string | undefined): string => (rev ? `${key}\n${rev}` : key);
 
@@ -286,6 +334,7 @@ function loadFromNetwork<T>(
   let network = getDenial().isBlocked()
     ? undefined
     : (memory.get(cacheKey) as Promise<Fetched<T>> | undefined);
+  claim(cacheKey);
   const fresh = !network;
   if (!network) {
     const started = fetchContent(key, parse);
@@ -304,6 +353,7 @@ function loadFromNetwork<T>(
     );
   }
   // Every caller gets the fallback, including ones that joined a request already in flight.
+  const joined = network;
   return network.then(
     ({ value }) => {
       // Denied while the request was out (by another tab, the service worker or another request).
@@ -313,6 +363,7 @@ function loadFromNetwork<T>(
       return value;
     },
     async (error: unknown) => {
+      if (!fresh && quietRequests.has(joined)) reportJoinedFailure(error);
       if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind) || !error.fallback) throw error;
       // Stored copies are held back while denied, and while the denial record is unknown (denial.ts).
       if (getDenial().isDenied()) throw deniedError(key);
@@ -344,7 +395,7 @@ export const loadManifest = (slug: string): Promise<NovelManifest> =>
  * `JSON.stringify(file)`, the exact body it uploads. Parsing that body again gives the same object with its keys
  * in the same order, so a stored copy hashes to the tag of the text it holds.
  */
-async function chapterRev(file: unknown): Promise<string> {
+export async function chapterRev(file: unknown): Promise<string> {
   const digest = new Uint8Array(
     await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(file))),
   );
@@ -376,6 +427,106 @@ export const loadChapter = (slug: string, id: string, lang: Lang, rev?: string):
 export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + coverKey(slug, key);
 
 /**
+ * One language of a chapter from the network only, for background loading and the automatic saves built on
+ * it (prefetch.ts): a request already in flight or answered this session for the same key and version tag is
+ * joined, so a file the page has already loaded costs no request, and anything else goes out once and is kept
+ * in the memory cache for the page to use. Unlike `loadChapter` it never reads or returns a stored copy, so
+ * what it gives can be saved as the version `rev` names; and it returns the parsed file with its byte size.
+ *
+ * Denial: like `load`, it waits for the denial state, refuses while denied, and skips cached answers while the
+ * state is unsure. The caller checks the state again before saving anything.
+ *
+ * Its requests are quiet: an offline or expired-sign-in failure isn't reported to the connection state. With
+ * `report` (manual downloads), such a failure is reported once this call sees it, as `fetchContent` would;
+ * `report` may be the caller's cancel signal, and then nothing is reported once it has aborted.
+ *
+ * A finished answer no page has used goes on the background list, which keeps at most `BACKGROUND_KEEP` of
+ * them; older ones are dropped from the memory cache.
+ */
+export async function backgroundChapter(
+  slug: string,
+  id: string,
+  lang: Lang,
+  rev: string | undefined,
+  report: boolean | AbortSignal = false,
+): Promise<Fetched<ChapterFile>> {
+  const key = chapterKey(slug, id, lang);
+  const denial = getDenial();
+  await denial.ready();
+  if (denial.isDenied()) throw deniedError(key);
+  const cacheKey = memoryKey(key, rev);
+  const cached = denial.isBlocked()
+    ? undefined
+    : (memory.get(cacheKey) as Promise<Fetched<ChapterFile>> | undefined);
+  // A joined request is checked against the denial state once it answers, the same as a new one.
+  const request = cached ?? startBackground(key, cacheKey);
+  let fetched: Fetched<ChapterFile>;
+  try {
+    fetched = await request;
+  } catch (error) {
+    // A caller that passed its cancel signal reports only while it still waits for the answer.
+    const reporting = typeof report === "boolean" ? report : !report.aborted;
+    if (reporting && quietRequests.has(request)) reportJoinedFailure(error);
+    throw error;
+  }
+  if (getDenial().isDenied()) throw deniedError(key);
+  return fetched;
+}
+
+/** Starts the network request for `backgroundChapter` and puts it in the memory cache. */
+function startBackground(key: string, cacheKey: string): Promise<Fetched<ChapterFile>> {
+  // Quiet: a background file that fails shows nothing; the page's own loads report the connection state.
+  const started = fetchContent(key, parseChapter, undefined, CONTENT_TIMEOUT_MS, true);
+  quietRequests.add(started);
+  memory.set(cacheKey, started);
+  started.then(
+    () => {
+      if (memory.get(cacheKey) !== started || used.has(cacheKey)) return;
+      background.push(cacheKey);
+      while (background.length > BACKGROUND_KEEP) {
+        const oldest = background.shift();
+        if (oldest !== undefined) memory.delete(oldest);
+      }
+    },
+    () => {
+      if (memory.get(cacheKey) === started) memory.delete(cacheKey);
+    },
+  );
+  return started;
+}
+
+/**
+ * One language of a chapter fetched afresh, bypassing the memory cache, for a manual download of a file
+ * without a version tag. It applies `backgroundChapter`'s denial checks: waits for the denial state, refuses
+ * while denied, and refuses an answer that arrives once the account is denied.
+ */
+export async function freshChapter(
+  slug: string,
+  id: string,
+  lang: Lang,
+  signal?: AbortSignal,
+): Promise<Fetched<ChapterFile>> {
+  const key = chapterKey(slug, id, lang);
+  const denial = getDenial();
+  await denial.ready();
+  if (denial.isDenied()) throw deniedError(key);
+  const fetched = await fetchContent(key, parseChapter, signal);
+  if (getDenial().isDenied()) throw deniedError(key);
+  return fetched;
+}
+
+/**
+ * Drops the memory cache's answer for one file at one version tag, so the next load of it asks the server
+ * again. Used when an answer turned out not to be the version it was cached under.
+ */
+export function dropCachedChapter(slug: string, id: string, lang: Lang, rev: string | undefined): void {
+  const cacheKey = memoryKey(chapterKey(slug, id, lang), rev);
+  memory.delete(cacheKey);
+  claim(cacheKey);
+  used.delete(cacheKey);
+}
+
+/**
  * Forgets the in-memory copies of a chapter, for every version tag, so the next load fetches it again.
  * Called when a newer version of the chapter is downloaded, so a page opened afterwards doesn't show the
  * older text kept from earlier.
@@ -383,12 +534,18 @@ export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + co
 export function forgetChapter(slug: string, id: string, lang: Lang): void {
   const key = chapterKey(slug, id, lang);
   for (const cached of [...memory.keys()])
-    if (cached === key || cached.startsWith(`${key}\n`)) memory.delete(cached);
+    if (cached === key || cached.startsWith(`${key}\n`)) {
+      memory.delete(cached);
+      claim(cached);
+      used.delete(cached);
+    }
 }
 
 /** Clears the session cache; used by tests. */
 export function clearContentCache(): void {
   memory.clear();
+  background.length = 0;
+  used.clear();
 }
 
 /** Replaces the downloads database; used by tests. */

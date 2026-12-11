@@ -1038,3 +1038,128 @@ describe("automatic clean-up and other tabs", () => {
     });
   });
 });
+
+describe("automatic saves", () => {
+  const files = [
+    { lang: "en" as const, data: { text: "en" }, rev: "a", size: 10 },
+    { lang: "ja" as const, data: { text: "ja" }, rev: "a", size: 20 },
+  ];
+
+  it("stores both languages without a job, and shows them in this tab and others", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const a = setup(undefined, connect(), { channel: bus() });
+    const b = setup(undefined, connect(), { channel: bus() });
+    await a.settled();
+    await b.settled();
+    const captured = await a.manager.captureAutomatic("novel", "1");
+    expect(captured).toEqual({ epoch: 0, novelDeletes: 0, chapterEpoch: 0, denialGeneration: 0, writes: 0 });
+    if (!captured) return;
+    await a.manager.saveAutomatic("novel", "1", files, captured);
+    const state = a.manager.get("novel");
+    expect(state.job).toBeNull();
+    expect(state.stored.get("1")).toEqual({ en: "a", ja: "a" });
+    expect(state.size).toBe(30);
+    expect(a.persist).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(b.manager.get("novel").stored.get("1")).toEqual({ en: "a", ja: "a" });
+    });
+  });
+
+  it("stores nothing when the chapter was deleted in another tab after the save was scheduled", async () => {
+    const connect = sharedDb();
+    const a = setup(undefined, connect());
+    const b = setup(undefined, connect());
+    const novel = manifest([chapter("1", "a"), chapter("2", "a")]);
+    await b.manager.download(novel, ["1"]);
+    await b.settled();
+    const captured = await a.manager.captureAutomatic("novel", "1");
+    if (!captured) throw new Error("no capture");
+    await b.manager.remove(novel, ["1"]);
+    await expect(a.manager.saveAutomatic("novel", "1", files, captured)).rejects.toThrow();
+    expect(await a.db.getStoredChapterFile("novel", "1", "en")).toBeUndefined();
+    // A save scheduled after the delete goes through.
+    const again = await a.manager.captureAutomatic("novel", "1");
+    if (!again) throw new Error("no capture");
+    await a.manager.saveAutomatic("novel", "1", files, again);
+    expect(await a.db.getStoredChapterFile("novel", "1", "en")).toBeDefined();
+  });
+
+  it("stores nothing when the save commits after a delete in this tab began", async () => {
+    const { manager, db, settled } = setup();
+    await settled();
+    const novel = manifest([chapter("1", "a")]);
+    const captured = await manager.captureAutomatic("novel", "1");
+    if (!captured) throw new Error("no capture");
+    const deleting = manager.remove(novel, ["1"]);
+    await expect(manager.saveAutomatic("novel", "1", files, captured)).rejects.toThrow();
+    await deleting;
+    expect(await db.getStoredChapterFile("novel", "1", "ja")).toBeUndefined();
+    expect(manager.get("novel").stored.has("1")).toBe(false);
+  });
+
+  it("deletes what a save in progress wrote when the delete starts after it", async () => {
+    const { manager, db, settled } = setup();
+    await settled();
+    const novel = manifest([chapter("1", "a")]);
+    const captured = await manager.captureAutomatic("novel", "1");
+    if (!captured) throw new Error("no capture");
+    const saving = manager.saveAutomatic("novel", "1", files, captured);
+    await manager.remove(novel, ["1"]);
+    await saving.catch(() => undefined);
+    expect(await db.getStoredChapterFile("novel", "1", "en")).toBeUndefined();
+    expect(manager.get("novel").stored.has("1")).toBe(false);
+  });
+
+  it("a delete in another tab after a save removes what the save stored", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const a = setup(undefined, connect(), { channel: bus() });
+    const b = setup(undefined, connect(), { channel: bus() });
+    await a.settled();
+    await b.settled();
+    const novel = manifest([chapter("1", "a")]);
+    const captured = await a.manager.captureAutomatic("novel", "1");
+    if (!captured) throw new Error("no capture");
+    await a.manager.saveAutomatic("novel", "1", files, captured);
+    await b.manager.remove(novel, ["1"]);
+    expect(await a.db.getStoredChapterFile("novel", "1", "en")).toBeUndefined();
+    expect(await a.db.getStoredChapterFile("novel", "1", "ja")).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(a.manager.get("novel").stored.has("1")).toBe(false);
+    });
+  });
+
+  it("gives a manual download each file's version tag, so it can share a request already made for it", async () => {
+    const tags: (string | undefined)[] = [];
+    const { manager, settled } = setup(undefined, undefined, {
+      fetchChapter: (_slug, _id, _lang, _signal, rev) => {
+        tags.push(rev);
+        return Promise.resolve({ value: {}, size: 1 });
+      },
+    });
+    await manager.download(manifest([chapter("1", "a"), chapter("2")]), ["1", "2"]);
+    await settled();
+    expect(tags.sort()).toEqual(["a", "a", undefined, undefined]);
+  });
+
+  it("deleting one chapter leaves an unrelated download of the novel running to the end", async () => {
+    const hold = gate();
+    const { manager, settled } = setup(async (id) => {
+      if (id === "2") await hold.promise;
+      return {};
+    });
+    const novel = manifest([chapter("1", "a"), chapter("2", "a")]);
+    await manager.download(novel, ["1"]);
+    await settled();
+    await manager.download(novel, ["2"]);
+    await vi.waitFor(() => {
+      expect(manager.get("novel").job?.active.has("2")).toBe(true);
+    });
+    await manager.remove(novel, ["1"]);
+    hold.release();
+    const state = await settled();
+    expect([...state.stored.keys()]).toEqual(["2"]);
+    expect(state.job).toBeNull();
+  });
+});

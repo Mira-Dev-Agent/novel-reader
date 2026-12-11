@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { richOf } from "@/shared/content.ts";
 import type { ChapterEntry, ChapterFile, Lang, NovelManifest } from "@/shared/schema.ts";
 import { AnchorScope, firstAnchors, footnoteIndex } from "@/src/components/blocks/anchors.tsx";
@@ -9,6 +9,7 @@ import { TlTip } from "@/src/components/TlTip/TlTip.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
 import { loadChapter } from "@/src/lib/content.ts";
 import { cx } from "@/src/lib/cx.ts";
+import { prefetchChapters } from "@/src/lib/prefetch.ts";
 import { chapterTitle, strings } from "@/src/lib/i18n.ts";
 import { scrollToFraction } from "@/src/lib/scroll.ts";
 import { store } from "@/src/state/store.ts";
@@ -24,10 +25,17 @@ export interface KeptScroll {
   fraction: number;
 }
 
-/** One chapter's heading and text in the reading language, or a placeholder when it has no text. */
+/** How long a chapter's load may take before its loading spinner shows. */
+export const SPINNER_DELAY_MS = 150;
+
+/**
+ * One chapter's heading and text in the reading language, or a placeholder when it has no text. Once either is
+ * on screen, the chapter's other language and the next chapter are loaded in the background (prefetch.ts).
+ */
 export function ChapterText({
   novel,
   chapter,
+  next,
   index,
   total,
   lang,
@@ -36,6 +44,8 @@ export function ChapterText({
 }: {
   novel: NovelManifest;
   chapter: ChapterEntry;
+  /** The chapter after this one, loaded in the background; null for the last chapter. */
+  next: ChapterEntry | null;
   index: number;
   total: number;
   lang: Lang;
@@ -56,6 +66,27 @@ export function ChapterText({
   useEffect(() => {
     if (ready) store.setCurrent(novel.slug, chapter.id);
   }, [ready, novel.slug, chapter.id]);
+
+  // Background loading starts once the page has settled on its text or the "not in this language"
+  // placeholder, never while the visible load is pending or has failed. The effect is keyed on the two
+  // chapters' version tags rather than on the manifest objects, so it runs once per chapter visit and language
+  // (the component is remounted for each), again only when a newer manifest changes a tag, and not on other
+  // re-renders. A failed background file is therefore retried only by a new visit or a language switch.
+  const startPrefetch = useEffectEvent(() => {
+    prefetchChapters(novel, chapter, next, lang);
+  });
+  const settled = ready || missing;
+  const versions = JSON.stringify([
+    chapter.rev ?? null,
+    chapter.langs,
+    next?.id ?? null,
+    next?.rev ?? null,
+    next?.langs ?? null,
+  ]);
+  useEffect(() => {
+    if (!settled) return;
+    startPrefetch();
+  }, [settled, versions, lang]);
 
   // Restores the scroll fraction kept by a language switch once the new text (or placeholder) is laid out.
   useLayoutEffect(() => {
@@ -90,7 +121,7 @@ export function ChapterText({
   else if (file.status === "ok")
     body = <Text slug={novel.slug} id={chapter.id} file={file.value} lang={lang} />;
   else if (file.status === "error") body = <Status error={file.error} retry={file.retry} lang={lang} />;
-  else body = <Status lang={lang} />;
+  else body = <Loading lang={lang} />;
 
   return (
     <article className={LANG_CLASS[lang]} lang={lang}>
@@ -106,6 +137,23 @@ export function ChapterText({
       {body}
     </article>
   );
+}
+
+/**
+ * The chapter's loading spinner, shown only after `SPINNER_DELAY_MS`: a chapter answered from memory or from
+ * its download settles within that time, so it appears without a spinner flashing first.
+ */
+function Loading({ lang }: { lang: Lang }) {
+  const [shown, setShown] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setShown(true);
+    }, SPINNER_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, []);
+  return shown ? <Status lang={lang} /> : null;
 }
 
 function Text({ slug, id, file, lang }: { slug: string; id: string; file: ChapterFile; lang: Lang }) {
