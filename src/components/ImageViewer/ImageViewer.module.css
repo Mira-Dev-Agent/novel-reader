@@ -94,8 +94,13 @@
 .status.pending {
   animation: fade 0.2s ease 0.4s both;
 }
+/* The ring takes the message colour, which reads on the dark backdrop, instead of the accent. */
+.spinner {
+  color: inherit;
+}
 @media (prefers-reduced-motion: reduce) {
-  .viewer {
+  .viewer,
+  .status.pending {
     animation: none;
   }
   .img.animate {

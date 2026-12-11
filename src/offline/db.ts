@@ -542,6 +542,28 @@ export class OfflineDb {
     return next;
   }
 
+  /**
+   * A stored chapter file's data, only when it was saved with exactly the version tag `rev` (a non-empty tag;
+   * a copy saved without one never matches). Its meta and data are read in one readonly transaction, and
+   * `putChapter` and deletes change both stores in one transaction too, so the tag compared always belongs
+   * to the data returned, even while another tab replaces or deletes the chapter.
+   */
+  async getCurrentChapter(
+    slug: string,
+    id: string,
+    lang: Lang,
+    rev: string,
+  ): Promise<ChapterData | undefined> {
+    if (rev === "") return undefined;
+    const tx = (await this.db()).transaction(["chapterMeta", "chapterData"], "readonly");
+    const key = [slug, id, lang];
+    const [meta, data] = await Promise.all([
+      request(tx.objectStore("chapterMeta").get(key) as IDBRequest<ChapterMeta | undefined>),
+      request(tx.objectStore("chapterData").get(key) as IDBRequest<ChapterData | undefined>),
+    ]);
+    return meta?.rev === rev ? data : undefined;
+  }
+
   getChapterData(slug: string, id: string, lang: Lang): Promise<ChapterData | undefined> {
     return this.read("chapterData", (s) => s.get([slug, id, lang]) as IDBRequest<ChapterData | undefined>);
   }

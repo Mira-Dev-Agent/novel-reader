@@ -6,7 +6,7 @@
  * Two literal routes, each mapped to one constant bucket key, so no request can name another object:
  * - `GET /api/app/android/latest`: `app/android/latest.json`, checked with `parseAppManifest` before it is
  *   served; a manifest that fails the check answers 502 instead of reaching the app.
- * - `GET /api/app/android/apk`: `app/android/Library.apk`, as an Android package with its size, only to
+ * - `GET /api/app/android/apk`: `app/android/Arcanum.apk`, as an Android package with its size, only to
  *   requests that carry the updater's header (`APP_UPDATER_HEADER`) and whose Fetch Metadata, where the browser
  *   sends it, describes a same-origin script fetch (see `isUpdaterFetch`). The app checks the bytes against
  *   the manifest before saving them; a browser navigation to the route would hand them to the browser's

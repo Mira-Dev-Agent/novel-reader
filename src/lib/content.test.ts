@@ -556,3 +556,185 @@ describe("a 403 whose body can't be read", () => {
     await expect(loadChapter("novel", "001", "en")).resolves.toEqual(chapter);
   });
 });
+
+describe("current downloads read before the network", () => {
+  const newer: ChapterFile = { ...chapter, body: [{ t: "p", c: [{ k: "t", text: "Newer text" }] }] };
+
+  /** A downloads database holding one chapter saved with tag `rev`; `held` delays its current-copy read. */
+  function taggedDb(stored: { data?: unknown; rev?: string; held?: Promise<void>; fail?: boolean } = {}) {
+    const reads = { current: 0, any: 0 };
+    const db = {
+      getCurrentChapter: async (slug: string, id: string, lang: string, rev: string) => {
+        reads.current += 1;
+        await stored.held;
+        if (stored.fail) throw new Error("unreadable");
+        return stored.data !== undefined && stored.rev === rev
+          ? { slug, id, lang, data: stored.data }
+          : undefined;
+      },
+      getChapterData: (slug: string, id: string, lang: string) => {
+        reads.any += 1;
+        return Promise.resolve(stored.data !== undefined ? { slug, id, lang, data: stored.data } : undefined);
+      },
+    } as unknown as OfflineDb;
+    setContentDb(db);
+    return reads;
+  }
+
+  /** A promise and the function that settles it. */
+  function gate() {
+    let open: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    return { held, open };
+  }
+
+  it("returns a copy saved with the current tag without any request or connection report", async () => {
+    taggedDb({ data: chapter, rev: "r1" });
+    const reports: string[] = [];
+    const stop = observeReports((reported) => {
+      reports.push(reported);
+    });
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(chapter);
+    stop();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(reports).toEqual([]);
+  });
+
+  it("fetches when the tag differs, no tag is known or nothing is stored", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb({ data: chapter, rev: "r1" });
+    await expect(loadChapter("novel", "001", "en", "r2")).resolves.toEqual(newer);
+    const reads = taggedDb({ data: chapter, rev: "r1" });
+    await expect(loadChapter("novel", "002", "en")).resolves.toEqual(newer);
+    expect(reads.current).toBe(0);
+    taggedDb();
+    await expect(loadChapter("novel", "003", "en", "r1")).resolves.toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("fetches when the current copy fails its check or can't be read", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb({ data: { not: "a chapter" }, rev: "r1" });
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
+    taggedDb({ data: chapter, rev: "r1", fail: true });
+    await expect(loadChapter("novel", "002", "en", "r1")).resolves.toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("still serves a copy with another tag when offline", async () => {
+    taggedDb({ data: chapter, rev: "r1" });
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadChapter("novel", "001", "en", "r2")).resolves.toEqual(chapter);
+  });
+
+  it("reads nothing stored outside the Android app", async () => {
+    setAppHint(null);
+    const reads = taggedDb({ data: chapter, rev: "r1" });
+    fetchMock.mockImplementation(() => Response.json(newer));
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
+    expect(reads).toEqual({ current: 0, any: 0 });
+  });
+
+  it("refuses a denied account with no stored read and no request", async () => {
+    const reads = taggedDb({ data: chapter, rev: "r1" });
+    await getDenial().reportDenied();
+    await expect(loadChapter("novel", "001", "en", "r1")).rejects.toMatchObject({ kind: "denied" });
+    expect(reads.current).toBe(0);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("skips the stored read and asks the server while the denial record can't be read", async () => {
+    const reads = taggedDb({ data: chapter, rev: "r1" });
+    const backend = memoryDenialBackend();
+    setDenial(
+      new Denial({ ...backend, getDenial: () => Promise.reject(new Error("unreadable")) }, null, () => false),
+    );
+    fetchMock.mockImplementation(() => Response.json(newer));
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
+    expect(reads.current).toBe(0);
+  });
+
+  it("answers a denial heard of during the stored read as a denial, with no request", async () => {
+    for (const data of [chapter, undefined]) {
+      clearContentCache();
+      setDenial(new Denial(memoryDenialBackend()));
+      const { held, open } = gate();
+      const reads = taggedDb({ data, rev: "r1", held });
+      const loading = loadChapter("novel", "001", "en", "r1").catch((e: unknown) => e);
+      await vi.waitFor(() => {
+        expect(reads.current).toBe(1);
+      });
+      await getDenial().reportDenied();
+      open();
+      expect(await loading).toMatchObject({ kind: "denied" });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("drops the stored copy and anything cached when the state turns unsure during the read", async () => {
+    const backend = memoryDenialBackend();
+    const failing = { reads: false };
+    const denial = new Denial(
+      {
+        ...backend,
+        getDenial: () => (failing.reads ? Promise.reject(new Error("unreadable")) : backend.getDenial()),
+      },
+      null,
+      () => false,
+    );
+    await denial.ready();
+    setDenial(denial);
+    // An answer for this tag is cached from an earlier load, made before the copy was downloaded.
+    taggedDb();
+    fetchMock.mockResolvedValueOnce(Response.json(newer));
+    await loadChapter("novel", "001", "en", "r1");
+    const { held, open } = gate();
+    const reads = taggedDb({ data: chapter, rev: "r1", held });
+    const loading = loadChapter("novel", "001", "en", "r1");
+    await vi.waitFor(() => {
+      expect(reads.current).toBe(1);
+    });
+    failing.reads = true;
+    void denial.changed();
+    expect(denial.isBlocked()).toBe(true);
+    fetchMock.mockResolvedValueOnce(Response.json(newer));
+    open();
+    await expect(loading).resolves.toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("shares one request between concurrent misses for the same tag, but not across tags", async () => {
+    taggedDb();
+    let respond: (response: Response) => void = () => undefined;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((resolve) => {
+        respond = resolve;
+      }),
+    );
+    const first = loadChapter("novel", "001", "en", "r1");
+    const second = loadChapter("novel", "001", "en", "r1");
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    fetchMock.mockResolvedValueOnce(Response.json(newer));
+    // A newer tag while the older request is still out asks again.
+    await expect(loadChapter("novel", "001", "en", "r2")).resolves.toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    respond(Response.json(chapter));
+    await expect(first).resolves.toEqual(chapter);
+    await expect(second).resolves.toEqual(chapter);
+  });
+
+  it("forgets the copies kept for every tag of a chapter", async () => {
+    taggedDb();
+    fetchMock.mockImplementation(() => Response.json(newer));
+    await loadChapter("novel", "001", "en", "r1");
+    await loadChapter("novel", "001", "en", "r1");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    forgetChapter("novel", "001", "en");
+    await loadChapter("novel", "001", "en", "r1");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

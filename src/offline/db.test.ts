@@ -120,6 +120,33 @@ describe("OfflineDb", () => {
     await db.putSnapshot("library.json", { novels: [] }, 12);
     expect(await db.getSnapshot("library.json")).toMatchObject({ data: { novels: [] }, size: 12 });
   });
+
+  it("returns a chapter file only when it was saved with the asked tag and both records are there", async () => {
+    const { factory, db } = fresh();
+    await db.putChapter("novel", "001", [
+      { lang: "en", data: { text: "en" }, rev: "r1", size: 10 },
+      { lang: "ja", data: { text: "ja" }, rev: null, size: 20 },
+    ]);
+    await db.putChapter("novel", "002", [{ lang: "en", data: { text: "two" }, rev: "r1", size: 5 }]);
+    await db.putChapter("novel", "003", [{ lang: "en", data: { text: "three" }, rev: "r1", size: 5 }]);
+    expect((await db.getCurrentChapter("novel", "001", "en", "r1"))?.data).toEqual({ text: "en" });
+    expect(await db.getCurrentChapter("novel", "001", "en", "r2")).toBeUndefined();
+    expect(await db.getCurrentChapter("novel", "001", "en", "")).toBeUndefined();
+    // A copy saved without a tag never counts as current.
+    expect(await db.getCurrentChapter("novel", "001", "ja", "r1")).toBeUndefined();
+    expect(await db.getCurrentChapter("novel", "009", "en", "r1")).toBeUndefined();
+    // One of the two records missing: no copy.
+    const raw = await openDatabase(factory, "test");
+    const tx = raw.transaction(["chapterMeta", "chapterData"], "readwrite");
+    tx.objectStore("chapterMeta").delete(["novel", "002", "en"]);
+    tx.objectStore("chapterData").delete(["novel", "003", "en"]);
+    await new Promise((resolve) => {
+      tx.oncomplete = resolve;
+    });
+    raw.close();
+    expect(await db.getCurrentChapter("novel", "002", "en", "r1")).toBeUndefined();
+    expect(await db.getCurrentChapter("novel", "003", "en", "r1")).toBeUndefined();
+  });
 });
 
 describe("migrations", () => {

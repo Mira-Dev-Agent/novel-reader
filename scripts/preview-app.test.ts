@@ -42,7 +42,7 @@ describe("preview folder reader", () => {
 
   it("answers missing without a folder, for a missing file and for a folder", async () => {
     expect(await folderReader(undefined)("app/android/latest.json", "GET")).toEqual({ kind: "missing" });
-    expect(await folderReader(root)("app/android/Library.apk", "GET")).toEqual({ kind: "missing" });
+    expect(await folderReader(root)("app/android/Arcanum.apk", "GET")).toEqual({ kind: "missing" });
     expect(await folderReader(root)("app/android", "GET")).toEqual({ kind: "missing" });
   });
 
@@ -152,7 +152,7 @@ describe("preview response writer", () => {
   });
 
   it("passes the updater header through to the APK route, as the preview middleware does", async () => {
-    await writeFile(path.join(root, "app", "android", "Library.apk"), "apk bytes");
+    await writeFile(path.join(root, "app", "android", "Arcanum.apk"), "apk bytes");
     // The same calls the local-content plugin makes for /api/app paths.
     server = createServer((req, res) => {
       void handleAppRoute(req.method ?? "GET", req.url ?? "", webHeaders(req.headers), folderReader(root))

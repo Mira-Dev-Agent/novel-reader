@@ -44,8 +44,11 @@ export function ChapterText({
 }) {
   const t = strings(lang);
   const has = chapter.langs.includes(lang);
-  const file = useResource(has ? `${novel.slug}/${chapter.id}/${lang}` : null, () =>
-    loadChapter(novel.slug, chapter.id, lang),
+  // The manifest's current version tag for this file. It is part of the resource key, so a newer manifest
+  // reloads a chapter already on screen instead of keeping the text loaded for the older tag.
+  const rev = chapter.rev?.[lang];
+  const file = useResource(has ? `${novel.slug}/${chapter.id}/${lang}/${rev ?? ""}` : null, () =>
+    loadChapter(novel.slug, chapter.id, lang, rev),
   );
   const ready = file.status === "ok";
   const missing = !has || (file.status === "error" && file.error.kind === "missing");

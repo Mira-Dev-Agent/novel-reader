@@ -7,6 +7,7 @@ import { useLibrary } from "@/src/state/library.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
+import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
 import styles from "@/src/components/SiteMenu/SiteMenu.module.css";
 
 /**
@@ -132,7 +133,9 @@ export function SiteMenu({
                     );
                   })
                 ) : (
-                  <li className={styles.note}>{library === "error" ? t.libraryUnavailable : t.loading}</li>
+                  <li className={styles.note}>
+                    {library === "error" ? t.libraryUnavailable : <Spinner label={t.loading} size="inline" />}
+                  </li>
                 )}
               </ul>
             </li>

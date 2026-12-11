@@ -206,14 +206,27 @@ interface Stored {
   read: (db: OfflineDb) => Promise<unknown>;
   /** Saves the fresh copy; only library and manifest snapshots are refreshed on every load. */
   save?: (db: OfflineDb, value: unknown, size: number) => Promise<void>;
+  /** The stored copy only when it was saved with exactly version tag `rev` (chapters; see `load`). */
+  current?: (db: OfflineDb, rev: string) => Promise<unknown>;
 }
 
+/**
+ * Network answers kept for the session, and requests in flight, by file key. A chapter loaded for a known
+ * version tag is kept under its key and tag (`memoryKey`), so a load for another version never shares a
+ * request or an answer made for an older one.
+ */
 const memory = new Map<string, Promise<Fetched<unknown>>>();
 let db: OfflineDb = offlineDb;
 
-async function readStored<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: Stored) {
+const memoryKey = (key: string, rev: string | undefined): string => (rev ? `${key}\n${rev}` : key);
+
+async function readStored<T>(
+  key: string,
+  parse: (data: unknown) => ParseResult<T>,
+  read: (db: OfflineDb) => Promise<unknown>,
+) {
   try {
-    const data = await stored.read(db);
+    const data = await read(db);
     if (data === undefined) return null;
     const result = parse(data);
     if (result.ok) return result.value;
@@ -225,26 +238,59 @@ async function readStored<T>(key: string, parse: (data: unknown) => ParseResult<
 }
 
 /**
- * Loads a file: the memory cache or a request already in flight when the denial state is sure, a fresh
- * request otherwise, and the stored copy on the failures it stands in for.
+ * Loads a file. Inside the Android app, a chapter whose stored copy was saved with the version tag `rev` (the
+ * manifest's current tag for it) is read from the downloads database without any network request. Otherwise:
+ * the memory cache or a request already in flight when the denial state is sure, a fresh request otherwise,
+ * and the stored copy (any version) on the failures it stands in for.
+ *
+ * Stored copies follow the denial state (denial.ts): none is read or returned while the account is denied or
+ * while the state is unsure (`isBlocked`). Both are checked again after the stored read whatever it found, so
+ * a denial heard of meanwhile is answered as a denial with no request, and a state that turned unsure sends a
+ * fresh request instead of using the copy or anything cached. A stored hit makes no request, so it reports
+ * nothing about the connection or the sign-in.
  *
  * The memory cache and shared requests hold answers the server gave earlier, possibly before a denial this
- * page has heard of without reading the record yet. While the state is unsure (`isBlocked` without
- * `isDenied`), they are skipped and a fresh request goes out, whose answer the server decides now. An earlier
- * answer is also checked again when it arrives: if the state has become unsure meanwhile, the file is loaded
- * afresh instead.
+ * page has heard of without reading the record yet. While the state is unsure, they are skipped and a fresh
+ * request goes out, whose answer the server decides now. An earlier answer is also checked again when it
+ * arrives: if the state has become unsure meanwhile, the file is loaded afresh instead.
  */
-async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, stored: Stored): Promise<T> {
+async function load<T>(
+  key: string,
+  parse: (data: unknown) => ParseResult<T>,
+  stored: Stored,
+  rev?: string,
+): Promise<T> {
   const denial = getDenial();
   // The mirror is filled from the stored record first, so a page opened while denied never shows content.
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
-  let network = denial.isBlocked() ? undefined : (memory.get(key) as Promise<Fetched<T>> | undefined);
+  const current = stored.current;
+  if (rev && current && downloadsEnabled() && !denial.isBlocked()) {
+    const copy = await readStored(key, parse, (store) => current(store, rev));
+    // Checked again whatever the read found: a denial (from another tab, the service worker or another
+    // request) or an unsure state can arrive while IndexedDB answers.
+    if (getDenial().isDenied()) throw deniedError(key);
+    if (copy !== null && !getDenial().isBlocked()) return copy;
+  }
+  return loadFromNetwork(key, parse, stored, rev);
+}
+
+/** The network part of `load`: the memory cache or a shared request when sure, else a fresh request. */
+function loadFromNetwork<T>(
+  key: string,
+  parse: (data: unknown) => ParseResult<T>,
+  stored: Stored,
+  rev: string | undefined,
+): Promise<T> {
+  const cacheKey = memoryKey(key, rev);
+  let network = getDenial().isBlocked()
+    ? undefined
+    : (memory.get(cacheKey) as Promise<Fetched<T>> | undefined);
   const fresh = !network;
   if (!network) {
     const started = fetchContent(key, parse);
     network = started;
-    memory.set(key, started);
+    memory.set(cacheKey, started);
     started.then(
       ({ value, size }) => {
         // Snapshots are a convenience; a full or unavailable database just leaves the older one. Only the
@@ -252,7 +298,8 @@ async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, st
         if (downloadsEnabled()) stored.save?.(db, value, size).catch(() => undefined);
       },
       () => {
-        memory.delete(key);
+        // Only this request's own entry: a fresh request may have replaced it meanwhile.
+        if (memory.get(cacheKey) === started) memory.delete(cacheKey);
       },
     );
   }
@@ -262,7 +309,7 @@ async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, st
       // Denied while the request was out (by another tab, the service worker or another request).
       if (getDenial().isDenied()) throw deniedError(key);
       // An answer this call didn't ask for, and the state turned unsure: ask the server again.
-      if (!fresh && getDenial().isBlocked()) return load(key, parse, stored);
+      if (!fresh && getDenial().isBlocked()) return load(key, parse, stored, rev);
       return value;
     },
     async (error: unknown) => {
@@ -272,7 +319,8 @@ async function load<T>(key: string, parse: (data: unknown) => ParseResult<T>, st
       if (getDenial().isBlocked()) throw error;
       // Outside the Android app stored copies are never read, so the failure stands as it is.
       if (!downloadsEnabled()) throw error;
-      const copy = await readStored(key, parse, stored);
+      // Any stored version stands in here, not only the current one: an older copy beats no text offline.
+      const copy = await readStored(key, parse, stored.read);
       // Checked again after the read: a denial can arrive (from another tab, the service worker or another
       // request) while IndexedDB answers, and the copy must not be returned then.
       if (getDenial().isDenied()) throw deniedError(key);
@@ -291,18 +339,31 @@ const snapshot = (key: string): Stored => ({
 export const loadLibrary = (): Promise<Library> => load(LIBRARY_KEY, parseLibrary, snapshot(LIBRARY_KEY));
 export const loadManifest = (slug: string): Promise<NovelManifest> =>
   load(manifestKey(slug), parseManifest, snapshot(manifestKey(slug)));
-export const loadChapter = (slug: string, id: string, lang: Lang): Promise<ChapterFile> =>
-  load(chapterKey(slug, id, lang), parseChapter, {
-    read: async (store) => (await store.getChapterData(slug, id, lang))?.data,
-  });
+/**
+ * Loads one language of a chapter. `rev` is the manifest's current version tag for that file: inside the
+ * Android app, a stored copy saved with that tag is shown without asking the server (see `load`).
+ */
+export const loadChapter = (slug: string, id: string, lang: Lang, rev?: string): Promise<ChapterFile> =>
+  load(
+    chapterKey(slug, id, lang),
+    parseChapter,
+    {
+      read: async (store) => (await store.getChapterData(slug, id, lang))?.data,
+      current: async (store, tag) => (await store.getCurrentChapter(slug, id, lang, tag))?.data,
+    },
+    rev,
+  );
 export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + coverKey(slug, key);
 
 /**
- * Forgets the in-memory copy of a chapter, so the next load fetches it again. Called when a newer version of
- * the chapter is downloaded, so a page opened afterwards doesn't show the older text kept from earlier.
+ * Forgets the in-memory copies of a chapter, for every version tag, so the next load fetches it again.
+ * Called when a newer version of the chapter is downloaded, so a page opened afterwards doesn't show the
+ * older text kept from earlier.
  */
 export function forgetChapter(slug: string, id: string, lang: Lang): void {
-  memory.delete(chapterKey(slug, id, lang));
+  const key = chapterKey(slug, id, lang);
+  for (const cached of [...memory.keys()])
+    if (cached === key || cached.startsWith(`${key}\n`)) memory.delete(cached);
 }
 
 /** Clears the session cache; used by tests. */
