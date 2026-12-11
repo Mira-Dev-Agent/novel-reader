@@ -1,7 +1,12 @@
 # Changelog
 
-## 1.7.1 — 2026-12-11
+## 1.8.0 — 2026-12-11
 
+- **Next chapter ready before you get there:** once a chapter's text (or its "not in this language" message) is on screen, the reader loads that chapter's other language and the next chapter in both languages in the background, reading language first, at most two files at a time. Going on to the next chapter, or switching language, then shows the text without waiting on the server. A file that fails to load in the background shows nothing and is tried again only when a chapter page asks for it: on the next chapter, a refresh, a return visit or a language switch.
+- **Read chapters stay downloaded in the app:** inside the Android app, the chapter you read and the next one are saved as downloads, with every language they have, and show as downloaded on the contents page and the Downloads page. A language already downloaded at its current version is kept without a request, so reading through downloaded chapters asks the server for nothing. Deleting a chapter, or a novel's downloads, wins over a save still in progress, in any tab, and deleting one chapter no longer stops another download of the same novel. In a browser, the background loads stay in memory only (the newest six unused ones are kept) and nothing is written to the device.
+- **No spinner flash:** a chapter's loading ring appears only after 150 ms, so a chapter that is already loaded or downloaded doesn't flash it first. Errors and the missing-language message still show at once.
+- **Signer timing in its logs:** each signer request logs how long it spent reading its settings, checking the Worker's signature, checking the sign-in, and getting credentials from AWS STS (`settingsMs`, `macMs`, `accessMs`, `stsMs`), next to the total.
+- **Releases published automatically:** a push to `main` checks that the version is newer than (or equal to) the latest published release before deploying, and once the deploy succeeds, publishes the GitHub release `v<version>` with that version's CHANGELOG section. An older run can't redeploy over a newer release, and a release that already exists is left as it is.
 - **Old APK key retired:** the signer's read-only credentials no longer cover `app/android/Library.apk`, the APK key from before the app was renamed Arcanum. Only `Arcanum.apk` is served.
 
 ## 1.7.0 — 2026-12-11
