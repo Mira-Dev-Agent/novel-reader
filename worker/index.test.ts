@@ -277,6 +277,16 @@ describe("content proxy", () => {
     expect(upstream?.headers.get("if-none-match")).toBe('"old"');
   });
 
+  it("reports the Access check and S3 durations, and nothing else, in Server-Timing", async () => {
+    for (const s3Status of [200, 404]) {
+      s3 = () => new Response(s3Status === 200 ? "{}" : "<Error/>", { status: s3Status });
+      const res = await call("/api/content/library.json");
+      expect(res.headers.get("server-timing")).toMatch(/^access;dur=\d+, s3;dur=\d+$/);
+    }
+    // Other API answers don't carry it.
+    expect((await call("/api/me")).headers.get("server-timing")).toBeNull();
+  });
+
   it("forwards HEAD to S3 as HEAD and answers without a body", async () => {
     const res = await call("/api/content/library.json", { method: "HEAD" });
     expect(res.status).toBe(200);

@@ -60,7 +60,8 @@ export function DownloadsPage({ library }: { library: Library }) {
         <h1>{t.downloads}</h1>
         <p className={styles.sub}>{t.downloadsSub}</p>
         {usage === null ? (
-          <p className={styles.note}>
+          // Announced as a status, since a screen reader isn't on this line when it appears.
+          <p className={styles.note} role="status">
             <Spinner label={t.loading} size="inline" />
           </p>
         ) : usage.length === 0 ? (

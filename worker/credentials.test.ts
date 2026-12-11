@@ -218,6 +218,12 @@ describe("signer mode", () => {
     }
   });
 
+  it("reports the Access check, credential and S3 steps in Server-Timing", async () => {
+    const first = await call("/api/content/library.json");
+    expect(first.headers.get("server-timing")).toMatch(/^access;dur=\d+, cred;dur=\d+, s3;dur=\d+$/);
+    expect(await first.text()).toBe('{"ok":1}');
+  });
+
   it("sends the session token on HEAD and on a conditional GET answered with 304", async () => {
     bucket = (r) =>
       r.headers.get("if-none-match") === '"e1"'

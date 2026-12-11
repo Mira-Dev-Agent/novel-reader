@@ -340,8 +340,25 @@ export const loadLibrary = (): Promise<Library> => load(LIBRARY_KEY, parseLibrar
 export const loadManifest = (slug: string): Promise<NovelManifest> =>
   load(manifestKey(slug), parseManifest, snapshot(manifestKey(slug)));
 /**
+ * The version tag the upload tool gives a chapter file: the first 16 hex digits of the SHA-256 of
+ * `JSON.stringify(file)`, the exact body it uploads. Parsing that body again gives the same object with its keys
+ * in the same order, so a stored copy hashes to the tag of the text it holds.
+ */
+async function chapterRev(file: unknown): Promise<string> {
+  const digest = new Uint8Array(
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(file))),
+  );
+  return Array.from(digest.subarray(0, 8), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/**
  * Loads one language of a chapter. `rev` is the manifest's current version tag for that file: inside the
  * Android app, a stored copy saved with that tag is shown without asking the server (see `load`).
+ *
+ * The tag a download is saved with is the one its manifest gave, not one read from the text received: chapter
+ * files are replaced at fixed keys before their manifest, so a download made between the two (or before a
+ * rollback) can hold other text under that tag. A stored copy is therefore used first only when its own text
+ * hashes to `rev`; otherwise it loads from the network as usual and the copy stays the offline fallback.
  */
 export const loadChapter = (slug: string, id: string, lang: Lang, rev?: string): Promise<ChapterFile> =>
   load(
@@ -349,7 +366,10 @@ export const loadChapter = (slug: string, id: string, lang: Lang, rev?: string):
     parseChapter,
     {
       read: async (store) => (await store.getChapterData(slug, id, lang))?.data,
-      current: async (store, tag) => (await store.getCurrentChapter(slug, id, lang, tag))?.data,
+      current: async (store, tag) => {
+        const data = (await store.getCurrentChapter(slug, id, lang, tag))?.data;
+        return data !== undefined && (await chapterRev(data)) === tag ? data : undefined;
+      },
     },
     rev,
   );

@@ -134,7 +134,14 @@ export function SiteMenu({
                   })
                 ) : (
                   <li className={styles.note}>
-                    {library === "error" ? t.libraryUnavailable : <Spinner label={t.loading} size="inline" />}
+                    {library === "error" ? (
+                      t.libraryUnavailable
+                    ) : (
+                      // A status inside the item, so the list keeps its list item and loading is announced.
+                      <span role="status">
+                        <Spinner label={t.loading} size="inline" />
+                      </span>
+                    )}
                   </li>
                 )}
               </ul>

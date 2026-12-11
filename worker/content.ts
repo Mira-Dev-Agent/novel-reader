@@ -12,6 +12,9 @@
  * Every S3 request is sent with `redirect: "manual"`, so a redirect is never followed and counts as an
  * unexpected answer.
  *
+ * Content responses carry a `Server-Timing` header (timing.ts) with the time spent getting credentials (`cred`)
+ * and waiting on S3 (`s3`), plus whatever the caller measured before (the Access check).
+ *
  * Responses are `private, no-cache`: the browser keeps a copy but revalidates it each time, sending the
  * ETag back as `If-None-Match`, which S3 answers with 304 when the file hasn't changed.
  */
@@ -24,6 +27,7 @@ import {
   type SignerConfig,
 } from "@/worker/credentials.ts";
 import { json } from "@/worker/http.ts";
+import { Timing } from "@/worker/timing.ts";
 
 export interface S3Config {
   accessKeyId: string;
@@ -51,11 +55,12 @@ export async function fetchS3Object(
   method: "GET" | "HEAD",
   headers: Record<string, string>,
   source: ContentSource,
+  timing: Timing = new Timing(),
 ): Promise<Fetched> {
   if (source.mode === "misconfigured") return { reply: json(500, { error: "misconfigured" }) };
   if (source.mode === "signer")
-    return fetchWithCredentials(key, method, headers, source.signer, source.assertion);
-  return signedFetch(key, method, headers, source.s3);
+    return fetchWithCredentials(key, method, headers, source.signer, source.assertion, timing);
+  return timing.measure("s3", () => signedFetch(key, method, headers, source.s3));
 }
 
 async function fetchWithCredentials(
@@ -64,18 +69,21 @@ async function fetchWithCredentials(
   headers: Record<string, string>,
   signer: SignerConfig,
   assertion: string,
+  timing: Timing,
 ): Promise<Fetched> {
-  const first = await readCredentials(signer, assertion);
+  const first = await timing.measure("cred", () => readCredentials(signer, assertion));
   if (!first.ok) return { reply: json(503, { error: "upstream_unavailable" }) };
-  const fetched = await signedFetch(key, method, headers, first.entry.credentials);
+  const fetched = await timing.measure("s3", () =>
+    signedFetch(key, method, headers, first.entry.credentials),
+  );
   if ("reply" in fetched || fetched.upstream.status !== 403) return fetched;
 
-  const retry = await refreshAfterRefusal(signer, assertion, first.entry);
+  const retry = await timing.measure("cred", () => refreshAfterRefusal(signer, assertion, first.entry));
   // No retry: the refusal stands, and the caller treats it as "not found".
   if (!retry) return fetched;
   await fetched.upstream.body?.cancel();
   if (!retry.ok) return { reply: json(503, { error: "upstream_unavailable" }) };
-  return signedFetch(key, method, headers, retry.entry.credentials);
+  return timing.measure("s3", () => signedFetch(key, method, headers, retry.entry.credentials));
 }
 
 /** Signs and sends one S3 request with either the Worker's key or issued credentials (with session token). */
@@ -111,14 +119,34 @@ async function signedFetch(
   }
 }
 
-export async function serveContent(key: string, request: Request, source: ContentSource): Promise<Response> {
+export async function serveContent(
+  key: string,
+  request: Request,
+  source: ContentSource,
+  timing: Timing = new Timing(),
+): Promise<Response> {
+  return timing.apply(await contentResponse(key, request, source, timing));
+}
+
+async function contentResponse(
+  key: string,
+  request: Request,
+  source: ContentSource,
+  timing: Timing,
+): Promise<Response> {
   if (!isContentKey(key)) return json(404, { error: "not_found" });
   const headers: Record<string, string> = {};
   const ifNoneMatch = request.headers.get("if-none-match");
   if (ifNoneMatch) headers["if-none-match"] = ifNoneMatch;
 
   // HEAD is forwarded as HEAD so a metadata check doesn't transfer the object.
-  const fetched = await fetchS3Object(key, request.method === "HEAD" ? "HEAD" : "GET", headers, source);
+  const fetched = await fetchS3Object(
+    key,
+    request.method === "HEAD" ? "HEAD" : "GET",
+    headers,
+    source,
+    timing,
+  );
   if ("reply" in fetched) return fetched.reply;
   const upstream = fetched.upstream;
 

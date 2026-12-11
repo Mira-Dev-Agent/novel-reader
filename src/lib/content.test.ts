@@ -9,7 +9,7 @@ import {
   loadLibrary,
   setContentDb,
 } from "@/src/lib/content.ts";
-import { parseLibrary } from "@/shared/content.ts";
+import { parseChapter, parseLibrary } from "@/shared/content.ts";
 import type { OfflineDb } from "@/src/offline/db.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
@@ -42,6 +42,13 @@ const chapter: ChapterFile = {
   body: [{ t: "p", c: [{ k: "t", text: "Stored text" }] }],
   tlNotes: [],
 };
+
+/** The upload tool's tag for a file: the first 16 hex digits of the SHA-256 of its JSON. */
+async function tagOf(file: unknown): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(file)));
+  return Array.from(new Uint8Array(digest).subarray(0, 8), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+const TAG = await tagOf(chapter);
 
 /** A response as `fetch` with `redirect: "manual"` reports a redirect. */
 const opaqueRedirect = () => ({ type: "opaqueredirect", status: 0, ok: false }) as unknown as Response;
@@ -559,7 +566,6 @@ describe("a 403 whose body can't be read", () => {
 
 describe("current downloads read before the network", () => {
   const newer: ChapterFile = { ...chapter, body: [{ t: "p", c: [{ k: "t", text: "Newer text" }] }] };
-
   /** A downloads database holding one chapter saved with tag `rev`; `held` delays its current-copy read. */
   function taggedDb(stored: { data?: unknown; rev?: string; held?: Promise<void>; fail?: boolean } = {}) {
     const reads = { current: 0, any: 0 };
@@ -591,12 +597,12 @@ describe("current downloads read before the network", () => {
   }
 
   it("returns a copy saved with the current tag without any request or connection report", async () => {
-    taggedDb({ data: chapter, rev: "r1" });
+    taggedDb({ data: chapter, rev: TAG });
     const reports: string[] = [];
     const stop = observeReports((reported) => {
       reports.push(reported);
     });
-    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(chapter);
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(chapter);
     stop();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reports).toEqual([]);
@@ -604,55 +610,80 @@ describe("current downloads read before the network", () => {
 
   it("fetches when the tag differs, no tag is known or nothing is stored", async () => {
     fetchMock.mockImplementation(() => Response.json(newer));
-    taggedDb({ data: chapter, rev: "r1" });
+    taggedDb({ data: chapter, rev: TAG });
     await expect(loadChapter("novel", "001", "en", "r2")).resolves.toEqual(newer);
-    const reads = taggedDb({ data: chapter, rev: "r1" });
+    const reads = taggedDb({ data: chapter, rev: TAG });
     await expect(loadChapter("novel", "002", "en")).resolves.toEqual(newer);
     expect(reads.current).toBe(0);
     taggedDb();
-    await expect(loadChapter("novel", "003", "en", "r1")).resolves.toEqual(newer);
+    await expect(loadChapter("novel", "003", "en", TAG)).resolves.toEqual(newer);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("fetches when the stored text isn't the text the tag names", async () => {
+    // Saved under the manifest's tag, but holding other text (downloaded while the upload was half done).
+    taggedDb({ data: newer, rev: TAG });
+    fetchMock.mockImplementation(() => Response.json(chapter));
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(chapter);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches the tag of a file that was parsed, uploaded, then parsed again on download", async () => {
+    // Keys out of schema order, as a converter might write them.
+    const source = {
+      tlNotes: [],
+      body: [{ c: [{ text: "Round trip", k: "t" }], t: "p" }],
+      schemaVersion: SCHEMA_VERSION,
+    };
+    const uploaded = parseChapter(source);
+    if (!uploaded.ok) throw new Error("fixture");
+    const downloaded = parseChapter(JSON.parse(JSON.stringify(uploaded.value)));
+    if (!downloaded.ok) throw new Error("fixture");
+    const tag = await tagOf(uploaded.value);
+    taggedDb({ data: downloaded.value, rev: tag });
+    await expect(loadChapter("novel", "001", "en", tag)).resolves.toEqual(uploaded.value);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("fetches when the current copy fails its check or can't be read", async () => {
     fetchMock.mockImplementation(() => Response.json(newer));
-    taggedDb({ data: { not: "a chapter" }, rev: "r1" });
-    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
-    taggedDb({ data: chapter, rev: "r1", fail: true });
-    await expect(loadChapter("novel", "002", "en", "r1")).resolves.toEqual(newer);
+    taggedDb({ data: { not: "a chapter" }, rev: TAG });
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(newer);
+    taggedDb({ data: chapter, rev: TAG, fail: true });
+    await expect(loadChapter("novel", "002", "en", TAG)).resolves.toEqual(newer);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("still serves a copy with another tag when offline", async () => {
-    taggedDb({ data: chapter, rev: "r1" });
+    taggedDb({ data: chapter, rev: TAG });
     fetchMock.mockRejectedValue(new TypeError("offline"));
     await expect(loadChapter("novel", "001", "en", "r2")).resolves.toEqual(chapter);
   });
 
   it("reads nothing stored outside the Android app", async () => {
     setAppHint(null);
-    const reads = taggedDb({ data: chapter, rev: "r1" });
+    const reads = taggedDb({ data: chapter, rev: TAG });
     fetchMock.mockImplementation(() => Response.json(newer));
-    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(newer);
     expect(reads).toEqual({ current: 0, any: 0 });
   });
 
   it("refuses a denied account with no stored read and no request", async () => {
-    const reads = taggedDb({ data: chapter, rev: "r1" });
+    const reads = taggedDb({ data: chapter, rev: TAG });
     await getDenial().reportDenied();
-    await expect(loadChapter("novel", "001", "en", "r1")).rejects.toMatchObject({ kind: "denied" });
+    await expect(loadChapter("novel", "001", "en", TAG)).rejects.toMatchObject({ kind: "denied" });
     expect(reads.current).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("skips the stored read and asks the server while the denial record can't be read", async () => {
-    const reads = taggedDb({ data: chapter, rev: "r1" });
+    const reads = taggedDb({ data: chapter, rev: TAG });
     const backend = memoryDenialBackend();
     setDenial(
       new Denial({ ...backend, getDenial: () => Promise.reject(new Error("unreadable")) }, null, () => false),
     );
     fetchMock.mockImplementation(() => Response.json(newer));
-    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(newer);
     expect(reads.current).toBe(0);
   });
 
@@ -661,8 +692,8 @@ describe("current downloads read before the network", () => {
       clearContentCache();
       setDenial(new Denial(memoryDenialBackend()));
       const { held, open } = gate();
-      const reads = taggedDb({ data, rev: "r1", held });
-      const loading = loadChapter("novel", "001", "en", "r1").catch((e: unknown) => e);
+      const reads = taggedDb({ data, rev: TAG, held });
+      const loading = loadChapter("novel", "001", "en", TAG).catch((e: unknown) => e);
       await vi.waitFor(() => {
         expect(reads.current).toBe(1);
       });
@@ -689,10 +720,10 @@ describe("current downloads read before the network", () => {
     // An answer for this tag is cached from an earlier load, made before the copy was downloaded.
     taggedDb();
     fetchMock.mockResolvedValueOnce(Response.json(newer));
-    await loadChapter("novel", "001", "en", "r1");
+    await loadChapter("novel", "001", "en", TAG);
     const { held, open } = gate();
-    const reads = taggedDb({ data: chapter, rev: "r1", held });
-    const loading = loadChapter("novel", "001", "en", "r1");
+    const reads = taggedDb({ data: chapter, rev: TAG, held });
+    const loading = loadChapter("novel", "001", "en", TAG);
     await vi.waitFor(() => {
       expect(reads.current).toBe(1);
     });
@@ -713,8 +744,8 @@ describe("current downloads read before the network", () => {
         respond = resolve;
       }),
     );
-    const first = loadChapter("novel", "001", "en", "r1");
-    const second = loadChapter("novel", "001", "en", "r1");
+    const first = loadChapter("novel", "001", "en", TAG);
+    const second = loadChapter("novel", "001", "en", TAG);
     await vi.waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
     });
@@ -727,14 +758,58 @@ describe("current downloads read before the network", () => {
     await expect(second).resolves.toEqual(chapter);
   });
 
-  it("forgets the copies kept for every tag of a chapter", async () => {
+  it("forgets the copies kept for every tag of a chapter, and the untagged one", async () => {
     taggedDb();
     fetchMock.mockImplementation(() => Response.json(newer));
-    await loadChapter("novel", "001", "en", "r1");
-    await loadChapter("novel", "001", "en", "r1");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const loads = () =>
+      Promise.all([
+        loadChapter("novel", "001", "en", "r1"),
+        loadChapter("novel", "001", "en", "r2"),
+        loadChapter("novel", "001", "en"),
+      ]);
+    await loads();
+    await loads();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     forgetChapter("novel", "001", "en");
-    await loadChapter("novel", "001", "en", "r1");
+    await loads();
+    expect(fetchMock).toHaveBeenCalledTimes(6);
+  });
+
+  it("keeps a newer request's answer when an older one for the same tag fails afterwards", async () => {
+    taggedDb();
+    const backend = memoryDenialBackend();
+    const failing = { reads: false };
+    const denial = new Denial(
+      {
+        ...backend,
+        getDenial: () => (failing.reads ? Promise.reject(new Error("unreadable")) : backend.getDenial()),
+      },
+      null,
+      () => false,
+    );
+    await denial.ready();
+    setDenial(denial);
+    let fail: (error: unknown) => void = () => undefined;
+    fetchMock.mockReturnValueOnce(
+      new Promise<Response>((_, reject) => {
+        fail = reject;
+      }),
+    );
+    const older = loadChapter("novel", "001", "en", "r1").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    // While the state is unsure, a load skips the request in flight and replaces its cache entry.
+    failing.reads = true;
+    void denial.changed();
+    fetchMock.mockResolvedValueOnce(Response.json(newer));
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
+    fail(new TypeError("offline"));
+    await older;
+    failing.reads = false;
+    await denial.changed();
+    expect(denial.isBlocked()).toBe(false);
+    await expect(loadChapter("novel", "001", "en", "r1")).resolves.toEqual(newer);
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });
