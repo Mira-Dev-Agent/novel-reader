@@ -19,11 +19,7 @@ import { AssumeRoleCommand, STSClient } from "@aws-sdk/client-sts";
 import { CREDENTIAL_LIFETIME_SECONDS } from "@/shared/signerChannel.ts";
 import type { AwsEnvironment } from "@/signer/src/settings.ts";
 
-/**
- * Object key patterns the session may read: the content shapes and the Android update objects. Both APK keys
- * are listed so a Worker reading either `Arcanum.apk` (APP_APK_KEY) or the earlier `Library.apk` keeps working
- * while a deployment switches between them; the earlier key is removed once its object is deleted.
- */
+/** Object key patterns the session may read: the content shapes and the two Android update objects. */
 export const READABLE_PATTERNS = [
   "library.json",
   "novels/*/novel.json",
@@ -31,7 +27,6 @@ export const READABLE_PATTERNS = [
   "novels/*/covers/*",
   "app/android/latest.json",
   "app/android/Arcanum.apk",
-  "app/android/Library.apk",
 ] as const;
 
 const STS_TIMEOUT_MS = 2000;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.7.1 — 2026-12-11
+
+- **Old APK key retired:** the signer's read-only credentials no longer cover `app/android/Library.apk`, the APK key from before the app was renamed Arcanum. Only `Arcanum.apk` is served.
+
 ## 1.7.0 — 2026-12-11
 
 - **Downloaded chapters open straight away:** inside the Android app, a downloaded chapter that matches the version in the novel's contents, and whose saved text is that version, is shown from the device without asking the server first. A chapter updated since its download, or one downloaded without a version, still loads from the server, and any saved copy is still used when offline. The account's access state is checked as before: nothing downloaded is shown to an account the server has refused.
