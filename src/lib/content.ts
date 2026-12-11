@@ -210,10 +210,20 @@ async function fetchText(
  */
 const quietRequests = new WeakSet<Promise<unknown>>();
 
-/** Reports an offline or expired-sign-in failure of a quiet request, for a caller that reports failures. */
+/**
+ * Reports an offline or expired-sign-in failure of a quiet request, for a caller that reports failures. An
+ * offline failure is reported only when it is one `fetchContent` itself would report: a network failure or
+ * the deadline. Other errors are classed as offline for the stored-copy fallback without meaning the
+ * connection is down.
+ */
 function reportJoinedFailure(error: unknown): void {
-  if (error instanceof ContentError && (error.kind === "offline" || error.kind === "session"))
-    reportConnection(error.kind);
+  if (!(error instanceof ContentError)) return;
+  if (error.kind === "session") reportConnection("session");
+  else if (
+    error.kind === "offline" &&
+    (isNetworkFailure(error.cause) || error.cause instanceof DeadlineError)
+  )
+    reportConnection("offline");
 }
 
 /** Failures the downloaded copy stands in for. */
@@ -427,7 +437,8 @@ export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + co
  * state is unsure. The caller checks the state again before saving anything.
  *
  * Its requests are quiet: an offline or expired-sign-in failure isn't reported to the connection state. With
- * `report` (manual downloads), such a failure is reported once this call sees it, as `fetchContent` would.
+ * `report` (manual downloads), such a failure is reported once this call sees it, as `fetchContent` would;
+ * `report` may be the caller's cancel signal, and then nothing is reported once it has aborted.
  *
  * A finished answer no page has used goes on the background list, which keeps at most `BACKGROUND_KEEP` of
  * them; older ones are dropped from the memory cache.
@@ -437,7 +448,7 @@ export async function backgroundChapter(
   id: string,
   lang: Lang,
   rev: string | undefined,
-  report = false,
+  report: boolean | AbortSignal = false,
 ): Promise<Fetched<ChapterFile>> {
   const key = chapterKey(slug, id, lang);
   const denial = getDenial();
@@ -453,7 +464,9 @@ export async function backgroundChapter(
   try {
     fetched = await request;
   } catch (error) {
-    if (report && quietRequests.has(request)) reportJoinedFailure(error);
+    // A caller that passed its cancel signal reports only while it still waits for the answer.
+    const reporting = typeof report === "boolean" ? report : !report.aborted;
+    if (reporting && quietRequests.has(request)) reportJoinedFailure(error);
     throw error;
   }
   if (getDenial().isDenied()) throw deniedError(key);

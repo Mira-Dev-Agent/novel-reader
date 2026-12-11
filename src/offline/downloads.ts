@@ -1254,7 +1254,7 @@ export const downloads = new DownloadManager({
   // tag, an answer kept from earlier this session may be older than what the server has now.
   fetchChapter: (slug, id, lang, signal, rev) =>
     rev
-      ? untilAborted(backgroundChapter(slug, id, lang, rev, true), signal)
+      ? untilAborted(backgroundChapter(slug, id, lang, rev, signal), signal)
       : freshChapter(slug, id, lang, signal),
   saveNovel: async (novel, signal, epoch) => {
     const json = JSON.stringify(novel);

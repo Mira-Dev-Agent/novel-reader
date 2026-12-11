@@ -969,3 +969,37 @@ describe("quiet background requests", () => {
     expect(getConnection()).toBe("offline");
   });
 });
+
+describe("reporting a quiet request's failure", () => {
+  beforeEach(() => {
+    setAppHint(null);
+  });
+
+  it("stops once the caller's cancel signal has aborted", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    const cancelled = new AbortController();
+    cancelled.abort();
+    await expect(backgroundChapter("novel", "001", "en", "r", cancelled.signal)).rejects.toMatchObject({
+      kind: "offline",
+    });
+    expect(getConnection()).toBe("online");
+    await expect(
+      backgroundChapter("novel", "002", "en", "r", new AbortController().signal),
+    ).rejects.toMatchObject({ kind: "offline" });
+    expect(getConnection()).toBe("offline");
+  });
+
+  it("doesn't call the app offline for a body that failed for another reason", async () => {
+    fetchMock.mockResolvedValue({
+      status: 200,
+      ok: true,
+      type: "basic",
+      headers: new Headers(),
+      text: () => Promise.reject(new RangeError("bad body")),
+    });
+    await expect(backgroundChapter("novel", "001", "en", "r", true)).rejects.toMatchObject({
+      kind: "offline",
+    });
+    expect(getConnection()).toBe("online");
+  });
+});
