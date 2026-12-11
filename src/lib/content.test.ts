@@ -930,3 +930,42 @@ describe("background chapter loads", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
+
+describe("quiet background requests", () => {
+  beforeEach(() => {
+    setAppHint(null);
+  });
+
+  it("don't report a failure to the connection state", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(backgroundChapter("novel", "001", "en", "r")).rejects.toMatchObject({ kind: "offline" });
+    expect(getConnection()).toBe("online");
+  });
+
+  it("report it for a page load that joins the failed request", async () => {
+    let fail: (error: Error) => void = () => undefined;
+    fetchMock.mockReturnValue(
+      new Promise<Response>((_resolve, reject) => {
+        fail = reject;
+      }),
+    );
+    const background = backgroundChapter("novel", "001", "en", "r").catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalled();
+    });
+    const page = loadChapter("novel", "001", "en", "r").catch((e: unknown) => e);
+    fail(new TypeError("Failed to fetch"));
+    expect(await page).toMatchObject({ kind: "offline" });
+    await background;
+    expect(getConnection()).toBe("offline");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("report it for a caller that asks to, such as a manual download", async () => {
+    fetchMock.mockRejectedValue(new TypeError("Failed to fetch"));
+    await expect(backgroundChapter("novel", "001", "en", "r", true)).rejects.toMatchObject({
+      kind: "offline",
+    });
+    expect(getConnection()).toBe("offline");
+  });
+});

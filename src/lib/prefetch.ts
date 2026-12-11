@@ -14,14 +14,16 @@
  * - a chapter whose languages are all kept that way is left as it is, so reading through downloaded chapters
  *   makes no requests;
  * - otherwise the missing or outdated languages are fetched and the chapter is stored with all its languages
- *   together. The novel's epoch and the chapter's deletion counter are read before anything else, so a delete
- *   made after this point wins.
+ *   together. What the save must still find (db.ts `ChapterWriteGuard`) is read before anything else, so a
+ *   delete, a refusal or another write made after this point wins.
  * Elsewhere nothing is stored: the answers stay in the memory cache (content.ts keeps the newest few).
  *
  * Everything here fails silently: a failed or refused file shows nothing and isn't tried again until a
- * chapter page asks for it again (a page load, including a refresh or Next, or a language switch). Requests
- * report the connection and denial state as any request does, since what they find is true. Nothing is
- * cancelled when the page changes: a request in progress finishes, and the next page joins it.
+ * chapter page asks for it again (a page load, including a refresh or Next, or a language switch). Their
+ * failures (offline, an expired sign-in) don't change the connection state, so no notice appears; a page or
+ * manual download that joins a failed one reports it then. Answers that work, and the owner denial, are still
+ * reported. Nothing is cancelled when the page changes: a request in progress finishes, and the next page
+ * joins it.
  *
  * At most `BACKGROUND_REQUESTS` files are fetched at once, queued in the order above, and a file already
  * queued or in progress isn't queued twice. A page's own load never waits for this queue.

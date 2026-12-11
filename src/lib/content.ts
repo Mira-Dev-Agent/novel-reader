@@ -88,20 +88,26 @@ export interface Fetched<T> {
 /**
  * Fetches and checks one content file from the network, bypassing the memory cache and the downloads
  * (downloads use this directly, so they always store what the server has now). Reports the connection state.
- * `signal` is the caller's own cancel; the deadline runs on a separate internal signal.
+ * `signal` is the caller's own cancel; the deadline runs on a separate internal signal. With `quiet`, failures
+ * (offline, an expired sign-in) aren't reported to the connection state, so they show no notice and start no
+ * renewal; answers that work, and the owner denial, are still reported.
  */
 export async function fetchContent<T>(
   key: string,
   parse: (data: unknown) => ParseResult<T>,
   signal?: AbortSignal,
   timeoutMs: number = CONTENT_TIMEOUT_MS,
+  quiet = false,
 ): Promise<Fetched<T>> {
+  const reportFailure = quiet ? () => undefined : reportConnection;
   // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
   const seen = getDenial().stamp();
   const progress: Progress = { classifying403: false };
   let text: string;
   try {
-    text = await withDeadline(timeoutMs, signal, (deadline) => fetchText(key, deadline, signal, progress));
+    text = await withDeadline(timeoutMs, signal, (deadline) =>
+      fetchText(key, deadline, signal, progress, reportFailure),
+    );
   } catch (error) {
     if (!(error instanceof DeadlineError)) throw error;
     // The server answered 403 but its body never said whether it is the owner denial. That may be a denial,
@@ -111,7 +117,7 @@ export async function fetchContent<T>(
         cause: error,
         fallback: false,
       });
-    reportConnection("offline");
+    reportFailure("offline");
     throw new ContentError("offline", `${key}: timed out`, { cause: error });
   }
   // An authorised answer, read in full, clears the denial flag, but only if nothing about denials changed
@@ -148,6 +154,7 @@ async function fetchText(
   deadline: AbortSignal,
   cancel: AbortSignal | undefined,
   progress: Progress,
+  reportFailure: (failure: "offline" | "session") => void,
 ): Promise<string> {
   let response: Response;
   try {
@@ -159,14 +166,14 @@ async function fetchText(
     });
   } catch (error) {
     if (cancel?.aborted || deadline.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
+    if (isNetworkFailure(error)) reportFailure("offline");
     throw new ContentError("offline", "network error", { cause: error });
   }
   progress.classifying403 = response.status === 403;
   const refusal = await refusalOf(response);
   progress.classifying403 = false;
   if (refusal === "session") {
-    reportConnection("session");
+    reportFailure("session");
     throw new ContentError("session", `${key}: sign-in expired`);
   }
   if (refusal === "unreadable") {
@@ -190,10 +197,23 @@ async function fetchText(
     text = await response.text();
   } catch (error) {
     if (cancel?.aborted || deadline.aborted) throw error;
-    if (isNetworkFailure(error)) reportConnection("offline");
+    if (isNetworkFailure(error)) reportFailure("offline");
     throw new ContentError("offline", `${key}: connection lost while reading`, { cause: error });
   }
   return text;
+}
+
+/**
+ * Requests started by `backgroundChapter`, which don't report their failures themselves (`quiet`). A caller
+ * that isn't a background load and joins one reports its failure instead (`reportJoinedFailure`), so a page or
+ * a manual download still shows the offline notice or starts the sign-in renewal.
+ */
+const quietRequests = new WeakSet<Promise<unknown>>();
+
+/** Reports an offline or expired-sign-in failure of a quiet request, for a caller that reports failures. */
+function reportJoinedFailure(error: unknown): void {
+  if (error instanceof ContentError && (error.kind === "offline" || error.kind === "session"))
+    reportConnection(error.kind);
 }
 
 /** Failures the downloaded copy stands in for. */
@@ -323,6 +343,7 @@ function loadFromNetwork<T>(
     );
   }
   // Every caller gets the fallback, including ones that joined a request already in flight.
+  const joined = network;
   return network.then(
     ({ value }) => {
       // Denied while the request was out (by another tab, the service worker or another request).
@@ -332,6 +353,7 @@ function loadFromNetwork<T>(
       return value;
     },
     async (error: unknown) => {
+      if (!fresh && quietRequests.has(joined)) reportJoinedFailure(error);
       if (!(error instanceof ContentError) || !FALLBACK_KINDS.has(error.kind) || !error.fallback) throw error;
       // Stored copies are held back while denied, and while the denial record is unknown (denial.ts).
       if (getDenial().isDenied()) throw deniedError(key);
@@ -404,6 +426,9 @@ export const coverUrl = (slug: string, key: string): string => CONTENT_PATH + co
  * Denial: like `load`, it waits for the denial state, refuses while denied, and skips cached answers while the
  * state is unsure. The caller checks the state again before saving anything.
  *
+ * Its requests are quiet: an offline or expired-sign-in failure isn't reported to the connection state. With
+ * `report` (manual downloads), such a failure is reported once this call sees it, as `fetchContent` would.
+ *
  * A finished answer no page has used goes on the background list, which keeps at most `BACKGROUND_KEEP` of
  * them; older ones are dropped from the memory cache.
  */
@@ -412,6 +437,7 @@ export async function backgroundChapter(
   id: string,
   lang: Lang,
   rev: string | undefined,
+  report = false,
 ): Promise<Fetched<ChapterFile>> {
   const key = chapterKey(slug, id, lang);
   const denial = getDenial();
@@ -422,14 +448,23 @@ export async function backgroundChapter(
     ? undefined
     : (memory.get(cacheKey) as Promise<Fetched<ChapterFile>> | undefined);
   // A joined request is checked against the denial state once it answers, the same as a new one.
-  const fetched = await (cached ?? startBackground(key, cacheKey));
+  const request = cached ?? startBackground(key, cacheKey);
+  let fetched: Fetched<ChapterFile>;
+  try {
+    fetched = await request;
+  } catch (error) {
+    if (report && quietRequests.has(request)) reportJoinedFailure(error);
+    throw error;
+  }
   if (getDenial().isDenied()) throw deniedError(key);
   return fetched;
 }
 
 /** Starts the network request for `backgroundChapter` and puts it in the memory cache. */
 function startBackground(key: string, cacheKey: string): Promise<Fetched<ChapterFile>> {
-  const started = fetchContent(key, parseChapter);
+  // Quiet: a background file that fails shows nothing; the page's own loads report the connection state.
+  const started = fetchContent(key, parseChapter, undefined, CONTENT_TIMEOUT_MS, true);
+  quietRequests.add(started);
   memory.set(cacheKey, started);
   started.then(
     () => {

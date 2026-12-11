@@ -1253,7 +1253,9 @@ export const downloads = new DownloadManager({
   // A tagged file joins the reader's request for that version. An untagged one is fetched afresh: without a
   // tag, an answer kept from earlier this session may be older than what the server has now.
   fetchChapter: (slug, id, lang, signal, rev) =>
-    rev ? untilAborted(backgroundChapter(slug, id, lang, rev), signal) : freshChapter(slug, id, lang, signal),
+    rev
+      ? untilAborted(backgroundChapter(slug, id, lang, rev, true), signal)
+      : freshChapter(slug, id, lang, signal),
   saveNovel: async (novel, signal, epoch) => {
     const json = JSON.stringify(novel);
     await offlineDb.putSnapshot(manifestKey(novel.slug), novel, new TextEncoder().encode(json).length);
