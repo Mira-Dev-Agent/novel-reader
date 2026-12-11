@@ -7,9 +7,6 @@
 - **Arcanum:** the Android app is now called Arcanum. Settings names it in the app download and update messages, and a downloaded update is saved as `arcanum-<version>.apk`. The update is read from the bucket key `app/android/Arcanum.apk`, and the asset links file can list several Android package names (`ASSETLINKS_PACKAGE`, comma-separated), so the earlier app and Arcanum both open the site full screen while both are installed. The website keeps its name.
 - **Timing for content requests:** content answers carry a `Server-Timing` header with how long the server spent on the sign-in check (`access`), getting read credentials (`cred`, in `signer` mode) and waiting on storage (`s3`), shown in the browser's network panel.
 - **Storage note:** Settings now says downloads live in the browser's storage for the site, and are removed when the site's data is cleared, including when that is accepted while uninstalling the app.
-
-## 1.6.1 — 2026-12-11
-
 - **Translator's notes after scrolling:** tapping a translator's note again after a drag or scroll closed it now opens it straight away. Before, it stayed closed until another note was tapped first.
 
 ## 1.6.0 — 2026-12-11
