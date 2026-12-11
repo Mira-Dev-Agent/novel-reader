@@ -17,8 +17,10 @@
  * Nothing about a job is saved, so retrying is starting the download again: chapters already stored at their
  * current version are skipped, and only what is missing or changed is fetched.
  *
- * Downloads always go to the network (`fetchContent`), never the memory cache or the stored copies, so what
- * is stored is what the server has now. Storing a chapter drops its old text from the memory cache, so the
+ * Downloads come from the network, never the stored copies: through `backgroundChapter` (content.ts), which
+ * joins a request already in flight or answered this session for the same file and version tag (a page's
+ * load, or the reader's background loading), so a chapter being loaded isn't fetched twice. Cancelling a
+ * download stops it waiting; a shared request finishes for its other callers. Storing a chapter drops its old text from the memory cache, so the
  * reader shows the new version. The first download of a session asks the browser to keep the app's storage
  * persistent, so it isn't cleared under storage pressure; downloading doesn't wait for the answer.
  *
@@ -63,9 +65,9 @@
  * are saved by a manual download.
  */
 import { useSyncExternalStore } from "react";
-import { chapterGroups, chapterKey, manifestKey, parseChapter } from "@/shared/content.ts";
+import { chapterGroups, manifestKey } from "@/shared/content.ts";
 import { LANGS, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
-import { ContentError, fetchContent, forgetChapter, type Fetched } from "@/src/lib/content.ts";
+import { ContentError, backgroundChapter, forgetChapter, type Fetched } from "@/src/lib/content.ts";
 import { appCoverStore } from "@/src/offline/covers.ts";
 import {
   EpochChangedError,
@@ -74,6 +76,7 @@ import {
   StorageUnavailableError,
   type ChapterFileToStore,
   type ChapterMeta,
+  type ChapterWriteGuard,
   type NovelRecord,
   type OfflineDb,
 } from "@/src/offline/db.ts";
@@ -83,11 +86,8 @@ import { needsDownload, partKey, type StoredLangs } from "@/src/offline/status.t
 
 export type DownloadError = "quota" | "storage" | "offline" | "session" | "denied" | "failed";
 
-/** The novel's epoch and a chapter's deletion counter, read when an automatic save is scheduled. */
-export interface AutomaticCapture {
-  epoch: number;
-  chapterEpoch: number;
-}
+/** What an automatic save must still find when it writes, read when it is scheduled (db.ts). */
+export type AutomaticCapture = ChapterWriteGuard;
 
 export interface JobView {
   running: boolean;
@@ -125,7 +125,14 @@ export type DownloadScope = { novel: true } | { part: string } | null;
 
 export interface DownloadOptions {
   db: OfflineDb;
-  fetchChapter: (slug: string, id: string, lang: Lang, signal: AbortSignal) => Promise<Fetched<unknown>>;
+  /** Fetches one language of a chapter; `rev` is the manifest's version tag for it, when it has one. */
+  fetchChapter: (
+    slug: string,
+    id: string,
+    lang: Lang,
+    signal: AbortSignal,
+    rev?: string,
+  ) => Promise<Fetched<unknown>>;
   /**
    * Saves what a novel needs offline besides chapters (manifest snapshot, covers); best effort. `epoch` is
    * the novel's download epoch the job started with; cover writes are dropped once it has moved on.
@@ -783,7 +790,7 @@ export class DownloadManager {
   ): Promise<void> {
     const files = await Promise.all(
       chapter.langs.map(async (lang) => {
-        const fetched = await this.options.fetchChapter(slug, chapter.id, lang, signal);
+        const fetched = await this.options.fetchChapter(slug, chapter.id, lang, signal, chapter.rev?.[lang]);
         return { lang, data: fetched.value, size: fetched.size, rev: chapter.rev?.[lang] ?? null };
       }),
     );
@@ -894,7 +901,8 @@ export class DownloadManager {
   async remove(novel: NovelManifest, ids: readonly string[]): Promise<void> {
     const slug = novel.slug;
     // Before anything is awaited, so an automatic save scheduled earlier, in any tab, can't store these
-    // chapters after this delete.
+    // chapters while this delete waits. Best effort: the delete itself moves the counters on again in its own
+    // transaction (`deleteFiles`), so a save can't restore a chapter after the delete even if this one fails.
     const bumped = this.options.db.bumpChapterEpochs(slug, ids).catch((error: unknown) => {
       console.warn("Couldn't record the chapter deletes", error);
     });
@@ -904,7 +912,7 @@ export class DownloadManager {
     await this.settle(slug, ids);
     // Every language, not only those this tab has heard of: another tab may have just stored one.
     const files = ids.flatMap((id) => LANGS.map((lang) => ({ id, lang })));
-    await this.deleteFiles(slug, state, files);
+    await this.deleteFiles(slug, state, files, ids);
     const removed = new Set(ids);
     const touched = chapterGroups(novel)
       .filter((group) => group.chapters.some(({ chapter }) => removed.has(chapter.id)))
@@ -932,11 +940,7 @@ export class DownloadManager {
    */
   async captureAutomatic(slug: string, id: string): Promise<AutomaticCapture | null> {
     try {
-      const [epoch, chapterEpoch] = await Promise.all([
-        this.options.db.getEpoch(slug),
-        this.options.db.getChapterEpoch(slug, id),
-      ]);
-      return { epoch, chapterEpoch };
+      return await this.options.db.captureChapterWrite(slug, id);
     } catch {
       return null;
     }
@@ -954,7 +958,7 @@ export class DownloadManager {
     captured: AutomaticCapture,
   ): Promise<void> {
     const key = inflightKey(slug, id);
-    const write = this.options.db.putChapterIfCurrent(slug, id, files, captured.epoch, captured.chapterEpoch);
+    const write = this.options.db.putChapterIfCurrent(slug, id, files, captured);
     const tracked = write.then(
       () => undefined,
       () => undefined,
@@ -988,8 +992,9 @@ export class DownloadManager {
     slug: string,
     state: NovelState,
     files: readonly { id: string; lang: Lang }[],
+    bump: readonly string[] = [],
   ): Promise<void> {
-    if (files.length) await this.options.db.deleteChapters(slug, files);
+    if (files.length) await this.options.db.deleteChapters(slug, files, bump);
     state.revision += 1;
     for (const { id, lang } of files) {
       const langs = state.files.get(id);
@@ -1238,7 +1243,7 @@ const covers = appCoverStore(offlineDb);
 
 export const downloads = new DownloadManager({
   db: offlineDb,
-  fetchChapter: (slug, id, lang, signal) => fetchContent(chapterKey(slug, id, lang), parseChapter, signal),
+  fetchChapter: (slug, id, lang, signal, rev) => untilAborted(backgroundChapter(slug, id, lang, rev), signal),
   saveNovel: async (novel, signal, epoch) => {
     const json = JSON.stringify(novel);
     await offlineDb.putSnapshot(manifestKey(novel.slug), novel, new TextEncoder().encode(json).length);
@@ -1251,6 +1256,34 @@ export const downloads = new DownloadManager({
   forget: forgetChapter,
   channel: broadcastChannel(),
 });
+
+/**
+ * Settles like `promise`, or rejects with an AbortError once `signal` aborts. The request behind `promise` is
+ * shared with other callers (the reader's background loads, a page), so it isn't cancelled: it finishes for
+ * them, and only this caller stops waiting.
+ */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => {
+      reject(new DOMException("Download cancelled", "AbortError"));
+    };
+    if (signal.aborted) {
+      abort();
+      return;
+    }
+    signal.addEventListener("abort", abort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener("abort", abort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", abort);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      },
+    );
+  });
+}
 
 /** The BroadcastChannel to other tabs, or null where there is none. */
 function broadcastChannel(): DownloadChannel | null {

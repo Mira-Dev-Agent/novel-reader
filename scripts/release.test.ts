@@ -127,6 +127,22 @@ describe("preflight", () => {
     await expect(preflight(ctx, pkg("1.6.0"), CHANGELOG)).rejects.toThrow(/is empty/);
   });
 
+  it("refuses new code at a version already tagged on another commit, but passes a re-run of that commit", async () => {
+    const TAG = "/repos/o/r/git/ref/tags/v1.8.0";
+    const second = github({
+      [HEAD]: json({ object: { sha: SHA } }),
+      [LIST]: releases("v1.8.0"),
+      [TAG]: json({ object: { sha: OTHER, type: "commit" } }),
+    });
+    await expect(preflight(second, pkg("1.8.0"), CHANGELOG)).rejects.toThrow(/bump the version/);
+    const rerun = github({
+      [HEAD]: json({ object: { sha: SHA } }),
+      [LIST]: releases("v1.8.0"),
+      [TAG]: json({ object: { sha: SHA, type: "commit" } }),
+    });
+    await expect(preflight(rerun, pkg("1.8.0"), CHANGELOG)).resolves.toContain("1.8.0");
+  });
+
   it("fails on a lookup error instead of reading it as missing", async () => {
     const ctx = github({
       [HEAD]: json({ object: { sha: SHA } }),

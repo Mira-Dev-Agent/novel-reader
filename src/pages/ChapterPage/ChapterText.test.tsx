@@ -143,6 +143,25 @@ describe("background loading", () => {
     expect(prefetchChapters).not.toHaveBeenCalled();
   });
 
+  it("starts again for a language switch or a return visit", async () => {
+    loadChapter.mockImplementation(() => Promise.resolve(text) as Promise<never>);
+    const chapter = entry({ en: "r1", ja: "j1" });
+    const first = render(withNext(chapter, next, "en"));
+    await screen.findByText("Chapter text");
+    first.unmount();
+    // The page remounts the chapter for each language and each visit.
+    const second = render(withNext(chapter, next, "ja"));
+    await screen.findByText("Chapter text");
+    second.unmount();
+    render(withNext(chapter, next, "en"));
+    await screen.findByText("Chapter text");
+    expect(prefetchChapters.mock.calls.map((call: unknown[]) => call[3] as string)).toEqual([
+      "en",
+      "ja",
+      "en",
+    ]);
+  });
+
   it("starts from the placeholder of a chapter without the reading language", () => {
     const jaOnly: ChapterEntry = { ...entry({ ja: "j1" }), langs: ["ja"] };
     render(withNext(jaOnly, next));

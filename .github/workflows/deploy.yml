@@ -23,8 +23,9 @@ concurrency:
 jobs:
   # Runs before anything is deployed (scripts/release.ts `preflight`): the run's commit must be the current head of
   # main, so re-running an older run never puts older code live; its package.json version must be MAJOR.MINOR.PATCH
-  # and not lower than the highest published release; and CHANGELOG.md must have a non-empty section for it. A
-  # GitHub lookup that fails stops the run instead of being read as "not found".
+  # and not lower than the highest published release; its tag, if it exists, must be on this commit; and
+  # CHANGELOG.md must have a non-empty section for it. A GitHub lookup that fails stops the run instead of being
+  # read as "not found". The signer and deploy jobs repeat the check right before they change production.
   preflight:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -91,6 +92,12 @@ jobs:
           else
             echo "::warning::frame-src is 'self' only: ACCESS_TEAM_ORIGIN is unset, so quiet sign-in renewal can't work"
           fi
+      # Repeated straight before going live: re-running a failed job reuses the earlier preflight result, and main
+      # may have moved on (or a newer version been published) since then.
+      - name: Check this commit may still go live
+        run: node scripts/release-cli.ts preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Deploy the Worker
         run: npx wrangler deploy
         env:
@@ -146,6 +153,12 @@ jobs:
         run: node -e 'import("./signer/dist/index.mjs").then((m) => { if (typeof m.handler !== "function") process.exit(1); })'
       - name: Package the bundle
         run: cd signer/dist && zip -X -q ../signer.zip index.mjs
+      # Repeated straight before going live: re-running a failed job reuses the earlier preflight result, and main
+      # may have moved on (or a newer version been published) since then.
+      - name: Check this commit may still go live
+        run: node scripts/release-cli.ts preflight
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Assume the signer deployer role
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
@@ -164,8 +177,7 @@ jobs:
   # Creates the GitHub release for the deployed version (scripts/release.ts `publish`) once the Worker deploy has
   # succeeded, so a release always matches what is live. Tag v<version> on the deployed commit, notes from that
   # version's CHANGELOG section, Latest only when no higher version is published. A re-run finds the release and
-  # does nothing; a tag already on another commit fails. A deploy without a version bump finds the existing
-  # release and leaves the live site ahead of its release tag. Re-running only this job retries a failed publish
+  # does nothing; a tag already on another commit fails (preflight refuses such a deploy first). Re-running only this job retries a failed publish
   # without deploying again. Only this job may write to the repository, and only its publishing step gets the token.
   release:
     needs: [preflight, deploy]

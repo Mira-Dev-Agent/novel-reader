@@ -109,9 +109,31 @@ export function versionAndNotes(packageJson: string, changelog: string): { versi
   return { version, notes };
 }
 
-/** The pre-deploy check; see the file summary. Returns a line to print on success. */
+/** The commit the tag points at (following an annotated tag to its commit), or null when there is no such tag. */
+async function tagCommit(ctx: GitHubContext, tag: string): Promise<string | null> {
+  const ref = await lookup<{ object: { sha: string; type: string } }>(
+    ctx,
+    `/repos/${ctx.repo}/git/ref/tags/${tag}`,
+  );
+  if (!ref.found) return null;
+  // An annotated tag points at a tag object, which in turn points at the commit.
+  if (ref.value.object.type !== "tag") return ref.value.object.sha;
+  const tagObject = await lookup<{ object: { sha: string } }>(
+    ctx,
+    `/repos/${ctx.repo}/git/tags/${ref.value.object.sha}`,
+  );
+  if (!tagObject.found) throw new ReleaseError(`GitHub lookup failed: tag object for ${tag} answered 404`);
+  return tagObject.value.object.sha;
+}
+
+/**
+ * The pre-deploy check; see the file summary. Returns a line to print on success. Besides the head and version
+ * checks, a version whose tag already points at another commit is refused, so every deployed commit can get
+ * its own release: shipping new code needs a version bump. The same commit (a re-run) passes.
+ */
 export async function preflight(ctx: GitHubContext, packageJson: string, changelog: string): Promise<string> {
   const { version } = versionAndNotes(packageJson, changelog);
+  const tag = `v${formatVersion(version)}`;
   const head = await lookup<{ object: { sha: string } }>(ctx, `/repos/${ctx.repo}/git/ref/heads/main`);
   if (!head.found) throw new ReleaseError("GitHub lookup failed: refs/heads/main answered 404");
   if (head.value.object.sha !== ctx.sha)
@@ -123,6 +145,9 @@ export async function preflight(ctx: GitHubContext, packageJson: string, changel
     throw new ReleaseError(
       `Version ${formatVersion(version)} is lower than the published ${formatVersion(highest)}`,
     );
+  const tagged = await tagCommit(ctx, tag);
+  if (tagged !== null && tagged !== ctx.sha)
+    throw new ReleaseError(`Tag ${tag} already points at ${tagged}: bump the version to deploy ${ctx.sha}`);
   return `Preflight passed for ${formatVersion(version)} at ${ctx.sha}`;
 }
 
@@ -131,25 +156,9 @@ export async function publish(ctx: GitHubContext, packageJson: string, changelog
   const { version, notes } = versionAndNotes(packageJson, changelog);
   const tag = `v${formatVersion(version)}`;
 
-  const ref = await lookup<{ object: { sha: string; type: string } }>(
-    ctx,
-    `/repos/${ctx.repo}/git/ref/tags/${tag}`,
-  );
-  if (ref.found) {
-    let commit = ref.value.object.sha;
-    // An annotated tag points at a tag object, which in turn points at the commit.
-    if (ref.value.object.type === "tag") {
-      const tagObject = await lookup<{ object: { sha: string } }>(
-        ctx,
-        `/repos/${ctx.repo}/git/tags/${commit}`,
-      );
-      if (!tagObject.found)
-        throw new ReleaseError(`GitHub lookup failed: tag object for ${tag} answered 404`);
-      commit = tagObject.value.object.sha;
-    }
-    if (commit !== ctx.sha)
-      throw new ReleaseError(`Tag ${tag} already points at ${commit}, not at the deployed ${ctx.sha}`);
-  }
+  const commit = await tagCommit(ctx, tag);
+  if (commit !== null && commit !== ctx.sha)
+    throw new ReleaseError(`Tag ${tag} already points at ${commit}, not at the deployed ${ctx.sha}`);
 
   const existing = await lookup<unknown>(ctx, `/repos/${ctx.repo}/releases/tags/${tag}`);
   if (existing.found) return `Release ${tag} already exists for ${ctx.sha}; nothing to do`;

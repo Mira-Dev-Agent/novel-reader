@@ -191,9 +191,10 @@ The deploy workflow makes the GitHub releases (`scripts/release.ts`):
 
 - **Before deploying, the `preflight` job checks three things:**
   - the run's commit is the current head of `main`, so re-running an older run never puts older code live;
-  - the `package.json` version isn't lower than the highest published release;
+  - the `package.json` version isn't lower than the highest published release, and its tag `v<version>`, if it exists, is on this commit (new code needs a version bump);
   - `CHANGELOG.md` has a non-empty `## <version> — <date>` section.
+- **The `signer` and `deploy` jobs repeat that check right before they change production,** so re-running a failed job of an older run can't roll production back.
 - **After a successful Worker deploy, the `release` job publishes `v<version>`** on the deployed commit, with that section as its notes.
-  - A version that already has its release is left as it is, so a deploy without a version bump changes no release.
+  - A version that already has its release on this commit (a re-run) is left as it is.
   - A tag already on another commit fails the job.
   - Re-running only the `release` job retries a failed publish without deploying again.

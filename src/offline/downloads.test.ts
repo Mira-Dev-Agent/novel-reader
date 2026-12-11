@@ -1053,7 +1053,7 @@ describe("automatic saves", () => {
     await a.settled();
     await b.settled();
     const captured = await a.manager.captureAutomatic("novel", "1");
-    expect(captured).toEqual({ epoch: 0, chapterEpoch: 0 });
+    expect(captured).toEqual({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, savedAt: {} });
     if (!captured) return;
     await a.manager.saveAutomatic("novel", "1", files, captured);
     const state = a.manager.get("novel");
@@ -1109,6 +1109,38 @@ describe("automatic saves", () => {
     await saving.catch(() => undefined);
     expect(await db.getStoredChapterFile("novel", "1", "en")).toBeUndefined();
     expect(manager.get("novel").stored.has("1")).toBe(false);
+  });
+
+  it("a delete in another tab after a save removes what the save stored", async () => {
+    const connect = sharedDb();
+    const bus = channelBus();
+    const a = setup(undefined, connect(), { channel: bus() });
+    const b = setup(undefined, connect(), { channel: bus() });
+    await a.settled();
+    await b.settled();
+    const novel = manifest([chapter("1", "a")]);
+    const captured = await a.manager.captureAutomatic("novel", "1");
+    if (!captured) throw new Error("no capture");
+    await a.manager.saveAutomatic("novel", "1", files, captured);
+    await b.manager.remove(novel, ["1"]);
+    expect(await a.db.getStoredChapterFile("novel", "1", "en")).toBeUndefined();
+    expect(await a.db.getStoredChapterFile("novel", "1", "ja")).toBeUndefined();
+    await vi.waitFor(() => {
+      expect(a.manager.get("novel").stored.has("1")).toBe(false);
+    });
+  });
+
+  it("gives a manual download each file's version tag, so it can share a request already made for it", async () => {
+    const tags: (string | undefined)[] = [];
+    const { manager, settled } = setup(undefined, undefined, {
+      fetchChapter: (_slug, _id, _lang, _signal, rev) => {
+        tags.push(rev);
+        return Promise.resolve({ value: {}, size: 1 });
+      },
+    });
+    await manager.download(manifest([chapter("1", "a"), chapter("2")]), ["1", "2"]);
+    await settled();
+    expect(tags.sort()).toEqual(["a", "a", undefined, undefined]);
   });
 
   it("deleting one chapter leaves an unrelated download of the novel running to the end", async () => {

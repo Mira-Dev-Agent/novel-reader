@@ -59,7 +59,9 @@ function storedDb(stored: Partial<Record<FileId, { data: unknown; rev: string | 
   return db;
 }
 
-function saverFake(capture: AutomaticCapture | null = { epoch: 0, chapterEpoch: 0 }) {
+function saverFake(
+  capture: AutomaticCapture | null = { epoch: 0, chapterEpoch: 0, denialGeneration: 0, savedAt: {} },
+) {
   const saves: { id: string; files: readonly ChapterFileToStore[] }[] = [];
   const saver = {
     captureAutomatic: vi.fn(() => Promise.resolve(capture)),
@@ -244,7 +246,7 @@ describe("inside the app", () => {
     const { saver } = saverFake();
     saver.captureAutomatic.mockImplementation(() => {
       order.push("capture");
-      return Promise.resolve({ epoch: 0, chapterEpoch: 0 });
+      return Promise.resolve({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, savedAt: {} });
     });
     fetchMock.mockImplementation((url: string) => {
       order.push("fetch");
@@ -254,6 +256,22 @@ describe("inside the app", () => {
     prefetchChapters(novel, entry("001"), entry("002"), "en");
     await flush();
     expect(order.slice(0, 2)).toEqual(["capture", "capture"]);
+  });
+
+  it("doesn't save a fetched file whose text isn't the version its tag names", async () => {
+    const { saver, saves } = saverFake();
+    setPrefetchDeps({ saver, db: storedDb() });
+    fetchMock.mockImplementation((url: string) => {
+      const id = /chapters\/(.+)\.json/.exec(url)?.[1] as FileId;
+      // The address of 001.ja still serves other text than the manifest's tag names.
+      return Promise.resolve(Response.json(id === "001.ja" ? TEXT["002.ja"] : TEXT[id]));
+    });
+    prefetchChapters(novel, entry("001"), entry("002"), "en");
+    await vi.waitFor(() => {
+      expect(saves.map((save) => save.id)).toEqual(["002"]);
+    });
+    await flush();
+    expect(saves).toHaveLength(1);
   });
 
   it("saves nothing once the account is denied", async () => {

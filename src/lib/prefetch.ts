@@ -109,7 +109,10 @@ async function keptCopy(
 
 /**
  * One file of a chapter: when it may be saved, a stored copy that can be kept is used without a request;
- * otherwise the network answer (joined with any request already made this session for that version).
+ * otherwise the network answer (joined with any request already made this session for that version). A
+ * network answer to be saved under a version tag must hash to that tag: the chapter's address is the same
+ * for every version, so it can serve other text than the manifest names (an upload in progress, a rollback),
+ * and saving that under the tag would mark it current. Such a file fails, and the chapter isn't saved.
  */
 async function fileFor(slug: string, chapter: ChapterEntry, lang: Lang, save: boolean): Promise<GotFile> {
   const rev = chapter.rev?.[lang];
@@ -118,6 +121,8 @@ async function fileFor(slug: string, chapter: ChapterEntry, lang: Lang, save: bo
     if (kept) return { file: kept, fetched: false };
   }
   const answer = await backgroundChapter(slug, chapter.id, lang, rev);
+  if (save && rev && (await chapterRev(answer.value)) !== rev)
+    throw new Error(`${chapter.id}.${lang} doesn't match its version tag`);
   return { file: { lang, data: answer.value, size: answer.size, rev: rev ?? null }, fetched: true };
 }
 

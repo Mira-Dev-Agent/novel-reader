@@ -160,30 +160,64 @@ describe("OfflineDb", () => {
     expect(await db.getEpoch("novel")).toBe(0);
   });
 
-  it("stores an automatic save only while both the novel's epoch and the chapter's counter are unchanged", async () => {
-    const { db } = fresh();
+  describe("automatic saves", () => {
     const files = [
       { lang: "en" as const, data: { text: "en" }, rev: "r1", size: 10 },
       { lang: "ja" as const, data: { text: "ja" }, rev: "j1", size: 20 },
     ];
-    await db.putChapterIfCurrent("novel", "001", files, 0, 0);
-    expect(await db.getStoredChapterFile("novel", "001", "ja")).toMatchObject({
-      meta: { rev: "j1", size: 20 },
-      data: { text: "ja" },
+    const refused = (promise: Promise<void>) => expect(promise).rejects.toBeInstanceOf(EpochChangedError);
+
+    it("stores a chapter when nothing changed since the capture", async () => {
+      const { db } = fresh();
+      const guard = await db.captureChapterWrite("novel", "001");
+      expect(guard).toEqual({ epoch: 0, chapterEpoch: 0, denialGeneration: 0, savedAt: {} });
+      await db.putChapterIfCurrent("novel", "001", files, guard);
+      expect(await db.getStoredChapterFile("novel", "001", "ja")).toMatchObject({
+        meta: { rev: "j1", size: 20 },
+        data: { text: "ja" },
+      });
     });
 
-    await db.bumpChapterEpochs("novel", ["002"]);
-    await expect(db.putChapterIfCurrent("novel", "002", files, 0, 0)).rejects.toBeInstanceOf(
-      EpochChangedError,
-    );
-    await db.bumpEpoch("novel");
-    await expect(db.putChapterIfCurrent("novel", "003", files, 0, 0)).rejects.toBeInstanceOf(
-      EpochChangedError,
-    );
-    // Nothing of a refused save is written.
-    expect((await db.listChapterMeta("novel")).map((m) => m.id)).toEqual(["001", "001"]);
-    await db.putChapterIfCurrent("novel", "002", files, 1, 1);
-    expect(await db.getStoredChapterFile("novel", "002", "en")).toBeDefined();
+    it("refuses after a chapter delete, a novel delete or a recorded refusal, writing nothing", async () => {
+      const { db } = fresh();
+      const deleted = await db.captureChapterWrite("novel", "001");
+      await db.deleteChapters("novel", [{ id: "001", lang: "en" }], ["001"]);
+      await refused(db.putChapterIfCurrent("novel", "001", files, deleted));
+
+      const novelDeleted = await db.captureChapterWrite("novel", "002");
+      await db.bumpEpoch("novel");
+      await refused(db.putChapterIfCurrent("novel", "002", files, novelDeleted));
+
+      const denied = await db.captureChapterWrite("novel", "003");
+      await db.recordDenial("page:1");
+      await refused(db.putChapterIfCurrent("novel", "003", files, denied));
+      // Captured after the refusal: still refused while the record says denied.
+      await refused(
+        db.putChapterIfCurrent("novel", "003", files, await db.captureChapterWrite("novel", "003")),
+      );
+
+      expect(await db.listChapterMeta("novel")).toEqual([]);
+    });
+
+    it("refuses to overwrite a chapter another writer stored or changed since the capture", async () => {
+      const { db } = fresh();
+      const before = await db.captureChapterWrite("novel", "001");
+      await db.putChapter("novel", "001", [{ lang: "en", data: { text: "newer" }, rev: "r2", size: 5 }]);
+      await refused(db.putChapterIfCurrent("novel", "001", files, before));
+      expect((await db.getStoredChapterFile("novel", "001", "en"))?.data).toEqual({ text: "newer" });
+      // Captured after that write, the save goes through.
+      await db.putChapterIfCurrent("novel", "001", files, await db.captureChapterWrite("novel", "001"));
+      expect((await db.getStoredChapterFile("novel", "001", "en"))?.meta.rev).toBe("r1");
+    });
+
+    it("moves the counters on in the delete's own transaction", async () => {
+      const { db } = fresh();
+      await db.deleteChapters("novel", [{ id: "001", lang: "en" }], ["001", "002"]);
+      expect(await db.getChapterEpoch("novel", "001")).toBe(1);
+      expect(await db.getChapterEpoch("novel", "002")).toBe(1);
+      await db.deleteChapters("novel", [{ id: "001", lang: "en" }]);
+      expect(await db.getChapterEpoch("novel", "001")).toBe(1);
+    });
   });
 
   it("reads a stored chapter file whatever its tag, and nothing when a record is missing", async () => {
