@@ -1935,4 +1935,27 @@ describe("per-account state", () => {
     ]);
     warn.mockRestore();
   });
+
+  it("keeps a hand-made unread mark made before the first confirmation", async () => {
+    const storage = memoryStorage();
+    let release: (identity: Identity) => void = () => undefined;
+    const store = new SyncStore({
+      fetch: server({ scope: MIRA }).fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () =>
+        new Promise<Identity>((resolve) => {
+          release = resolve;
+        }),
+    });
+    const ready = store.ready();
+    // Mira marks a chapter unread on her fresh profile while the account check is pending.
+    store.setRead("novel", ["c1"], "unread");
+    release(MIRA);
+    await ready;
+    // Reaching the chapter's end doesn't override her choice.
+    store.autoMarkRead("novel", "c1");
+    expect(store.getView().read).toEqual({ novel: { c1: "unread" } });
+  });
 });

@@ -305,8 +305,13 @@ export class SyncStore {
   private renewing = false;
   private view: View;
   private readonly listeners = new Set<() => void>();
-  /** Chapters marked unread by hand during this session (`slug/id`); automatic read marks skip them. */
-  private readonly keptUnread = new Set<string>();
+  /**
+   * Chapters marked unread by hand during this session (`slug/id`); automatic read marks skip them. Each
+   * keeps the account its unread change was bound to, or null with the generation while the account wasn't
+   * known (bound with the change by `confirm`), so a switch to another account drops only other accounts'
+   * marks (`pruneMarks`).
+   */
+  private readonly keptUnread = new Map<string, { scope: string | null; generation: number }>();
   private readonly fetchImpl: typeof fetch;
   /** Storage shared with other tabs, or null when there is none. */
   private readonly storage: KeyValueStorage | null;
@@ -370,7 +375,11 @@ export class SyncStore {
     // Followed before the session's hand-made marks change, since following another account clears them.
     this.catchUp();
     for (const id of ids) {
-      if (state === "unread") this.keptUnread.add(`${slug}/${id}`);
+      if (state === "unread")
+        this.keptUnread.set(`${slug}/${id}`, {
+          scope: this.resolved ? this.scope : null,
+          generation: this.generation,
+        });
       else this.keptUnread.delete(`${slug}/${id}`);
     }
     const batches: Mutation[] = [];
@@ -385,7 +394,13 @@ export class SyncStore {
   autoMarkRead(slug: string, id: string): void {
     // Another tab's saved confirmation is followed first, so the checks below look at the right account.
     this.catchUp();
-    if (this.keptUnread.has(`${slug}/${id}`) || this.view.read[slug]?.[id] === "read") return;
+    const mark = this.keptUnread.get(`${slug}/${id}`);
+    const kept =
+      mark !== undefined &&
+      (mark.scope === null
+        ? mark.generation === this.generation
+        : this.resolved && mark.scope === this.scope);
+    if (kept || this.view.read[slug]?.[id] === "read") return;
     this.queue({ kind: "read", id: this.newId(), slug, changes: [{ id, state: "read" }] });
   }
 
@@ -536,7 +551,7 @@ export class SyncStore {
     }
     if (next === this.scope) return;
     // Unsaved changes keep the scope they were made under and are saved there, not for this account.
-    this.keptUnread.clear();
+    this.pruneMarks(next);
     this.scope = next;
     this.refresh();
   }
@@ -621,6 +636,9 @@ export class SyncStore {
     // later switch can't carry them elsewhere. (Unbound changes of earlier generations were already dropped.)
     for (const entry of this.pending)
       if (entry.scope === null && entry.generation === this.generation) entry.scope = scope;
+    // Hand-made unread marks made meanwhile belong to the same changes, so they are bound with them.
+    for (const mark of this.keptUnread.values())
+      if (mark.scope === null && mark.generation === this.generation) mark.scope = scope;
     this.confirmedAt = Math.max(this.confirmedAt, order);
     this.switchScope(scope);
     this.needsCheck = false;
@@ -1067,6 +1085,16 @@ export class SyncStore {
   }
 
   /**
+   * Keeps only the hand-made unread marks of `next` and those of the current generation not yet bound;
+   * marks bound to another account, and unbound ones of an ended generation, no longer apply.
+   */
+  private pruneMarks(next: string): void {
+    for (const [key, mark] of this.keptUnread)
+      if (mark.scope === null ? mark.generation !== this.generation : mark.scope !== next)
+        this.keptUnread.delete(key);
+  }
+
+  /**
    * Another tab switched the shown account to `next`. That tab saves a scope only after a response named it,
    * so it is shown here at once (unless this tab is renewing its own sign-in, which waits for its own answer).
    * This is still an identity transition for this tab: its running check and requests were for the earlier
@@ -1077,7 +1105,7 @@ export class SyncStore {
     // Provisionally bound changes are left to `savePending`, which keeps them only if the saved record is
     // still the one they were made under.
     this.supersede();
-    this.keptUnread.clear();
+    this.pruneMarks(next);
     this.scope = next;
     if (!this.renewing) this.resolved = true;
     this.needsCheck = true;
