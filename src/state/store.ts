@@ -259,6 +259,12 @@ export class SyncStore {
    */
   private order = 0;
   private confirmedAt = -1;
+  /**
+   * The order of the request whose outcome was last reported (connection, session, denial). An outcome of a
+   * request sent before that one is older news, so it isn't published over the newer one; for example an
+   * older pull's success can't clear an expired session a later check found.
+   */
+  private reportedAt = -1;
   /** After a renewal, until a response names the signed-in account: nothing saved is shown or bound. */
   private renewing = false;
   private view: View;
@@ -453,7 +459,9 @@ export class SyncStore {
         // account, says nothing about the account signed in now.
         if (generation !== this.generation || order < this.confirmedAt) return;
         const scope = typeof identity === "string" ? identity : null;
-        if (identity !== null && typeof identity === "object") {
+        // Any answer is the newest news so far unless a later request's outcome was already reported; a named
+        // account is recorded as reported too, so an older failure can't be published over it afterwards.
+        if (identity !== null && this.reportable(order) && typeof identity === "object") {
           if (identity.failure === "denied") void getDenial().reportDenied();
           else reportConnection(identity.failure);
         }
@@ -657,7 +665,11 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (this.current(generation, order) && (isNetworkFailure(error) || error instanceof DeadlineError))
+      if (
+        this.current(generation, order) &&
+        (isNetworkFailure(error) || error instanceof DeadlineError) &&
+        this.reportable(order)
+      )
         reportConnection("offline");
       return "retry";
     }
@@ -667,13 +679,14 @@ export class SyncStore {
     // it was sent for (the server applied it there), but the answer confirms, switches and reports nothing.
     if (order < this.confirmedAt)
       return answer.ok && answer.refusal === null && answer.scope === scope ? "ok" : "retry";
-    if (!this.report(answer, seen)) return "retry";
+    if (!this.report(answer, seen, order)) return "retry";
     if (this.scopeChanged(answer, order)) return "switched";
     // Accepted only when the answer is for the scope the change was sent for, which also names the account.
     if (answer.ok && answer.scope === scope) {
       // A success naming the scope confirms the account: after a renewal, after an account check that
-      // couldn't name it, and when it was only assumed.
-      if (this.needsCheck) this.confirm(scope, order);
+      // couldn't name it, when it was only assumed, and also when it is already settled, so that an account
+      // check sent before this push can't switch the account afterwards.
+      this.confirm(scope, order);
       return "ok";
     }
     if (answer.ok) return "retry";
@@ -723,7 +736,11 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (this.current(generation, order) && (isNetworkFailure(error) || error instanceof DeadlineError))
+      if (
+        this.current(generation, order) &&
+        (isNetworkFailure(error) || error instanceof DeadlineError) &&
+        this.reportable(order)
+      )
         reportConnection("offline");
       return null;
     }
@@ -731,11 +748,12 @@ export class SyncStore {
     // Sent before the latest confirmation: its state is still that scope's and may be saved for it, but the
     // answer confirms, switches and reports nothing.
     const stale = order < this.confirmedAt;
-    if (stale ? answer.refusal !== null : !this.report(answer, seen)) return null;
+    if (stale ? answer.refusal !== null : !this.report(answer, seen, order)) return null;
     if (!stale && this.scopeChanged(answer, order)) return "switched";
     // A state for a scope other than the one asked for is never saved under this scope's key.
     if (!answer.ok || answer.scope !== scope) return null;
-    if (!stale && this.needsCheck) this.confirm(scope, order);
+    // As for a push: every current success records its order, settled account or not.
+    if (!stale) this.confirm(scope, order);
     const parsed = SyncState.safeParse(answer.body);
     if (parsed.success) return parsed.data;
     console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
@@ -749,19 +767,21 @@ export class SyncStore {
    * Both change the flag synchronously; their database writes run on their own and aren't waited for, so a
    * slow or failing database can't hold the send lock.
    */
-  private report(answer: Answer, seen: DenialStamp): boolean {
+  private report(answer: Answer, seen: DenialStamp, order: number): boolean {
+    // A later request's outcome was already reported: this one is only classified, not published.
+    const publish = this.reportable(order);
     if (answer.refusal === "session") {
-      reportConnection("session");
+      if (publish) reportConnection("session");
       return false;
     }
     if (answer.refusal === "denied") {
-      void getDenial().reportDenied();
+      if (publish) void getDenial().reportDenied();
       return false;
     }
-    reportConnection("online");
+    if (publish) reportConnection("online");
     // Another 403, or one whose body couldn't be read: the change stays queued and is retried.
     if (answer.refusal === "refused" || answer.refusal === "unreadable") return false;
-    if (answer.ok) {
+    if (answer.ok && publish) {
       // A 2xx comes only after the Worker checked the Access token: the sign-in works.
       reportAuthenticated();
       void getDenial().confirmAuthorised(seen);
@@ -772,6 +792,13 @@ export class SyncStore {
   /** Whether a request's failure may still be reported: same generation, not sent before the latest confirmation. */
   private current(generation: number, order: number): boolean {
     return generation === this.generation && order >= this.confirmedAt;
+  }
+
+  /** Whether request `order`'s outcome is the newest to report; if so it is recorded as reported. */
+  private reportable(order: number): boolean {
+    if (order < this.reportedAt) return false;
+    this.reportedAt = order;
+    return true;
   }
 
   private scheduleRetry(): void {

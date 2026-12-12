@@ -1383,4 +1383,119 @@ describe("per-account state", () => {
     });
     expect(storage.getItem("novel-reader:sync")).not.toContain("vol2");
   });
+
+  it("ignores an account check sent before a later accepted push for the settled account", async () => {
+    const shared = memoryStorage();
+    const scopes: string[] = [];
+    const storage = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (key === "novel-reader:sync-scope") scopes.push(value);
+        shared.setItem(key, value);
+      },
+    };
+    const change = (id: string, slug: string) => ({ kind: "cover", id, at: Date.now(), slug, cover: "vol1" });
+    shared.setItem(
+      "novel-reader:sync",
+      JSON.stringify({
+        v: 1,
+        snapshot: emptyState,
+        acked: [],
+        outbox: [change("q1", "a"), change("q2", "b")],
+      }),
+    );
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked <= 2) resolve({ failure: "offline" });
+        else release = resolve;
+      });
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let first = true;
+    const fetchImpl = async (path: string, init?: RequestInit) => {
+      const response = fake.fetch(path, init);
+      if (first) {
+        first = false;
+        await gate;
+      }
+      return response;
+    };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      identify,
+    });
+    await store.ready();
+    void store.sync();
+    await vi.waitFor(() => {
+      expect(first).toBe(false);
+    });
+    // A check goes out while Mira is briefly signed in; the owner signs back in before the second push.
+    signedIn.scope = MIRA;
+    void store.sync();
+    await vi.waitFor(() => {
+      expect(asked).toBe(3);
+    });
+    signedIn.scope = "owner";
+    open();
+    await vi.waitFor(() => {
+      expect(fake.covers.get("owner")?.get("b")).toBe("vol1");
+    });
+    // Both pushes were accepted for the owner after the check was sent; its late answer switches nothing.
+    release(MIRA);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(scopes).toEqual(["owner"]);
+    expect(shared.getItem("novel-reader:sync-scope")).toBe("owner");
+  });
+
+  it("doesn't clear an expired session reported by a later check when an older pull succeeds", async () => {
+    let asked = 0;
+    const identify = () => {
+      asked += 1;
+      return Promise.resolve<Identity>(asked <= 2 ? { failure: "offline" } : { failure: "session" });
+    };
+    const fake = server({ scope: "owner" });
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let pulling = false;
+    const fetchImpl = async (path: string, init?: RequestInit) => {
+      const response = fake.fetch(path, init);
+      if ((init?.method ?? "GET") === "GET" && !pulling) {
+        pulling = true;
+        await gate;
+      }
+      return response;
+    };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage: memoryStorage(),
+      newId,
+      withLock,
+      identify,
+    });
+    await store.ready();
+    const first = store.sync();
+    await vi.waitFor(() => {
+      expect(pulling).toBe(true);
+    });
+    // A later check finds the sign-in expired.
+    await store.sync();
+    expect(asked).toBe(3);
+    expect(getConnection()).toBe("session");
+    // The older pull then succeeds: its state is saved, but the expired session stays reported.
+    open();
+    await first;
+    expect(getConnection()).toBe("session");
+  });
 });
