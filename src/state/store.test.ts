@@ -1722,28 +1722,63 @@ describe("per-account state", () => {
     expect(scopeIn(shared)).toBe(MIRA);
   });
 
-  it("saves no edit for the shown account when another tab switched accounts just before it", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  it("binds an edit to the account another tab saved even before its storage event arrives", async () => {
     const storage = memoryStorage();
     const fake = server({ scope: MIRA });
+    let who: Identity = "owner";
     const store = new SyncStore({
       fetch: fake.fetch,
       storage,
       newId,
       withLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    // Mira signs in and another tab confirms her; this tab still shows the owner when the edit is made.
+    who = MIRA;
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other" }));
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(fake.covers.get(MIRA)?.get("novel")).toBe("vol2");
+    });
+    expect(storage.getItem("novel-reader:sync") ?? "").not.toContain("vol2");
+  });
+
+  it("drops an edit when another tab switches away and back before it is saved", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const storage = memoryStorage();
+    // State-lock tasks wait while `hold` is set, as when another tab holds the lock.
+    let hold = false;
+    const queued: (() => void)[] = [];
+    const heldLock = <T>(name: string, task: () => Promise<T>) =>
+      hold && name === "novel-reader:state"
+        ? new Promise<T>((resolve, reject) => {
+            queued.push(() => {
+              task().then(resolve, reject);
+            });
+          })
+        : task();
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock: heldLock,
       identify: () => Promise.resolve("owner"),
     });
     await store.ready();
-    // Another tab confirms Mira; this tab, still showing the owner, gets an edit before the storage event.
-    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other" }));
+    hold = true;
     store.setCover("novel", "vol2");
-    await Promise.resolve();
-    // Whose edit it was can't be told: it is saved for neither account.
+    // Before the edit is saved another tab confirms Mira, then the owner again with a new record.
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other-1" }));
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: "owner", id: "other-2" }));
+    hold = false;
+    for (const run of queued.splice(0)) run();
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalledWith("Dropped changes made while another tab was switching accounts", [
+        expect.objectContaining({ cover: "vol2" }),
+      ]);
+    });
     expect(storage.getItem("novel-reader:sync") ?? "").not.toContain("vol2");
-    expect(storage.getItem(`novel-reader:sync:${MIRA}`) ?? "").not.toContain("vol2");
-    expect(warn).toHaveBeenCalledWith("Dropped changes made while another tab was switching accounts", [
-      expect.objectContaining({ cover: "vol2" }),
-    ]);
     warn.mockRestore();
   });
 });
