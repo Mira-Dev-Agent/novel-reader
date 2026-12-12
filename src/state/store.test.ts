@@ -937,11 +937,45 @@ describe("per-account state", () => {
     who = MIRA;
     signedIn.scope = MIRA;
     (store as unknown as { fetchImpl: typeof fetch }).fetchImpl = fake.fetch;
-    await store.wake();
+    // The next sync asks again within the same renewal.
+    await store.sync();
     await vi.waitFor(() => {
       expect(fake.covers.get(MIRA)?.get("other")).toBe("vol9");
     });
     expect(fake.covers.get(MIRA)?.get("novel")).toBeUndefined();
+  });
+
+  it("after a renewal shows no earlier account's unsaved change, and stays unsettled while denial blocks", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const shared = memoryStorage();
+    let full = false;
+    const storage = {
+      getItem: (key: string) => shared.getItem(key),
+      setItem: (key: string, value: string) => {
+        if (full) throw new Error("quota");
+        shared.setItem(key, value);
+      },
+    };
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve(null),
+    });
+    await store.ready();
+    full = true;
+    store.setCover("novel", "vol1");
+    await Promise.resolve();
+    expect(store.getView().covers).toEqual({ novel: "vol1" });
+    const blocked = new Denial(memoryDenialBackend({ generation: 1, denied: true }));
+    await blocked.ready();
+    setDenial(blocked);
+    await store.wake();
+    // The owner's unsaved change isn't shown to whoever renewed, and a blocked sync doesn't settle the account.
+    expect(store.getView().settled).toBe(false);
+    expect(store.getView().covers).toEqual({});
+    warn.mockRestore();
   });
 
   it("neither saves nor acknowledges an answer that doesn't name the requested scope", async () => {

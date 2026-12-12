@@ -159,16 +159,22 @@ export interface StoreOptions {
   withLock?: <T>(name: string, task: () => Promise<T>) => Promise<T>;
   /** Deadline for each push and pull; `SYNC_TIMEOUT_MS` by default. */
   timeoutMs?: number;
-  /** The signed-in account's scope, or null when it can't be told; asks `/api/me` by default. */
-  identify?: () => Promise<string | null>;
+  /**
+   * The signed-in account's scope, null when it can't be told, or a failure for the store to report (only
+   * if the answer is still current); asks `/api/me` by default.
+   */
+  identify?: () => Promise<Identity>;
 }
 
+/** An account check's outcome: a scope, nothing known, or a failure to report like a sync request's. */
+export type Identity = string | null | { failure: "session" | "denied" | "offline" | "online" };
+
 /**
- * Asks `/api/me` for the signed-in account's scope. Null when it can't be told: offline, an expired sign-in or
- * a denial (each reported the way sync requests report them), or a 200 without the header, which comes from a
- * Worker that doesn't name scopes and so can't confirm whose state to show.
+ * Asks `/api/me` for the signed-in account's scope. Otherwise it returns what went wrong (offline, an expired
+ * sign-in, a denial, or an answer that names no scope, as from a Worker that doesn't name scopes), which the
+ * store reports only if the check is still current.
  */
-async function identifyScope(): Promise<string | null> {
+async function identifyScope(): Promise<Identity> {
   try {
     const answer = await withDeadline(SYNC_TIMEOUT_MS, undefined, async (signal) => {
       const response = await fetch(PROBE_PATH, {
@@ -181,13 +187,11 @@ async function identifyScope(): Promise<string | null> {
       const refusal = await refusalOf(response);
       return { refusal, ok: response.status === 200, scope: response.headers.get(SYNC_SCOPE_HEADER) };
     });
-    if (answer.refusal === "session") reportConnection("session");
-    else if (answer.refusal === "denied") void getDenial().reportDenied();
-    else reportConnection("online");
-    return answer.ok && answer.refusal === null ? answer.scope : null;
+    if (answer.refusal === "session" || answer.refusal === "denied") return { failure: answer.refusal };
+    if (answer.ok && answer.refusal === null && answer.scope) return answer.scope;
+    return { failure: "online" };
   } catch (error) {
-    if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
-    return null;
+    return isNetworkFailure(error) || error instanceof DeadlineError ? { failure: "offline" } : null;
   }
 }
 
@@ -214,14 +218,14 @@ export class SyncStore {
   private switchBudget = MAX_SWITCHES;
   /** The `/api/me` check running now, shared by callers. */
   private identifying: Promise<void> | null = null;
-  private readonly identify: () => Promise<string | null>;
+  private readonly identify: () => Promise<Identity>;
   /**
    * Changes made in this tab that aren't saved yet: waiting for the state lock, or kept after a failed save
    * until a save works. Each carries the scope it was made under, or null when it was made while the account
    * wasn't known (it is bound to the account once that is known). Those for the shown scope, and unbound
    * ones, are shown on top of the saved state.
    */
-  private pending: { m: Mutation; scope: string | null }[] = [];
+  private pending: { m: Mutation; scope: string | null; generation: number }[] = [];
   /** Counts renewals; answers to checks and requests started before the latest one are ignored. */
   private generation = 0;
   /** After a renewal, until a response names the signed-in account: nothing saved is shown or bound. */
@@ -310,7 +314,8 @@ export class SyncStore {
   private add(mutations: Mutation[]): void {
     const now = Date.now();
     const scope = this.resolved ? this.scope : null;
-    this.pending.push(...mutations.map((m) => ({ m: { ...m, at: m.at ?? now }, scope })));
+    const generation = this.generation;
+    this.pending.push(...mutations.map((m) => ({ m: { ...m, at: m.at ?? now }, scope, generation })));
     this.refresh();
     void this.savePending().then(() => this.sync());
   }
@@ -327,7 +332,10 @@ export class SyncStore {
       const waiting: typeof this.pending = [];
       const byScope = new Map<string, Mutation[]>();
       for (const entry of this.pending) {
-        const scope = entry.scope ?? (this.resolved ? this.scope : null);
+        // Unbound changes are bound by `confirm`; only an assumed (never renewed) start binds them here.
+        const scope =
+          entry.scope ??
+          (this.resolved && !this.renewing && entry.generation === this.generation ? this.scope : null);
         if (scope === null) waiting.push(entry);
         else byScope.set(scope, [...(byScope.get(scope) ?? []), entry.m]);
       }
@@ -338,7 +346,7 @@ export class SyncStore {
             saved.outbox.push(...batch);
           }, scope)
         )
-          failed.push(...batch.map((m) => ({ m, scope })));
+          failed.push(...batch.map((m) => ({ m, scope, generation: this.generation })));
       this.pending = [...failed, ...waiting, ...this.pending];
       if (failed.length) this.refresh();
       return Promise.resolve();
@@ -391,9 +399,14 @@ export class SyncStore {
     if (this.resolved && !this.needsCheck) return Promise.resolve();
     const generation = this.generation;
     this.identifying ??= this.identify()
-      .then((scope) => {
+      .then((identity) => {
         // A check started before a renewal says nothing about the account signed in now.
         if (generation !== this.generation) return;
+        const scope = typeof identity === "string" ? identity : null;
+        if (identity !== null && typeof identity === "object") {
+          if (identity.failure === "denied") void getDenial().reportDenied();
+          else reportConnection(identity.failure);
+        }
         if (scope) this.confirm(scope);
         // Without an answer the last confirmed account is assumed at start, but never after a renewal.
         else if (!this.renewing) this.resolved = true;
@@ -407,6 +420,11 @@ export class SyncStore {
 
   /** A response named the signed-in account: show and bind to it from now on. */
   private confirm(scope: string): void {
+    // Changes made in this generation while the account wasn't known are this account's, bound at once so a
+    // later switch can't carry them elsewhere. Unbound changes from an earlier, never-confirmed generation
+    // stay unbound.
+    for (const entry of this.pending)
+      if (entry.scope === null && entry.generation === this.generation) entry.scope = scope;
     this.switchScope(scope);
     this.needsCheck = false;
     this.renewing = false;
@@ -458,7 +476,12 @@ export class SyncStore {
 
   /** Recomputes the view from the saved state (also called when another tab changed it). */
   refresh(saved: Saved = this.load()): void {
-    const shown = this.pending.filter((p) => p.scope === null || p.scope === this.scope).map((p) => p.m);
+    // Unsettled, only this generation's unbound changes show; nothing bound to an account does.
+    const current = (p: (typeof this.pending)[number]) =>
+      p.scope === null && p.generation === this.generation;
+    const shown = this.pending
+      .filter((p) => current(p) || (this.resolved && p.scope === this.scope))
+      .map((p) => p.m);
     this.view = { ...compute(this.resolved ? saved : empty(), shown), settled: this.resolved };
     for (const listener of this.listeners) listener();
   }
@@ -472,7 +495,7 @@ export class SyncStore {
     await denial.ready();
     // While denied no request goes out, the account check included: the last confirmed account is assumed.
     if (!denial.isBlocked()) await this.resolve();
-    else if (!this.resolved) {
+    else if (!this.resolved && !this.renewing) {
       this.resolved = true;
       this.refresh();
     }
@@ -579,11 +602,13 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
+      if (generation === this.generation && (isNetworkFailure(error) || error instanceof DeadlineError))
+        reportConnection("offline");
       return "retry";
     }
-    if (!this.report(answer, seen)) return "retry";
+    // An answer to a request from before a renewal is about the earlier sign-in: neither reported nor used.
     if (generation !== this.generation) return "retry";
+    if (!this.report(answer, seen)) return "retry";
     if (this.scopeChanged(answer)) return "switched";
     // Accepted only when the answer is for the scope the change was sent for, which also names the account.
     if (answer.ok && answer.scope === scope) {
@@ -636,11 +661,12 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
+      if (generation === this.generation && (isNetworkFailure(error) || error instanceof DeadlineError))
+        reportConnection("offline");
       return null;
     }
-    if (!this.report(answer, seen)) return null;
     if (generation !== this.generation) return null;
+    if (!this.report(answer, seen)) return null;
     if (this.scopeChanged(answer)) return "switched";
     // A state for a scope other than the one asked for is never saved under this scope's key.
     if (!answer.ok || answer.scope !== scope) return null;
