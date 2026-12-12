@@ -306,12 +306,15 @@ export class SyncStore {
   private view: View;
   private readonly listeners = new Set<() => void>();
   /**
-   * Chapters marked unread by hand during this session (`slug/id`); automatic read marks skip them. Each
-   * keeps the account its unread change was bound to, or null with the generation while the account wasn't
-   * known (bound with the change by `confirm`), so a switch to another account drops only other accounts'
-   * marks (`pruneMarks`).
+   * Chapters marked unread by hand during this session (`slug/id`), each with the id of its unread change
+   * and, once that change is saved, the account it was saved for. A mark protects the chapter from automatic
+   * read marks only for the account its change belongs to (`protects`): while the change is pending its
+   * binding is read from the pending entry, so the mark follows it through confirmation, and it is removed
+   * when the change is dropped.
    */
-  private readonly keptUnread = new Map<string, { scope: string | null; generation: number }>();
+  private readonly keptUnread = new Map<string, { id: string; scope: string | null }>();
+  /** Automatic read marks asked for while the account wasn't known; decided once it is (`runDeferred`). */
+  private readonly deferredAuto = new Set<string>();
   private readonly fetchImpl: typeof fetch;
   /** Storage shared with other tabs, or null when there is none. */
   private readonly storage: KeyValueStorage | null;
@@ -372,20 +375,22 @@ export class SyncStore {
    * here: this device's view may be out of date, and the hand-made change should win.
    */
   setRead(slug: string, ids: readonly string[], state: ReadState): void {
-    // Followed before the session's hand-made marks change, since following another account clears them.
+    // Another tab's saved confirmation is followed first, so the change is bound to the right account.
     this.catchUp();
-    for (const id of ids) {
-      if (state === "unread")
-        this.keptUnread.set(`${slug}/${id}`, {
-          scope: this.resolved ? this.scope : null,
-          generation: this.generation,
-        });
-      else this.keptUnread.delete(`${slug}/${id}`);
-    }
     const batches: Mutation[] = [];
     for (let start = 0; start < ids.length; start += MAX_BATCH) {
-      const changes = ids.slice(start, start + MAX_BATCH).map((id) => ({ id, state }));
-      batches.push({ kind: "read", id: this.newId(), slug, changes });
+      const chunk = ids.slice(start, start + MAX_BATCH);
+      const batch: Mutation = {
+        kind: "read",
+        id: this.newId(),
+        slug,
+        changes: chunk.map((id) => ({ id, state })),
+      };
+      batches.push(batch);
+      for (const id of chunk) {
+        if (state === "unread") this.keptUnread.set(`${slug}/${id}`, { id: batch.id, scope: null });
+        else this.keptUnread.delete(`${slug}/${id}`);
+      }
     }
     if (batches.length) this.add(batches);
   }
@@ -394,13 +399,12 @@ export class SyncStore {
   autoMarkRead(slug: string, id: string): void {
     // Another tab's saved confirmation is followed first, so the checks below look at the right account.
     this.catchUp();
-    const mark = this.keptUnread.get(`${slug}/${id}`);
-    const kept =
-      mark !== undefined &&
-      (mark.scope === null
-        ? mark.generation === this.generation
-        : this.resolved && mark.scope === this.scope);
-    if (kept || this.view.read[slug]?.[id] === "read") return;
+    // Whose hand-made marks apply depends on the account, so the decision waits until it is known.
+    if (!this.resolved) {
+      this.deferredAuto.add(`${slug}/${id}`);
+      return;
+    }
+    if (this.protects(`${slug}/${id}`) || this.view.read[slug]?.[id] === "read") return;
     this.queue({ kind: "read", id: this.newId(), slug, changes: [{ id, state: "read" }] });
   }
 
@@ -468,6 +472,7 @@ export class SyncStore {
           "Dropped changes made while another tab was switching accounts",
           ambiguous.map((p) => p.m),
         );
+        this.forgetMarks(new Set(ambiguous.map((p) => p.m.id)));
         this.refresh();
       }
       this.pending = [];
@@ -478,6 +483,7 @@ export class SyncStore {
           }, scope)
         )
           failed.push(...batch.map((m) => ({ m, scope, generation: this.generation })));
+        else this.savedMarks(new Set(batch.map((m) => m.id)), scope);
       this.pending = [...failed, ...waiting, ...this.pending];
       if (failed.length) this.refresh();
       return Promise.resolve();
@@ -551,7 +557,6 @@ export class SyncStore {
     }
     if (next === this.scope) return;
     // Unsaved changes keep the scope they were made under and are saved there, not for this account.
-    this.pruneMarks(next);
     this.scope = next;
     this.refresh();
   }
@@ -620,7 +625,12 @@ export class SyncStore {
     if (scope) this.confirm(scope, order);
     // Without an answer the last confirmed account is assumed at start, only when the server couldn't be
     // reached or the sign-in expired (`mayAssume`), and never after a renewal.
-    else if (!this.renewing && mayAssume(identity) && this.confirmedBefore()) this.resolved = true;
+    else if (!this.renewing && mayAssume(identity) && this.confirmedBefore()) {
+      this.resolved = true;
+      queueMicrotask(() => {
+        this.runDeferred();
+      });
+    }
     this.refresh();
   }
 
@@ -636,15 +646,16 @@ export class SyncStore {
     // later switch can't carry them elsewhere. (Unbound changes of earlier generations were already dropped.)
     for (const entry of this.pending)
       if (entry.scope === null && entry.generation === this.generation) entry.scope = scope;
-    // Hand-made unread marks made meanwhile belong to the same changes, so they are bound with them.
-    for (const mark of this.keptUnread.values())
-      if (mark.scope === null && mark.generation === this.generation) mark.scope = scope;
     this.confirmedAt = Math.max(this.confirmedAt, order);
     this.switchScope(scope);
     this.needsCheck = false;
     this.renewing = false;
     this.resolved = true;
     this.refresh();
+    // Run after the answer's handling (and outside the state lock) once the account is known.
+    queueMicrotask(() => {
+      this.runDeferred();
+    });
   }
 
   /**
@@ -1057,6 +1068,9 @@ export class SyncStore {
         dropped.map((p) => p.m),
       );
     this.pending = this.pending.filter((p) => p.scope !== null);
+    this.forgetMarks(new Set(dropped.map((p) => p.m.id)));
+    // Automatic read marks asked for under the earlier sign-in aren't applied to whoever is signed in now.
+    this.deferredAuto.clear();
   }
 
   /** Follows another tab's change to the saved state; `key` is the changed key, null when all were cleared. */
@@ -1085,13 +1099,41 @@ export class SyncStore {
   }
 
   /**
-   * Keeps only the hand-made unread marks of `next` and those of the current generation not yet bound;
-   * marks bound to another account, and unbound ones of an ended generation, no longer apply.
+   * Whether chapter `key` has a hand-made unread mark for the shown account. A pending change's binding is
+   * read from its entry: unbound (this generation) counts as the account being confirmed now, a provisional
+   * one whose saved record changed doesn't count (it will be dropped). A saved change counts for the account
+   * it was saved for.
    */
-  private pruneMarks(next: string): void {
-    for (const [key, mark] of this.keptUnread)
-      if (mark.scope === null ? mark.generation !== this.generation : mark.scope !== next)
-        this.keptUnread.delete(key);
+  private protects(key: string): boolean {
+    const mark = this.keptUnread.get(key);
+    if (!mark) return false;
+    const entry = this.pending.find((p) => p.m.id === mark.id);
+    if (!entry) return mark.scope !== null && mark.scope === this.scope;
+    if (entry.scope === null) return entry.generation === this.generation;
+    if (entry.provisional && this.storage !== null && entry.seen !== (this.knownStored?.id ?? null))
+      return false;
+    return entry.scope === this.scope;
+  }
+
+  /** Records the account the changes `ids` were saved for, on their hand-made marks. */
+  private savedMarks(ids: ReadonlySet<string>, scope: string): void {
+    for (const mark of this.keptUnread.values()) if (ids.has(mark.id)) mark.scope = scope;
+  }
+
+  /** Removes the hand-made marks whose changes `ids` were dropped. */
+  private forgetMarks(ids: ReadonlySet<string>): void {
+    for (const [key, mark] of this.keptUnread) if (ids.has(mark.id)) this.keptUnread.delete(key);
+  }
+
+  /** Decides the automatic read marks deferred while the account wasn't known, now that it is. */
+  private runDeferred(): void {
+    if (!this.resolved || !this.deferredAuto.size) return;
+    const keys = [...this.deferredAuto];
+    this.deferredAuto.clear();
+    for (const key of keys) {
+      const cut = key.indexOf("/");
+      this.autoMarkRead(key.slice(0, cut), key.slice(cut + 1));
+    }
   }
 
   /**
@@ -1105,7 +1147,6 @@ export class SyncStore {
     // Provisionally bound changes are left to `savePending`, which keeps them only if the saved record is
     // still the one they were made under.
     this.supersede();
-    this.pruneMarks(next);
     this.scope = next;
     if (!this.renewing) this.resolved = true;
     this.needsCheck = true;

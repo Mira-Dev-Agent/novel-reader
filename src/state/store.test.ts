@@ -1958,4 +1958,115 @@ describe("per-account state", () => {
     store.autoMarkRead("novel", "c1");
     expect(store.getView().read).toEqual({ novel: { c1: "unread" } });
   });
+
+  /** Whether `key`'s saved state queues a read mark (state "read") for some chapter. */
+  const queuesRead = (raw: string | null) => (raw ?? "").includes('"state":"read"');
+
+  it("doesn't let the owner's unread mark suppress Mira's automatic read mark", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      "novel-reader:sync",
+      JSON.stringify({ v: 1, snapshot: emptyState, acked: [], outbox: [] }),
+    );
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () =>
+        new Promise<Identity>((resolve) => {
+          asked += 1;
+          if (asked === 1) release = resolve;
+          else resolve(MIRA);
+        }),
+    });
+    const ready = store.ready();
+    store.setRead("novel", ["c1"], "unread");
+    // Offline: the owner, confirmed here before, is assumed and the mark is saved for the owner.
+    release({ failure: "offline" });
+    await ready;
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync") ?? "").toContain("unread");
+    // A later check names Mira; her automatic read mark isn't blocked by the owner's choice.
+    await vi.waitFor(() => {
+      expect(scopeIn(storage)).toBe(MIRA);
+    });
+    store.autoMarkRead("novel", "c1");
+    await Promise.resolve();
+    expect(queuesRead(storage.getItem(`novel-reader:sync:${MIRA}`))).toBe(true);
+  });
+
+  it("decides an automatic read mark after a renewal names the account", async () => {
+    const storage = memoryStorage();
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () =>
+        new Promise<Identity>((resolve) => {
+          asked += 1;
+          if (asked === 2) release = resolve;
+          else resolve("owner");
+        }),
+    });
+    await store.ready();
+    store.setRead("novel", ["c1"], "unread");
+    const woke = store.wake();
+    // The chapter end is reached while the renewal's check is pending, then the owner is confirmed.
+    store.autoMarkRead("novel", "c1");
+    await vi.waitFor(() => {
+      expect(asked).toBe(2);
+    });
+    release("owner");
+    await woke;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(queuesRead(storage.getItem("novel-reader:sync"))).toBe(false);
+    expect(store.getView().read).toEqual({ novel: { c1: "unread" } });
+  });
+
+  it("drops an unread mark's protection with its change when another tab switched away and back", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const storage = memoryStorage();
+    let hold = false;
+    const queued: (() => void)[] = [];
+    const heldLock = <T>(name: string, task: () => Promise<T>) =>
+      hold && name === "novel-reader:state"
+        ? new Promise<T>((resolve, reject) => {
+            queued.push(() => {
+              task().then(resolve, reject);
+            });
+          })
+        : task();
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock: heldLock,
+      identify: () => Promise.resolve("owner"),
+    });
+    await store.ready();
+    hold = true;
+    store.setRead("novel", ["c1"], "unread");
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other-1" }));
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: "owner", id: "other-2" }));
+    hold = false;
+    for (const run of queued.splice(0)) run();
+    await vi.waitFor(() => {
+      expect(warn).toHaveBeenCalled();
+    });
+    // The unread change was dropped, so the chapter end marks it read as usual.
+    await vi.waitFor(() => {
+      expect(store.getView().settled).toBe(true);
+    });
+    store.autoMarkRead("novel", "c1");
+    await vi.waitFor(() => {
+      expect(queuesRead(storage.getItem("novel-reader:sync"))).toBe(true);
+    });
+    warn.mockRestore();
+  });
 });
