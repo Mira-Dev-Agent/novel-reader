@@ -84,7 +84,6 @@ export class SyncStore extends SyncCore<SyncState, Mutation, View> {
         emptyState: () => ({ settings: null, covers: [], current: [], read: [] }),
         parseState: (raw) => {
           const parsed = SyncState.safeParse(raw);
-          if (!parsed.success) console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
           return parsed.success ? parsed.data : null;
         },
         parseChange: (raw) => {
