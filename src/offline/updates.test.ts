@@ -28,6 +28,17 @@ describe("requireUpdate without a service worker", () => {
     expect(reload).toHaveBeenCalledTimes(1);
   });
 
+  it("holds a forced reload while changes exist only in this page", async () => {
+    const { holdForcedReloadWhile, requireUpdate } = await import("@/src/offline/updates.ts");
+    let unsaved = true;
+    holdForcedReloadWhile(() => unsaved);
+    requireUpdate();
+    expect(reload).not.toHaveBeenCalled();
+    unsaved = false;
+    requireUpdate();
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
   it("tries again on a later refusal once the spacing has passed", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
     const { requireUpdate } = await import("@/src/offline/updates.ts");

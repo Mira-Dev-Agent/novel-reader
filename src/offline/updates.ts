@@ -29,7 +29,8 @@ const FORCED_RELOAD_INTERVAL_MS = 10 * 60 * 1000;
 
 let ready = false;
 let waiting: ServiceWorker | null = null;
-let requested = false;
+/** A build switch in progress: the waiting worker was told to take over; `forced` when requireUpdate started it. */
+let takeover: { forced: boolean } | null = null;
 let forced = false;
 let checking = false;
 let registered: Promise<ServiceWorkerRegistration> | null = null;
@@ -39,7 +40,24 @@ function setReady(): void {
   if (ready) return;
   ready = true;
   for (const listener of listeners) listener();
-  if (forced) applyUpdate();
+  if (forced) startUpdate(true);
+}
+
+let unsaved: () => boolean = () => false;
+
+/**
+ * Registers the check for changes that exist only in this page. Reloads that `requireUpdate` starts wait while
+ * it returns true (the next refusal asks again); the reader's own Reload doesn't.
+ */
+export function holdForcedReloadWhile(check: () => boolean): void {
+  unsaved = check;
+}
+
+/** Reloads, unless a forced reload would lose unsaved changes; true when it reloaded. */
+function reload(forcedCall: boolean): boolean {
+  if (forcedCall && unsaved()) return false;
+  location.reload();
+  return true;
 }
 
 /** Starts the service worker. Safe to call once at startup; does nothing without service worker support. */
@@ -50,8 +68,11 @@ export function startServiceWorker(): void {
   let hadController = container.controller !== null;
 
   container.addEventListener("controllerchange", () => {
-    if (requested) {
-      location.reload();
+    if (takeover) {
+      const started = takeover;
+      takeover = null;
+      // The new worker controls the page now; if the reload is held, the page offers Reload like any other.
+      if (!reload(started.forced)) setReady();
       return;
     }
     if (hadController) setReady();
@@ -89,6 +110,8 @@ export function startServiceWorker(): void {
       });
     },
     (error: unknown) => {
+      // requireUpdate falls back to a plain reload without a registration.
+      registered = null;
       console.warn("Service worker registration failed", error);
     },
   );
@@ -96,13 +119,22 @@ export function startServiceWorker(): void {
 
 /** Switches to the waiting build and reloads; with nothing waiting (another page already switched), reloads. */
 export function applyUpdate(): void {
+  startUpdate(false);
+}
+
+function startUpdate(forcedCall: boolean): void {
+  // One switch at a time: a second request while one is in progress would post again and arm another timer.
+  if (takeover) return;
   if (waiting && waiting.state === "installed") {
-    requested = true;
+    if (forcedCall && unsaved()) return;
+    const started = (takeover = { forced: forcedCall });
     waiting.postMessage({ type: SKIP_WAITING });
     setTimeout(() => {
-      location.reload();
+      if (takeover !== started) return;
+      takeover = null;
+      reload(started.forced);
     }, TAKEOVER_TIMEOUT_MS);
-  } else location.reload();
+  } else reload(forcedCall);
 }
 
 /**
@@ -114,7 +146,7 @@ export function applyUpdate(): void {
 export function requireUpdate(): void {
   forced = true;
   if (ready) {
-    applyUpdate();
+    startUpdate(true);
     return;
   }
   if (!registered) {
@@ -139,6 +171,8 @@ export function requireUpdate(): void {
 }
 
 function reloadOnce(): void {
+  // Checked before the spacing is used up, so a held reload doesn't delay the next attempt.
+  if (unsaved()) return;
   try {
     const last = Number(sessionStorage.getItem(FORCED_RELOAD_KEY) ?? 0);
     if (Date.now() - last < FORCED_RELOAD_INTERVAL_MS) return;

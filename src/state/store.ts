@@ -64,7 +64,7 @@ import {
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
 import { APP_VERSION } from "@/src/lib/version.ts";
-import { requireUpdate } from "@/src/offline/updates.ts";
+import { holdForcedReloadWhile, requireUpdate } from "@/src/offline/updates.ts";
 import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
 import { getDenial, type DenialStamp } from "@/src/state/denial.ts";
 
@@ -194,6 +194,7 @@ export class SyncStore {
     this.timeoutMs = options.timeoutMs ?? SYNC_TIMEOUT_MS;
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
     this.onUpdateRequired = options.onUpdateRequired ?? requireUpdate;
+    if (!options.onUpdateRequired) holdForcedReloadWhile(() => this.hasUnsaved());
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.withLock = options.withLock ?? webLock;
@@ -559,13 +560,17 @@ export class SyncStore {
   /**
    * Whether the Worker refused this app version as too old (426). The change stays queued; the update hook
    * switches to the current build, which sends it again after the reload. A reload would lose changes that
-   * exist only in this page (pending after a failed save, or everything when there is no storage), so the hook
-   * waits until they are saved; the next refusal after that asks again.
+   * exist only in this page, so the hook waits until they are saved; the next refusal after that asks again.
    */
   private outdated(answer: Answer): boolean {
     if (answer.status !== 426) return false;
-    if (this.storage && !this.pending.length) this.onUpdateRequired();
+    if (!this.hasUnsaved()) this.onUpdateRequired();
     return true;
+  }
+
+  /** Whether changes exist only in this page: pending after a failed save, or queued without storage. */
+  private hasUnsaved(): boolean {
+    return this.pending.length > 0 || (!this.storage && this.memory.outbox.length > 0);
   }
 
   /**

@@ -1021,6 +1021,26 @@ describe("app version", () => {
   });
 });
 
+describe("app version without storage", () => {
+  const refusing = (() =>
+    Promise.resolve(Response.json({ error: "update_required" }, { status: 426 }))) as typeof fetch;
+
+  it("asks for the current build when nothing is queued", async () => {
+    const onUpdateRequired = vi.fn();
+    const store = new SyncStore({ fetch: refusing, storage: null, newId, withLock, onUpdateRequired });
+    await store.sync();
+    expect(onUpdateRequired).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't, while a change is queued only in memory", async () => {
+    const onUpdateRequired = vi.fn();
+    const store = new SyncStore({ fetch: refusing, storage: null, newId, withLock, onUpdateRequired });
+    store.setCover("novel", "vol2");
+    await store.sync();
+    expect(onUpdateRequired).not.toHaveBeenCalled();
+  });
+});
+
 const emptySnapshot: SyncState = { settings: null, covers: [], current: [], read: [] };
 const outboxOf = (storage: { getItem: (key: string) => string | null }) =>
   (JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] }).outbox;
