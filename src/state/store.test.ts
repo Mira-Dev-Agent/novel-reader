@@ -1168,4 +1168,132 @@ describe("per-account state", () => {
     expect(fake.covers.get("owner")?.get("novel")).toBeUndefined();
     warn.mockRestore();
   });
+
+  it("ignores an account check sent before a scope refusal named the signed-in account", async () => {
+    const storage = memoryStorage();
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked <= 2) resolve({ failure: "offline" });
+        else release = resolve;
+      });
+    const fake = server({ scope: MIRA });
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let first = true;
+    const fetchImpl = async (path: string, init?: RequestInit) => {
+      if (first) {
+        first = false;
+        await gate;
+      }
+      return fake.fetch(path, init);
+    };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      identify,
+    });
+    await store.ready();
+    // The owner is assumed offline; a queued change is being sent while a second sync asks for the account.
+    store.setCover("novel", "vol1");
+    await vi.waitFor(() => {
+      expect(first).toBe(false);
+    });
+    void store.sync();
+    await vi.waitFor(() => {
+      expect(asked).toBe(3);
+    });
+    // The send is refused with 409 naming Mira, so the store switches to Mira's state.
+    open();
+    await vi.waitFor(() => {
+      expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    });
+    // The check sent before that answers "owner" late; it doesn't switch back.
+    release("owner");
+    await Promise.resolve();
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    store.setCover("other", "vol2");
+    await vi.waitFor(() => {
+      expect(fake.covers.get(MIRA)?.get("other")).toBe("vol2");
+    });
+    expect(storage.getItem("novel-reader:sync")).not.toContain("vol2");
+  });
+
+  it("shows nothing saved while an unreadable denial record blocks the account check", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const backend = memoryDenialBackend();
+    const unreadable = new Denial({ ...backend, getDenial: () => Promise.reject(new Error("unreadable")) });
+    await unreadable.ready();
+    setDenial(unreadable);
+    expect(unreadable.isBlocked()).toBe(true);
+    const storage = memoryStorage();
+    storage.setItem(
+      "novel-reader:sync",
+      JSON.stringify({
+        v: 1,
+        snapshot: { ...emptyState, covers: [{ slug: "novel", cover: "vol1", updatedAt: 1 }] },
+        acked: [],
+        outbox: [],
+      }),
+    );
+    const identify = vi.fn(() => Promise.resolve<Identity>("owner"));
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify,
+    });
+    await store.sync();
+    expect(identify).not.toHaveBeenCalled();
+    expect(store.getView().settled).toBe(false);
+    expect(store.getView().covers).toEqual({});
+    store.setCover("other", "vol2");
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync")).not.toContain("vol2");
+    vi.mocked(console.warn).mockRestore();
+  });
+
+  it("stops showing an account when another tab removes the saved scope", async () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        data.set(key, value);
+      },
+    };
+    data.set(
+      "novel-reader:sync",
+      JSON.stringify({
+        v: 1,
+        snapshot: { ...emptyState, covers: [{ slug: "novel", cover: "vol1", updatedAt: 1 }] },
+        acked: [],
+        outbox: [],
+      }),
+    );
+    let who: Identity = MIRA;
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    // The key is removed elsewhere: the owner's saved state isn't shown in its place.
+    who = { failure: "offline" };
+    data.delete("novel-reader:sync-scope");
+    otherTab(store);
+    await Promise.resolve();
+    expect(store.getView().settled).toBe(false);
+    expect(store.getView().covers).toEqual({});
+  });
 });

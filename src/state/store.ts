@@ -391,10 +391,15 @@ export class SyncStore {
 
   /** The scope saved by this or another tab; the owner's when none is saved yet. */
   private savedScope(): string {
+    return this.storedScope() ?? OWNER_SCOPE;
+  }
+
+  /** The scope saved by this or another tab, or null when none is saved or it can't be read. */
+  private storedScope(): string | null {
     try {
-      return this.storage?.getItem(SCOPE_KEY) || OWNER_SCOPE;
+      return this.storage?.getItem(SCOPE_KEY) || null;
     } catch {
-      return OWNER_SCOPE;
+      return null;
     }
   }
 
@@ -449,6 +454,12 @@ export class SyncStore {
     // later switch can't carry them elsewhere. (Unbound changes of earlier generations were already dropped.)
     for (const entry of this.pending)
       if (entry.scope === null && entry.generation === this.generation) entry.scope = scope;
+    // A live response settles the account, so an account check still running (sent earlier, possibly with
+    // an earlier sign-in's cookie) must not override it: a new generation ignores that check's answer. The
+    // request that brought this response has already been answered, and every request after it is sent
+    // in the new generation, so nothing current is lost.
+    this.generation += 1;
+    this.identifying = null;
     this.switchScope(scope);
     this.needsCheck = false;
     this.renewing = false;
@@ -517,12 +528,10 @@ export class SyncStore {
   async sync(): Promise<void> {
     const denial = getDenial();
     await denial.ready();
-    // While denied no request goes out, the account check included: the last confirmed account is assumed.
+    // While denied, or while the denial record is unknown, no request goes out, the account check included.
+    // The account then stays as it is: an unknown account stays unknown (nothing saved is shown), because
+    // a blocked check says nothing about who is signed in.
     if (!denial.isBlocked()) await this.resolve();
-    else if (!this.resolved && !this.renewing) {
-      this.resolved = true;
-      this.refresh();
-    }
     // Changes a failed save left pending are saved first, whatever the network is doing, even while an
     // earlier sync is still waiting on a request.
     await this.savePending();
@@ -780,9 +789,15 @@ export class SyncStore {
 
   /** Follows another tab's change to the saved state; `key` is the changed key, null when all were cleared. */
   private storageChanged(key: string | null): void {
-    // Another tab switched accounts: this one follows (see `follow`).
     if (key === SCOPE_KEY || key === null) {
-      const saved = this.savedScope();
+      const saved = this.storedScope();
+      // The saved scope was removed (or can't be read): nobody confirmed an account, so this tab no longer
+      // knows whose state it shows and asks again, showing nothing saved meanwhile, as after a renewal.
+      if (saved === null) {
+        void this.wake();
+        return;
+      }
+      // Another tab switched accounts: this one follows (see `follow`).
       if (saved !== this.scope) {
         this.follow(saved);
         return;
