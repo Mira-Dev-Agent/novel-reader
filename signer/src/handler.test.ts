@@ -415,24 +415,27 @@ describe("assertion", () => {
     expect(body).toEqual({ error: "unavailable" });
   });
 
-  it("refreshes for an unknown key ID at most once a minute", async () => {
+  it("refreshes for an unknown key ID at most once a minute, answering unavailable in between", async () => {
     expect((await call(await event())).status).toBe(200);
     expect(certs).toHaveBeenCalledTimes(1);
     const unknown = await token(goodClaims(), "k9");
-    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
-    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
-    expect(certs).toHaveBeenCalledTimes(1);
-    clock += 60_000;
+    // The first unknown key ID refreshes at once; the team doesn't have it.
     expect((await call(await event({ assertion: unknown }))).status).toBe(401);
     expect(certs).toHaveBeenCalledTimes(2);
+    // Within the minute no further fetch: retried later, not refused as unauthenticated.
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(2);
+    clock += 60_000;
+    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
+    expect(certs).toHaveBeenCalledTimes(3);
   });
 
-  it("picks up a rotated Access key after the rate limit", async () => {
+  it("picks up a key Access starts using right after the last fetch", async () => {
     expect((await call(await event())).status).toBe(200);
     certs.mockImplementation(() =>
       Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k2", alg: "RS256" }] })),
     );
-    clock += 60_000;
+    clock += 1000;
     expect((await call(await event({ assertion: await token(goodClaims(), "k2") }))).status).toBe(200);
   });
 
