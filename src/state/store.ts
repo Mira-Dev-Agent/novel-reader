@@ -152,6 +152,21 @@ interface Answer {
 }
 type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
 
+/** A change made in this tab and not saved yet (see `SyncStore.pending`). */
+interface Pending {
+  m: Mutation;
+  /** The account the change is for; null while the account isn't known. */
+  scope: string | null;
+  /** The generation it was made in. */
+  generation: number;
+  /**
+   * Bound to the shown account when it was made, but not yet checked against the shared saved scope under
+   * the state lock (`savePending`). Another tab may have confirmed a different account just before, with
+   * the storage event not yet delivered here, so until that check the binding is only provisional.
+   */
+  provisional?: boolean;
+}
+
 /**
  * The shared saved scope: the account plus an id unique to each write, so a tab can tell that another tab
  * confirmed an account since it last looked even when the account is the same as before (a switch away and
@@ -259,7 +274,7 @@ export class SyncStore {
    * wasn't known (it is bound to the account once that is known, or dropped if the sign-in changes first). Those for the shown scope, and unbound
    * ones, are shown on top of the saved state.
    */
-  private pending: { m: Mutation; scope: string | null; generation: number }[] = [];
+  private pending: Pending[] = [];
   /**
    * Counts identity transitions: sign-in renewals (`wake`) and account switches seen from another tab
    * (`follow`). Checks and requests started before the latest one belong to an earlier sign-in, so their
@@ -369,7 +384,14 @@ export class SyncStore {
     const now = Date.now();
     const scope = this.resolved ? this.scope : null;
     const generation = this.generation;
-    this.pending.push(...mutations.map((m) => ({ m: { ...m, at: m.at ?? now }, scope, generation })));
+    this.pending.push(
+      ...mutations.map((m) => ({
+        m: { ...m, at: m.at ?? now },
+        scope,
+        generation,
+        provisional: scope !== null,
+      })),
+    );
     this.refresh();
     void this.savePending().then(() => this.sync());
   }
@@ -380,6 +402,9 @@ export class SyncStore {
    */
   private savePending(): Promise<void> {
     return this.withLock(STATE_LOCK, () => {
+      // Another tab's confirmation not yet seen here is followed first; that drops provisional changes
+      // (`follow`), so none is saved for the account this tab showed before noticing it.
+      this.catchUp();
       // Read inside the lock: each change goes to the scope it was made under; an unbound one is bound to
       // the shown scope only if the account is known by now, otherwise it waits (it is bound by `confirm`, or
       // dropped by `supersede` if the generation ends first).
@@ -387,6 +412,8 @@ export class SyncStore {
       const waiting: typeof this.pending = [];
       const byScope = new Map<string, Mutation[]>();
       for (const entry of this.pending) {
+        // Checked against the saved scope above: the binding is final from here on.
+        entry.provisional = false;
         // Unbound changes are bound by `confirm`; only an assumed (never renewed) start binds them here.
         const scope =
           entry.scope ??
@@ -555,7 +582,15 @@ export class SyncStore {
    * tab may have confirmed a newer account there) and the view isn't recomputed.
    */
   private observe(scope: string, order: number): void {
-    if (this.needsCheck || !this.resolved || scope !== this.scope) this.confirm(scope, order);
+    // Also confirmed when the saved scope record doesn't name the account (an earlier write failed), so an
+    // ordinary sync repairs it; `confirm` writes it again.
+    if (
+      this.needsCheck ||
+      !this.resolved ||
+      scope !== this.scope ||
+      (this.storage !== null && this.knownStored?.scope !== scope)
+    )
+      this.confirm(scope, order);
     else this.confirmedAt = Math.max(this.confirmedAt, order);
   }
 
@@ -728,13 +763,10 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (
-        this.current(generation, order) &&
-        (isNetworkFailure(error) || error instanceof DeadlineError) &&
-        this.reportable(order)
-      )
-        reportConnection("offline");
-      return "retry";
+      return this.underStateLock(() => {
+        this.failed(error, generation, order);
+        return "retry" as const;
+      });
     }
     const got = answer;
     return this.underStateLock(() => this.pushed(got, scope, generation, order, seen));
@@ -813,13 +845,10 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (
-        this.current(generation, order) &&
-        (isNetworkFailure(error) || error instanceof DeadlineError) &&
-        this.reportable(order)
-      )
-        reportConnection("offline");
-      return null;
+      return this.underStateLock(() => {
+        this.failed(error, generation, order);
+        return null;
+      });
     }
     const got = answer;
     return this.underStateLock(() => this.pulled(got, scope, generation, order, seen));
@@ -878,6 +907,19 @@ export class SyncStore {
       void getDenial().confirmAuthorised(seen);
     }
     return true;
+  }
+
+  /**
+   * Reports a push's or pull's network failure or timeout as offline if it is still current (inside the
+   * state lock, like answers, so another tab's confirmation can't land between the check and the report).
+   */
+  private failed(error: unknown, generation: number, order: number): void {
+    if (
+      this.current(generation, order) &&
+      (isNetworkFailure(error) || error instanceof DeadlineError) &&
+      this.reportable(order)
+    )
+      reportConnection("offline");
   }
 
   /** Whether a request's failure may still be reported: same generation, not sent before the latest confirmation. */
@@ -974,6 +1016,19 @@ export class SyncStore {
    * against the new one. The account is checked again before this tab sends anything.
    */
   private follow(next: string): void {
+    // Changes provisionally bound to another account than the one now saved may have been made after the
+    // other tab's confirmation, by the account it names; whose they are can't be told, so they are dropped
+    // like unbound ones. Those bound to the account the saved record names stay bound: that is the account
+    // confirmed most recently, the same one they were made under.
+    const mismatched = (p: Pending) => p.provisional === true && p.scope !== next;
+    const dropped = this.pending.filter(mismatched);
+    if (dropped.length) {
+      console.warn(
+        "Dropped changes made while another tab was switching accounts",
+        dropped.map((p) => p.m),
+      );
+      this.pending = this.pending.filter((p) => !mismatched(p));
+    }
     this.supersede();
     this.keptUnread.clear();
     this.scope = next;

@@ -1700,8 +1700,10 @@ describe("per-account state", () => {
       },
     };
     let who: Identity = "owner";
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
     const store = new SyncStore({
-      fetch: () => Promise.reject(new TypeError("offline")),
+      fetch: fake.fetch,
       storage,
       newId,
       withLock,
@@ -1710,12 +1712,38 @@ describe("per-account state", () => {
     await store.ready();
     // Mira signs in while storage is full: her scope can't be saved.
     who = MIRA;
+    signedIn.scope = MIRA;
     full = true;
     await store.wake();
     expect(scopeIn(shared)).toBe("owner");
-    // Confirmed again once storage works, it is saved, so an offline start shows Mira's state.
+    // An ordinary successful sync once storage works saves it, so an offline start shows Mira's state.
     full = false;
-    await store.wake();
+    await store.sync();
     expect(scopeIn(shared)).toBe(MIRA);
+  });
+
+  it("saves no edit for the shown account when another tab switched accounts just before it", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const storage = memoryStorage();
+    const fake = server({ scope: MIRA });
+    const store = new SyncStore({
+      fetch: fake.fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve("owner"),
+    });
+    await store.ready();
+    // Another tab confirms Mira; this tab, still showing the owner, gets an edit before the storage event.
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other" }));
+    store.setCover("novel", "vol2");
+    await Promise.resolve();
+    // Whose edit it was can't be told: it is saved for neither account.
+    expect(storage.getItem("novel-reader:sync") ?? "").not.toContain("vol2");
+    expect(storage.getItem(`novel-reader:sync:${MIRA}`) ?? "").not.toContain("vol2");
+    expect(warn).toHaveBeenCalledWith("Dropped changes made while another tab was switching accounts", [
+      expect.objectContaining({ cover: "vol2" }),
+    ]);
+    warn.mockRestore();
   });
 });
