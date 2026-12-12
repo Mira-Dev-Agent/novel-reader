@@ -211,27 +211,16 @@ export function compact(acked: readonly Mutation[]): Mutation[] {
 
 /**
  * Unsent changes reduced like `compact`, for the store's outbox cap. A novel's combined read marks are split into
- * batches of at most `MAX_BATCH` chapters, the most one request may carry. Each batch keeps the id of a different
- * change that contributed to it, the newest for the last batch, because the server applies each id once. There are
- * always enough: every contributing change carried at most `MAX_BATCH` marks, so the combined marks need no more
- * batches than there were changes.
+ * batches of at most `MAX_BATCH` chapters, the most one request may carry. The store gives each combined change a
+ * fresh id.
  */
 export function compactOutbox(outbox: readonly Mutation[]): Mutation[] {
-  const readIds = new Map<string, string[]>();
-  for (const m of outbox) if (m.kind === "read") readIds.set(m.slug, [...(readIds.get(m.slug) ?? []), m.id]);
   return compact(outbox).flatMap((m): Mutation[] => {
     if (m.kind !== "read" || m.changes.length <= MAX_BATCH) return [m];
-    const ids = readIds.get(m.slug) ?? [];
-    const batches: (typeof m.changes)[] = [];
+    const batches: Mutation[] = [];
     for (let start = 0; start < m.changes.length; start += MAX_BATCH)
-      batches.push(m.changes.slice(start, start + MAX_BATCH));
-    const firstId = ids.length - batches.length;
-    return batches.map((changes, i) => ({
-      kind: "read",
-      id: ids[firstId + i] ?? m.id,
-      slug: m.slug,
-      changes,
-    }));
+      batches.push({ ...m, changes: m.changes.slice(start, start + MAX_BATCH) });
+    return batches;
   });
 }
 

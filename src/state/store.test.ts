@@ -493,7 +493,7 @@ describe("compactOutbox", () => {
   const marks = (from: number, to: number, state: "read" | "unread") =>
     Array.from({ length: to - from }, (_, i) => ({ id: `c${String(from + i)}`, state }));
 
-  it("splits a novel's combined read marks into batches the state API accepts, each with its own id", () => {
+  it("splits a novel's combined read marks into batches the state API accepts", () => {
     const result = compactOutbox([
       { kind: "read", id: "r1", slug: "novel", changes: marks(0, 400, "read") },
       { kind: "settings", id: "s1", patch: { theme: "dark" } },
@@ -502,10 +502,10 @@ describe("compactOutbox", () => {
       { kind: "read", id: "o1", slug: "other", changes: marks(0, 2, "read") },
     ]);
     const reads = result.filter((m) => m.kind === "read");
-    expect(reads.map((m) => [m.id, m.slug, m.changes.length])).toEqual([
-      ["r2", "novel", 500],
-      ["r3", "novel", 300],
-      ["o1", "other", 2],
+    expect(reads.map((m) => [m.slug, m.changes.length])).toEqual([
+      ["novel", 500],
+      ["novel", 300],
+      ["other", 2],
     ]);
     const novel = new Map(
       reads.filter((m) => m.slug === "novel").flatMap((m) => m.changes.map((c) => [c.id, c.state])),
