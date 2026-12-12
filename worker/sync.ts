@@ -1,5 +1,5 @@
 /**
- * Sync API: `GET /api/sync` returns the whole reading state; PATCH/PUT/POST requests apply one change each
+ * Sync API: `GET /api/state` returns the whole reading state; PATCH/PUT/POST requests apply one change each
  * (bodies and paths are defined in shared/sync.ts). Requests are validated here and applied by the
  * `ReadingState` Durable Object (state.ts), which skips a change whose mutation id it has already applied.
  */
@@ -9,6 +9,7 @@ import {
   CoverBody,
   CurrentBody,
   ReadBatchBody,
+  LEGACY_SYNC_PATH,
   SYNC_PATH,
   SYNC_SCOPE_HEADER,
   SettingsBody,
@@ -89,8 +90,9 @@ async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | 
 const notAllowed = () => json(405, { error: "method_not_allowed" });
 
 /**
- * Handles `/api/sync` and the paths under it for the signed-in identity's scope; returns null for paths it
- * doesn't own. Every response it gives carries the scope header.
+ * Handles the state API for the signed-in identity's scope: `/api/state` (scope header required) and the
+ * legacy `/api/sync` (owner only); returns null for paths it doesn't own. Every response carries the scope
+ * header.
  */
 export async function handleSync(
   request: Request,
@@ -98,23 +100,24 @@ export async function handleSync(
   state: StateApi,
   scope: StateScope,
 ): Promise<Response | null> {
-  if (path !== SYNC_PATH && !path.startsWith(`${SYNC_PATH}/`)) return null;
-  const response = scopeRefusal(request, scope) ?? (await route(request, path, state));
+  const base = [SYNC_PATH, LEGACY_SYNC_PATH].find((b) => path === b || path.startsWith(`${b}/`));
+  if (!base) return null;
+  const response =
+    scopeRefusal(request, scope, base === LEGACY_SYNC_PATH) ??
+    (await route(request, `${SYNC_PATH}${path.slice(base.length)}`, state));
   response?.headers.set(SYNC_SCOPE_HEADER, scope.id);
   return response;
 }
 
 /**
- * Refuses a request whose expected scope isn't the signed-in one. A request without the header comes from
- * an app version older than per-person state: its reads are answered (they return the signed-in identity's
- * own state), but its changes are accepted only for the owner scope, the only one such a version could have
- * queued changes for.
+ * Refuses a request for a scope other than the signed-in one. On `/api/state` the request must name the
+ * signed-in scope. The legacy path, used by app versions that keep one unscoped copy of the state, serves
+ * only the owner: anyone else is refused with the 403 `forbidden` those versions treat as a denial, so they
+ * neither show nor save another account's state in the copy that belongs to the owner.
  */
-function scopeRefusal(request: Request, scope: StateScope): Response | null {
-  const expected = request.headers.get(SYNC_SCOPE_HEADER);
-  if (expected === null) {
-    if (request.method === "GET" || scope.id === OWNER_SCOPE) return null;
-  } else if (expected === scope.id) return null;
+function scopeRefusal(request: Request, scope: StateScope, legacy: boolean): Response | null {
+  if (legacy) return scope.id === OWNER_SCOPE ? null : json(403, { error: "forbidden" });
+  if (request.headers.get(SYNC_SCOPE_HEADER) === scope.id) return null;
   return json(409, { error: "scope_mismatch" });
 }
 
@@ -132,7 +135,7 @@ async function route(request: Request, path: string, state: StateApi): Promise<R
     return noContent();
   }
 
-  const match = /^\/api\/sync\/novels\/([^/]+)\/(cover|current|read)$/.exec(path);
+  const match = /^\/api\/state\/novels\/([^/]+)\/(cover|current|read)$/.exec(path);
   if (!match) return null;
   const [, slug = "", kind] = match;
   if (slug.length > 64 || !SLUG_PATTERN.test(slug)) return json(404, { error: "not_found" });

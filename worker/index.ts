@@ -19,6 +19,7 @@
  * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
 import { RENEW_PATH } from "@/shared/renew.ts";
+import { SYNC_SCOPE_HEADER } from "@/shared/sync.ts";
 import { verifyAccess } from "@/worker/access.ts";
 import { ASSETLINKS_PATH, serveAssetLinks } from "@/worker/assetlinks.ts";
 import { handleAppRoute } from "@/shared/appRoutes.ts";
@@ -119,8 +120,12 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
   if (path === ME_PATH) {
     if (request.method !== "GET" && request.method !== "HEAD")
       return json(405, { error: "method_not_allowed" });
-    // `json` sends Cache-Control: no-store, so no cache answers the check in the Worker's place.
-    return json(200, { ok: true });
+    // `json` sends Cache-Control: no-store, so no cache answers the check in the Worker's place. The body
+    // stays exactly `{ ok: true }` (older app versions compare it); the scope rides in a header so the app
+    // knows whose saved state to show before it shows any (worker/scope.ts).
+    const me = json(200, { ok: true });
+    me.headers.set(SYNC_SCOPE_HEADER, (await stateScope(access.identity, env.OWNER_EMAILS)).id);
+    return me;
   }
   // Reached only with a valid token: the checks above answered every other request.
   if (path === RENEW_PATH) return serveRenew(request, url);

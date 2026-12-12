@@ -38,9 +38,16 @@
  * in use is saved too (`novel-reader:sync-scope`), shared by every tab. Each request sends the scope it
  * expects; the Worker refuses a mismatch with 409 and names the signed-in scope, and the store then switches
  * to that scope's saved state, leaving the other account's snapshot and queued changes untouched for when it
- * signs in again. Because every change carries the scope it was queued for, a queue saved for one account is
- * never applied after another account signed in on this browser. A response without the header comes from a
- * Worker older than per-person state, which only ever served the owner, so it counts only for the owner scope.
+ * signs in again. Every change carries the scope it was queued for and goes to `/api/state`, which a Worker
+ * older than per-account state doesn't serve, so a queue saved for one account is never applied for another.
+ * A push counts as accepted only when the answer names the same scope.
+ *
+ * Nothing saved is shown, and no change is saved, until the account is known: on start (and again before
+ * sending after a sign-in renewal) the store asks `/api/me`, whose scope header names the signed-in account.
+ * Changes made meanwhile are shown from memory and saved once it answers. If it can't answer (offline, or the
+ * sign-in expired) the store uses the last account confirmed on this browser, so offline reading keeps
+ * working, and checks again before it sends anything. Saves and pulls address the scope their request was
+ * for, so another tab switching accounts mid-request can't write one account's result into another's copy.
  *
  * Every push and pull has its own deadline (`SYNC_TIMEOUT_MS`) covering the response, the refusal check
  * (which reads a 403's body) and the body, so a stalled connection can't hold the send lock forever. A
@@ -65,7 +72,7 @@ import {
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
 import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
-import { getDenial, type DenialStamp } from "@/src/state/denial.ts";
+import { PROBE_PATH, getDenial, type DenialStamp } from "@/src/state/denial.ts";
 
 /** When the change was made on this device (milliseconds); absent in older entries. */
 const Stamp = z.number().optional();
@@ -150,6 +157,30 @@ export interface StoreOptions {
   withLock?: <T>(name: string, task: () => Promise<T>) => Promise<T>;
   /** Deadline for each push and pull; `SYNC_TIMEOUT_MS` by default. */
   timeoutMs?: number;
+  /** The signed-in account's scope, or null when it can't be told; asks `/api/me` by default. */
+  identify?: () => Promise<string | null>;
+}
+
+/**
+ * Asks `/api/me` for the signed-in account's scope. A Worker older than per-account state answers without the
+ * header and only ever served the owner. Null when it can't be told (offline, expired sign-in, refused).
+ */
+async function identifyScope(): Promise<string | null> {
+  try {
+    return await withDeadline(SYNC_TIMEOUT_MS, undefined, async (signal) => {
+      const response = await fetch(PROBE_PATH, {
+        headers: { accept: "application/json" },
+        credentials: "same-origin",
+        redirect: "manual",
+        cache: "no-store",
+        signal,
+      });
+      if (response.status !== 200) return null;
+      return response.headers.get(SYNC_SCOPE_HEADER) ?? OWNER_SCOPE;
+    });
+  } catch {
+    return null;
+  }
 }
 
 function webLock<T>(name: string, task: () => Promise<T>): Promise<T> {
@@ -167,6 +198,13 @@ export class SyncStore {
   private readonly memory = new Map<string, Saved>();
   /** The scope whose state is shown and synced; see the file comment. */
   private scope: string;
+  /** Whether the scope to show is settled (confirmed, or the last confirmed one when that can't be asked). */
+  private resolved = false;
+  /** Whether the scope must be asked again before anything is sent. */
+  private needsCheck = true;
+  /** The `/api/me` check running now, shared by callers. */
+  private identifying: Promise<void> | null = null;
+  private readonly identify: () => Promise<string | null>;
   /**
    * Changes made in this tab that aren't saved yet: waiting for the state lock, or kept after a failed save
    * until a save works. They are shown on top of the saved state.
@@ -189,8 +227,15 @@ export class SyncStore {
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.withLock = options.withLock ?? webLock;
+    this.identify = options.identify ?? identifyScope;
     this.scope = this.savedScope();
-    this.view = compute(this.load(), []);
+    // Nothing saved is shown until the account is known (`resolve`).
+    this.view = compute(empty(), []);
+  }
+
+  /** Settles once the account whose saved state to show is known (see the file comment). */
+  ready(): Promise<void> {
+    return this.resolve();
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -258,6 +303,8 @@ export class SyncStore {
    * in order and ahead of any changes made since, for the next attempt.
    */
   private savePending(): Promise<void> {
+    // Until the account is known the changes stay in memory, so they're saved for the right one.
+    if (!this.resolved) return Promise.resolve();
     return this.withLock(STATE_LOCK, () => {
       const batch = this.pending;
       if (batch.length) {
@@ -280,7 +327,11 @@ export class SyncStore {
 
   /** The storage key of the current scope's saved state. */
   private storageKey(): string {
-    return this.scope === OWNER_SCOPE ? STORAGE_KEY : `${STORAGE_KEY}:${this.scope}`;
+    return this.keyFor(this.scope);
+  }
+
+  private keyFor(scope: string): string {
+    return scope === OWNER_SCOPE ? STORAGE_KEY : `${STORAGE_KEY}:${scope}`;
   }
 
   /** The scope saved by this or another tab; the owner's when none is saved yet. */
@@ -296,10 +347,11 @@ export class SyncStore {
    * Shows and syncs `next`'s saved state from now on, and saves it as the scope for every tab. Changes this
    * tab couldn't save yet were made for the previous account and are dropped rather than sent for this one.
    */
-  private switchScope(next: string): void {
+  private switchScope(next: string, keepPending = false): void {
     if (next === this.scope) return;
-    if (this.pending.length) console.warn("Unsaved changes for another account dropped", this.pending.length);
-    this.pending = [];
+    if (!keepPending && this.pending.length)
+      console.warn("Unsaved changes for another account dropped", this.pending.length);
+    if (!keepPending) this.pending = [];
     this.keptUnread.clear();
     this.scope = next;
     try {
@@ -310,10 +362,38 @@ export class SyncStore {
     this.refresh();
   }
 
-  private load(): Saved {
-    if (!this.storage) return structuredClone(this.memory.get(this.scope) ?? empty());
+  /**
+   * Settles which account's saved state to show (see the file comment). A confirmed answer switches to that
+   * account, keeping changes made before it answered (they were made by the signed-in person); otherwise the
+   * last confirmed account is used and asked again before the next send.
+   */
+  private resolve(): Promise<void> {
+    if (this.resolved && !this.needsCheck) return Promise.resolve();
+    this.identifying ??= this.identify()
+      .then((scope) => {
+        if (scope) {
+          this.switchScope(scope, !this.resolved);
+          this.needsCheck = false;
+        }
+        this.resolved = true;
+        this.refresh();
+      })
+      .finally(() => {
+        this.identifying = null;
+      });
+    return this.identifying;
+  }
+
+  /** Asks for the account now; true once it is confirmed. */
+  private async confirmed(): Promise<boolean> {
+    await this.resolve();
+    return !this.needsCheck;
+  }
+
+  private load(scope = this.scope): Saved {
+    if (!this.storage) return structuredClone(this.memory.get(scope) ?? empty());
     try {
-      const raw = this.storage.getItem(this.storageKey());
+      const raw = this.storage.getItem(this.keyFor(scope));
       if (!raw) return empty();
       const parsed = Saved.safeParse(JSON.parse(raw));
       return parsed.success ? parsed.data : empty();
@@ -328,29 +408,33 @@ export class SyncStore {
    * state lock, so no other tab writes in between. Returns false, changing nothing, when the state can't be
    * saved; callers decide whether to retry.
    */
-  private write(change: (saved: Saved) => void): boolean {
-    const saved = this.load();
+  private write(change: (saved: Saved) => void, scope = this.scope): boolean {
+    const saved = this.load(scope);
     change(saved);
     if (this.storage) {
       try {
-        this.storage.setItem(this.storageKey(), JSON.stringify(saved));
+        this.storage.setItem(this.keyFor(scope), JSON.stringify(saved));
       } catch {
         console.warn("Couldn't save the reading state");
         return false;
       }
-    } else this.memory.set(this.scope, saved);
-    this.refresh(saved);
+    } else this.memory.set(scope, saved);
+    // A write for a scope no longer shown (another tab switched meanwhile) doesn't touch the view.
+    if (scope === this.scope) this.refresh(saved);
     return true;
   }
 
-  /** Runs `change` on the saved state while holding the state lock; false when it couldn't be saved. */
-  private locked(change: (saved: Saved) => void): Promise<boolean> {
-    return this.withLock(STATE_LOCK, () => Promise.resolve(this.write(change)));
+  /**
+   * Runs `change` on `scope`'s saved state while holding the state lock; false when it couldn't be saved. The
+   * scope is the one the request was for, not whichever is current when the lock is granted.
+   */
+  private locked(change: (saved: Saved) => void, scope: string): Promise<boolean> {
+    return this.withLock(STATE_LOCK, () => Promise.resolve(this.write(change, scope)));
   }
 
   /** Recomputes the view from the saved state (also called when another tab changed it). */
   refresh(saved: Saved = this.load()): void {
-    this.view = compute(saved, this.pending);
+    this.view = compute(this.resolved ? saved : empty(), this.pending);
     for (const listener of this.listeners) listener();
   }
 
@@ -359,11 +443,17 @@ export class SyncStore {
 
   /** Sends queued changes, then fetches the server state. Safe to call at any time. */
   async sync(): Promise<void> {
+    const denial = getDenial();
+    await denial.ready();
+    // While denied no request goes out, the account check included: the last confirmed account is assumed.
+    if (!denial.isBlocked()) await this.resolve();
+    else if (!this.resolved) {
+      this.resolved = true;
+      this.refresh();
+    }
     // Changes a failed save left pending are saved first, whatever the network is doing, even while an
     // earlier sync is still waiting on a request.
     await this.savePending();
-    const denial = getDenial();
-    await denial.ready();
     // Denied, or the denial record unknown: nothing is sent and no retry is scheduled; `start` syncs again
     // once that clears.
     if (denial.isBlocked()) return;
@@ -391,10 +481,13 @@ export class SyncStore {
 
   /** Sends the outbox oldest first, then pulls; false when something must be retried later. */
   private async drain(): Promise<boolean> {
+    // After a renewal (or with the account only assumed) it is asked again before anything is sent.
+    if (this.needsCheck && !(await this.confirmed())) return false;
     let switches = 0;
     for (let head = this.load().outbox[0]; head; head = this.load().outbox[0]) {
       if (getDenial().isBlocked()) return false;
       const sent = head;
+      const scope = this.scope;
       const expired = sent.at !== undefined && Date.now() - sent.at > MAX_CHANGE_AGE;
       const result = expired ? "drop" : await this.send(sent);
       if (result === "retry") return false;
@@ -407,12 +500,13 @@ export class SyncStore {
       const recorded = await this.locked((saved) => {
         saved.outbox = saved.outbox.filter((m) => m.id !== sent.id);
         if (result === "ok") saved.acked = compact([...saved.acked, sent]);
-      });
+      }, scope);
       // The change stays queued; resending it later is harmless because the server applies each id once.
       if (!recorded) return false;
     }
     // Accepted changes recorded before this request are in the state it returns.
-    const included = new Set(this.load().acked.map((m) => m.id));
+    const scope = this.scope;
+    const included = new Set(this.load(scope).acked.map((m) => m.id));
     if (getDenial().isBlocked()) return false;
     const state = await this.pull();
     // A switch here means the outbox just sent may not be this account's; the next sync starts over.
@@ -422,7 +516,7 @@ export class SyncStore {
     return this.locked((saved) => {
       saved.snapshot = state;
       saved.acked = saved.acked.filter((m) => !included.has(m.id));
-    });
+    }, scope);
   }
 
   private async send(m: Mutation): Promise<SendResult> {
@@ -435,6 +529,7 @@ export class SyncStore {
             ? ["PUT", syncPaths.current(m.slug), { mutationId: m.id, chapter: m.chapter }]
             : ["POST", syncPaths.read(m.slug), { mutationId: m.id, changes: m.changes }];
     const seen = getDenial().stamp();
+    const scope = this.scope;
     let answer: Answer;
     try {
       // The refusal check reads a 403's body, so it runs inside the deadline too: a body that stalls after
@@ -443,7 +538,7 @@ export class SyncStore {
       answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
         const response = await this.fetchImpl(path, {
           method,
-          headers: { ...API_HEADERS, "content-type": "application/json", [SYNC_SCOPE_HEADER]: this.scope },
+          headers: { ...API_HEADERS, "content-type": "application/json", [SYNC_SCOPE_HEADER]: scope },
           body: JSON.stringify(body),
           credentials: "same-origin",
           redirect: "manual",
@@ -462,7 +557,8 @@ export class SyncStore {
     }
     if (!this.report(answer, seen)) return "retry";
     if (this.scopeChanged(answer)) return "switched";
-    if (answer.ok) return "ok";
+    // Accepted only when the answer is for the scope the change was sent for.
+    if (answer.ok) return answer.scope === scope ? "ok" : "retry";
     return [400, 413, 422].includes(answer.status) ? "drop" : "retry";
   }
 
@@ -475,13 +571,14 @@ export class SyncStore {
 
   private async pull(): Promise<SyncState | "switched" | null> {
     const seen = getDenial().stamp();
+    const scope = this.scope;
     let answer: Answer & { body: unknown };
     try {
       // The refusal check and the body are both read inside the deadline, so a response whose body stalls
       // is retried as well.
       answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
         const response = await this.fetchImpl(SYNC_PATH, {
-          headers: { ...API_HEADERS, accept: "application/json", [SYNC_SCOPE_HEADER]: this.scope },
+          headers: { ...API_HEADERS, accept: "application/json", [SYNC_SCOPE_HEADER]: scope },
           credentials: "same-origin",
           redirect: "manual",
           signal,
@@ -503,7 +600,7 @@ export class SyncStore {
     if (!this.report(answer, seen)) return null;
     if (this.scopeChanged(answer)) return "switched";
     // A state for a scope other than the one asked for is never saved under this scope's key.
-    if (!answer.ok || (answer.scope ?? OWNER_SCOPE) !== this.scope) return null;
+    if (!answer.ok || answer.scope !== scope) return null;
     const parsed = SyncState.safeParse(answer.body);
     if (parsed.success) return parsed.data;
     console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
@@ -555,6 +652,8 @@ export class SyncStore {
    */
   wake(): Promise<void> {
     this.retryDelay = MIN_RETRY;
+    // A renewed sign-in may be another account's.
+    this.needsCheck = true;
     return this.sync();
   }
 

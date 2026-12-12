@@ -168,7 +168,16 @@ describe("issuing", () => {
       ],
     });
     expect(logs).toEqual([
-      { outcome: "issued", status: 200, ms: 0, settingsMs: 0, macMs: 0, accessMs: 0, stsMs: 0 },
+      {
+        outcome: "issued",
+        status: 200,
+        ms: 0,
+        kind: "person",
+        settingsMs: 0,
+        macMs: 0,
+        accessMs: 0,
+        stsMs: 0,
+      },
     ]);
   });
 
@@ -601,7 +610,16 @@ describe("phase timing in the log", () => {
     const e = await event();
     await call(e);
     expect(logs).toEqual([
-      { outcome: "issued", status: 200, ms: 365, settingsMs: 40, macMs: 0, accessMs: 25, stsMs: 300 },
+      {
+        outcome: "issued",
+        status: 200,
+        ms: 365,
+        kind: "person",
+        settingsMs: 40,
+        macMs: 0,
+        accessMs: 25,
+        stsMs: 300,
+      },
     ]);
   });
 

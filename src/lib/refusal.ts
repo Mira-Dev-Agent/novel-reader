@@ -42,8 +42,10 @@ export function sessionExpired(response: ResponseLike): boolean {
 /**
  * How a response refused the request, if it did:
  * - `session`: the sign-in session has expired (`sessionExpired`);
- * - `denied`: the Worker's owner denial, a 403 whose body is `{ "error": "forbidden" }` (a valid sign-in for an
- *   account that isn't on the owner list);
+ * - `denied`: the Worker's denial, a 403 whose body is `{ "error": "forbidden" }`. The Worker keeps no list of
+ *   people (the Access policy decides who signs in), so it now sends this only on the legacy unscoped state
+ *   API to an account other than the owner; an account the Access policy refuses is sent to Access's own
+ *   denial page instead, which reaches the app as a redirect (`session`);
  * - `refused`: any other 403 whose body was read, such as sync's `cross_origin` check, which says nothing
  *   about the account;
  * - `unreadable`: a 403 whose body couldn't be read (the connection dropped, or the read was aborted), so

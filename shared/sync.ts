@@ -77,16 +77,27 @@ export const SyncState = z
 export type SyncState = z.infer<typeof SyncState>;
 
 // ---------------------------------------------------------------------------------------------------------
-// API paths. `GET /api/sync` returns the whole `SyncState`; each change is a separate request whose body
+// API paths. `GET /api/state` returns the whole `SyncState`; each change is a separate request whose body
 // is the matching `*Body` schema. A repeated mutation id is accepted without applying the change again.
 
-export const SYNC_PATH = "/api/sync";
+/**
+ * The per-account state API. Every request must name the scope it is for (`SYNC_SCOPE_HEADER`). A Worker
+ * older than per-account state doesn't know this path and answers 404, so a change queued for one account can
+ * never be applied by a Worker that would ignore the scope.
+ */
+export const SYNC_PATH = "/api/state";
 
 /**
- * Header naming whose reading state a sync request or response is about (an opaque scope id, see
- * worker/scope.ts). The Worker sends it on every sync response; the app sends the scope it expects, and the
- * Worker answers a mismatch with 409 `{ "error": "scope_mismatch" }` instead of applying or returning state,
- * so changes queued for one account are never sent under another's sign-in.
+ * The state API of app versions older than per-account state: the same requests without a scope. The Worker
+ * still answers it, for the owner's state only (worker/sync.ts).
+ */
+export const LEGACY_SYNC_PATH = "/api/sync";
+
+/**
+ * Header naming whose reading state a request or response is about (an opaque scope id, see worker/scope.ts).
+ * The Worker sends it on every state response and on `/api/me`; on `SYNC_PATH` the app sends the scope it
+ * expects, and the Worker answers a mismatch or a missing header with 409 `{ "error": "scope_mismatch" }`
+ * instead of applying or returning state.
  */
 export const SYNC_SCOPE_HEADER = "x-sync-scope";
 

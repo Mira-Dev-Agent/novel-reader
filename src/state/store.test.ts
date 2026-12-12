@@ -3,11 +3,11 @@ import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { memoryLocks } from "@/src/offline/locks.ts";
-import { SyncStore, compact } from "@/src/state/store.ts";
+import { SyncStore, compact, type StoreOptions } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
 
-/** A fake server: records requests, answers mutations with `status`, and `GET /api/sync` with `state`. */
+/** A fake server: records requests, answers mutations with `status`, and `GET /api/state` with `state`. */
 function server(options: { status?: number; state?: SyncState; fail?: boolean } = {}) {
   const calls: Call[] = [];
   const state: SyncState = options.state ?? { settings: null, covers: [], current: [], read: [] };
@@ -33,6 +33,31 @@ function memoryStorage() {
 }
 
 let ids = 0;
+/**
+ * Store options for a signed-in owner against a Worker that names the owner scope: the account check answers
+ * at once, and every response from the test's fake carries the owner's scope header.
+ */
+function owned(options: StoreOptions): StoreOptions {
+  const inner = options.fetch;
+  return {
+    identify: () => Promise.resolve("owner"),
+    ...options,
+    ...(inner
+      ? {
+          fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+            const response = await inner(input, init);
+            try {
+              if (!response.headers.has("x-sync-scope")) response.headers.set("x-sync-scope", "owner");
+            } catch {
+              // Immutable headers (a redirect stand-in) carry no scope.
+            }
+            return response;
+          },
+        }
+      : {}),
+  };
+}
+
 const newId = () => `mutation-${String(++ids)}`;
 /** Runs lock tasks at once, so saves happen synchronously in tests. */
 const withLock = <T>(_name: string, task: () => Promise<T>) => task();
@@ -47,26 +72,29 @@ afterEach(() => {
 describe("SyncStore", () => {
   it("shows a change at once and sends it", async () => {
     const fake = server();
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     store.setCover("novel", "vol2");
     expect(store.getView().covers).toEqual({ novel: "vol2" });
     await vi.waitFor(() => {
       expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
     });
-    expect(fake.calls[0]).toMatchObject({ method: "PUT", path: "/api/sync/novels/novel/cover" });
+    expect(fake.calls[0]).toMatchObject({ method: "PUT", path: "/api/state/novels/novel/cover" });
     expect(fake.calls[0]?.body).toMatchObject({ cover: "vol2" });
   });
 
-  it("lays queued changes over the server state until the server accepts them", () => {
+  it("lays queued changes over the server state until the server accepts them", async () => {
     const fake = server({ fail: true });
     const storage = memoryStorage();
-    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage, newId, withLock }));
+    await store.ready();
     store.setRead("novel", ["a", "b"], "read");
     store.setCurrent("novel", "b");
     expect(store.getView().read).toEqual({ novel: { a: "read", b: "read" } });
 
     // A reload while offline keeps the queued changes.
-    const reloaded = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    const reloaded = new SyncStore(owned({ fetch: fake.fetch, storage, newId, withLock }));
+    await reloaded.ready();
     expect(reloaded.getView().read).toEqual({ novel: { a: "read", b: "read" } });
     expect(reloaded.getView().current).toEqual({ novel: "b" });
   });
@@ -79,7 +107,8 @@ describe("SyncStore", () => {
       read: [{ slug: "novel", id: "c", state: "read", updatedAt: 9 }],
     };
     const fake = server({ state });
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     await store.sync();
     expect(store.getView().settings.lang).toBe("ja");
     expect(store.getView().current).toEqual({ novel: "c" });
@@ -89,13 +118,15 @@ describe("SyncStore", () => {
   it("shows unsent settings changes combined and sends each one", async () => {
     const offline = server({ fail: true });
     const storage = memoryStorage();
-    const store = new SyncStore({ fetch: offline.fetch, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: offline.fetch, storage, newId, withLock }));
+    await store.ready();
     store.setSettings({ size: 20 });
     store.setSettings({ theme: "sepia" });
     expect(store.getView().settings).toMatchObject({ size: 20, theme: "sepia" });
 
     const online = server();
-    const reloaded = new SyncStore({ fetch: online.fetch, storage, newId, withLock });
+    const reloaded = new SyncStore(owned({ fetch: online.fetch, storage, newId, withLock }));
+    await reloaded.ready();
     await reloaded.sync();
     expect(online.calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toMatchObject([
       { patch: { size: 20 } },
@@ -106,7 +137,8 @@ describe("SyncStore", () => {
   it("drops a change the server rejects as malformed and keeps going", async () => {
     const fake = server({ status: 422 });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
       expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
@@ -125,7 +157,8 @@ describe("SyncStore", () => {
         return Promise.resolve(Response.json({ settings: null, covers: [], current: [], read: [] }));
       return Promise.resolve(new Response(null, { status }));
     }) as typeof fetch;
-    const store = new SyncStore({ fetch: fetchImpl, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fetchImpl, storage: null, newId, withLock }));
+    await store.ready();
     store.setCurrent("novel", "a");
     await vi.advanceTimersByTimeAsync(0);
     expect(calls).toEqual(["PUT"]);
@@ -135,17 +168,19 @@ describe("SyncStore", () => {
     expect(calls).toEqual(["PUT", "PUT", "GET"]);
   });
 
-  it("splits large read-mark changes into batches", () => {
+  it("splits large read-mark changes into batches", async () => {
     const fake = server({ fail: true });
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     const chapters = Array.from({ length: MAX_BATCH + 3 }, (_, i) => `c${String(i)}`);
     store.setRead("novel", chapters, "read");
     expect(Object.keys(store.getView().read.novel ?? {})).toHaveLength(MAX_BATCH + 3);
   });
 
-  it("does not mark a chapter read automatically after it was marked unread by hand", () => {
+  it("does not mark a chapter read automatically after it was marked unread by hand", async () => {
     const fake = server({ fail: true });
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     store.setRead("novel", ["a"], "read");
     store.setRead("novel", ["a"], "unread");
     store.autoMarkRead("novel", "a");
@@ -154,14 +189,17 @@ describe("SyncStore", () => {
     expect(store.getView().read.novel?.b).toBe("read");
   });
 
-  it("keeps changes from two tabs sharing one saved state", () => {
+  it("keeps changes from two tabs sharing one saved state", async () => {
     const fake = server({ fail: true });
     const storage = memoryStorage();
-    const tabA = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
-    const tabB = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    const tabA = new SyncStore(owned({ fetch: fake.fetch, storage, newId, withLock }));
+    await tabA.ready();
+    const tabB = new SyncStore(owned({ fetch: fake.fetch, storage, newId, withLock }));
+    await tabB.ready();
     tabA.setCurrent("novel", "b");
     tabB.setRead("novel", ["a"], "read");
-    const reloaded = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    const reloaded = new SyncStore(owned({ fetch: fake.fetch, storage, newId, withLock }));
+    await reloaded.ready();
     expect(reloaded.getView().current).toEqual({ novel: "b" });
     expect(reloaded.getView().read).toEqual({ novel: { a: "read" } });
   });
@@ -174,30 +212,34 @@ describe("SyncStore", () => {
       pulls += 1;
       return Promise.reject(new TypeError("offline"));
     }) as unknown as typeof fetch;
-    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fetchImpl, storage, newId, withLock }));
+    await store.ready();
     store.setCurrent("novel", "c");
     await vi.waitFor(() => {
       expect(pulls).toBe(1);
     });
     // The write was accepted but the pull failed; a reload still shows the change.
-    const reloaded = new SyncStore({ fetch: fetchImpl, storage: storage, newId, withLock });
+    const reloaded = new SyncStore(owned({ fetch: fetchImpl, storage: storage, newId, withLock }));
+    await reloaded.ready();
     expect(reloaded.getView().current).toEqual({ novel: "c" });
   });
 
   it("sends settings changes as patches", async () => {
     const fake = server();
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     store.setSettings({ theme: "dark" });
     await vi.waitFor(() => {
       expect(fake.calls.some((c) => c.method === "GET")).toBe(true);
     });
-    expect(fake.calls[0]).toMatchObject({ method: "PATCH", path: "/api/sync/settings" });
+    expect(fake.calls[0]).toMatchObject({ method: "PATCH", path: "/api/state/settings" });
     expect(fake.calls[0]?.body).toMatchObject({ patch: { theme: "dark" } });
   });
 
   it("sends a hand-made mark even when this device already shows that state", async () => {
     const fake = server();
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     store.setRead("novel", ["a"], "unread");
     await vi.waitFor(() => {
       expect(fake.calls.some((c) => c.method === "POST")).toBe(true);
@@ -220,7 +262,8 @@ describe("SyncStore", () => {
       },
     };
     const fake = server();
-    const store = new SyncStore({ fetch: fake.fetch, storage: flaky, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: flaky, newId, withLock }));
+    await store.ready();
     store.setCurrent("novel", "d");
     await vi.advanceTimersByTimeAsync(0);
     expect(store.getView().current).toEqual({ novel: "d" });
@@ -228,7 +271,7 @@ describe("SyncStore", () => {
     blocked = false;
     await vi.advanceTimersByTimeAsync(2_000);
     expect(fake.calls.find((c) => c.method === "PUT")).toMatchObject({
-      path: "/api/sync/novels/novel/current",
+      path: "/api/state/novels/novel/current",
     });
     warn.mockRestore();
   });
@@ -248,15 +291,18 @@ describe("SyncStore saving", () => {
       },
     };
     const offline = server({ fail: true });
-    const tabA = new SyncStore({ fetch: offline.fetch, storage: flaky, newId, withLock });
-    const tabB = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
+    const tabA = new SyncStore(owned({ fetch: offline.fetch, storage: flaky, newId, withLock }));
+    await tabA.ready();
+    const tabB = new SyncStore(owned({ fetch: offline.fetch, storage: shared, newId, withLock }));
+    await tabB.ready();
     tabA.setCurrent("novel", "a1");
     tabB.setCover("novel", "vol2");
     await vi.advanceTimersByTimeAsync(0);
     blocked = false;
     // The retry saves the pending change even though sending still fails.
     await vi.advanceTimersByTimeAsync(2_000);
-    const reloaded = new SyncStore({ fetch: offline.fetch, storage: shared, newId, withLock });
+    const reloaded = new SyncStore(owned({ fetch: offline.fetch, storage: shared, newId, withLock }));
+    await reloaded.ready();
     expect(reloaded.getView()).toMatchObject({ covers: { novel: "vol2" }, current: { novel: "a1" } });
     warn.mockRestore();
   });
@@ -280,7 +326,8 @@ describe("SyncStore saving", () => {
         read: [],
       },
     });
-    const tabA = new SyncStore({ fetch: older.fetch, storage: flaky, newId, withLock });
+    const tabA = new SyncStore(owned({ fetch: older.fetch, storage: flaky, newId, withLock }));
+    await tabA.ready();
     blocked = true;
     await tabA.sync();
     blocked = false;
@@ -292,11 +339,13 @@ describe("SyncStore saving", () => {
         read: [],
       },
     });
-    const tabB = new SyncStore({ fetch: newer.fetch, storage: shared, newId, withLock });
+    const tabB = new SyncStore(owned({ fetch: newer.fetch, storage: shared, newId, withLock }));
+    await tabB.ready();
     await tabB.sync();
     // Tab A saves a later change; its unsaved snapshot must not replace tab B's newer one.
     tabA.setCover("novel", "vol2");
-    const reloaded = new SyncStore({ fetch: newer.fetch, storage: shared, newId, withLock });
+    const reloaded = new SyncStore(owned({ fetch: newer.fetch, storage: shared, newId, withLock }));
+    await reloaded.ready();
     expect(reloaded.getView().current).toEqual({ novel: "b" });
     warn.mockRestore();
   });
@@ -324,14 +373,16 @@ describe("SyncStore failed writes while syncing", () => {
       release = resolve;
     });
     const fetchImpl = (() => stalled) as unknown as typeof fetch;
-    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fetchImpl, storage, newId, withLock }));
+    await store.ready();
     const first = store.sync();
     flags.blocked = true;
     store.setCurrent("novel", "a1");
     await Promise.resolve();
     flags.blocked = false;
     await store.sync();
-    const reloaded = new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock });
+    const reloaded = new SyncStore(owned({ fetch: fetchImpl, storage: shared, newId, withLock }));
+    await reloaded.ready();
     expect(reloaded.getView().current).toEqual({ novel: "a1" });
     release(new Response(null, { status: 503 }));
     await first;
@@ -354,7 +405,8 @@ describe("SyncStore failed writes while syncing", () => {
       }
       return Promise.resolve(new Response(null, { status: 204 }));
     }) as typeof fetch;
-    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fetchImpl, storage, newId, withLock }));
+    await store.ready();
     store.setCurrent("novel", "a");
     await vi.advanceTimersByTimeAsync(0);
     expect(bodies).toHaveLength(1);
@@ -382,21 +434,23 @@ describe("SyncStore failed writes while syncing", () => {
       };
       return Promise.resolve(Response.json(state));
     }) as unknown as typeof fetch;
-    const store = new SyncStore({ fetch: fetchImpl, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fetchImpl, storage, newId, withLock }));
+    await store.ready();
     await store.sync();
     expect(store.getView().current).toEqual({ novel: "a" });
     chapter = "b";
     flags.blocked = true;
     await store.sync();
-    const meanwhile = new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock });
+    const meanwhile = new SyncStore(owned({ fetch: fetchImpl, storage: shared, newId, withLock }));
+    await meanwhile.ready();
     expect(meanwhile.getView().current).toEqual({ novel: "a" });
     // The retry fetches again rather than saving the earlier response.
     chapter = "c";
     flags.blocked = false;
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(new SyncStore({ fetch: fetchImpl, storage: shared, newId, withLock }).getView().current).toEqual({
-      novel: "c",
-    });
+    const after = new SyncStore(owned({ fetch: fetchImpl, storage: shared, newId, withLock }));
+    await after.ready();
+    expect(after.getView().current).toEqual({ novel: "c" });
     warn.mockRestore();
   });
 });
@@ -405,14 +459,16 @@ describe("SyncStore expiry", () => {
   it("drops a change older than 30 days instead of sending it", async () => {
     const storage = memoryStorage();
     const offline = server({ fail: true });
-    const old = new SyncStore({ fetch: offline.fetch, storage, newId, withLock });
+    const old = new SyncStore(owned({ fetch: offline.fetch, storage, newId, withLock }));
+    await old.ready();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
     old.setCover("novel", "vol9");
     vi.setSystemTime(new Date("2026-03-01T00:00:00Z"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     const online = server();
-    const store = new SyncStore({ fetch: online.fetch, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: online.fetch, storage, newId, withLock }));
+    await store.ready();
     await store.sync();
     expect(online.calls.map((c) => c.method)).toEqual(["GET"]);
     expect(store.getView().covers).toEqual({});
@@ -466,7 +522,10 @@ describe("SyncStore sign-in and network failures", () => {
       return Promise.resolve(opaqueRedirect());
     });
     const storage = memoryStorage();
-    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    const store = new SyncStore(
+      owned({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock }),
+    );
+    await store.ready();
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
       expect(getConnection()).toBe("session");
@@ -491,7 +550,10 @@ describe("SyncStore sign-in and network failures", () => {
       return Promise.resolve(new Response(null, { status: 204 }));
     });
     const storage = memoryStorage();
-    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    const store = new SyncStore(
+      owned({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock }),
+    );
+    await store.ready();
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
       expect(getConnection()).toBe("session");
@@ -513,7 +575,8 @@ describe("SyncStore sign-in and network failures", () => {
       reports.push(reported);
     });
     const fake = server({ status: 503 });
-    const store = new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock }));
+    await store.ready();
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
       expect(fake.calls).toHaveLength(1);
@@ -521,7 +584,8 @@ describe("SyncStore sign-in and network failures", () => {
     await Promise.resolve();
     expect(reports).not.toContain("authenticated");
     const ok = server();
-    const fresh = new SyncStore({ fetch: ok.fetch, storage: null, newId, withLock });
+    const fresh = new SyncStore(owned({ fetch: ok.fetch, storage: null, newId, withLock }));
+    await fresh.ready();
     fresh.setCover("novel", "vol3");
     await vi.waitFor(() => {
       expect(reports).toContain("authenticated");
@@ -532,21 +596,23 @@ describe("SyncStore sign-in and network failures", () => {
   it("records the Worker's 403 as a denial and reports a pull's TypeError as offline", async () => {
     reportConnection("online");
     const forbidden = vi.fn(() => Promise.resolve(Response.json({ error: "forbidden" }, { status: 403 })));
-    await new SyncStore({
-      fetch: forbidden as unknown as typeof fetch,
-      storage: null,
-      newId,
-      withLock,
-    }).sync();
+    await new SyncStore(
+      owned({
+        fetch: forbidden,
+        storage: null,
+        newId,
+        withLock,
+      }),
+    ).sync();
     expect(getDenial().isDenied()).toBe(true);
     setDenial(new Denial(memoryDenialBackend()));
 
     const fake = server({ fail: true });
-    await new SyncStore({ fetch: fake.fetch, storage: null, newId, withLock }).sync();
+    await new SyncStore(owned({ fetch: fake.fetch, storage: null, newId, withLock })).sync();
     expect(getConnection()).toBe("offline");
 
     const ok = server();
-    await new SyncStore({ fetch: ok.fetch, storage: null, newId, withLock }).sync();
+    await new SyncStore(owned({ fetch: ok.fetch, storage: null, newId, withLock })).sync();
     expect(getConnection()).toBe("online");
   });
 });
@@ -571,13 +637,15 @@ describe("stalled connections", () => {
       return Promise.resolve(new Response(null, { status: 204 }));
     });
     const storage = memoryStorage();
-    const store = new SyncStore({
-      fetch: fetchImpl as unknown as typeof fetch,
-      storage,
-      newId,
-      withLock,
-      timeoutMs: 30,
-    });
+    const store = new SyncStore(
+      owned({
+        fetch: fetchImpl as unknown as typeof fetch,
+        storage,
+        newId,
+        withLock,
+        timeoutMs: 30,
+      }),
+    );
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
       expect(getConnection()).toBe("offline");
@@ -617,13 +685,15 @@ describe("stalled connections", () => {
         ),
       );
     });
-    const store = new SyncStore({
-      fetch: fetchImpl as unknown as typeof fetch,
-      storage: null,
-      newId,
-      withLock,
-      timeoutMs: 30,
-    });
+    const store = new SyncStore(
+      owned({
+        fetch: fetchImpl,
+        storage: null,
+        newId,
+        withLock,
+        timeoutMs: 30,
+      }),
+    );
     await store.sync();
     expect(store.getView().covers).toEqual({});
     expect(getConnection()).toBe("offline");
@@ -653,13 +723,15 @@ describe("stalled connections", () => {
       );
     });
     const storage = memoryStorage();
-    const store = new SyncStore({
-      fetch: fetchImpl as unknown as typeof fetch,
-      storage,
-      newId,
-      withLock: locks.request,
-      timeoutMs: 30,
-    });
+    const store = new SyncStore(
+      owned({
+        fetch: fetchImpl as unknown as typeof fetch,
+        storage,
+        newId,
+        withLock: locks.request,
+        timeoutMs: 30,
+      }),
+    );
     store.setCover("novel", "vol2");
     await store.sync();
     expect(sent).toHaveLength(1);
@@ -679,7 +751,8 @@ describe("denied account", () => {
     await getDenial().reportDenied();
     const fake = server();
     const storage = memoryStorage();
-    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fake.fetch, storage, newId, withLock }));
+    await store.ready();
     store.setCover("novel", "vol2");
     await store.sync();
     expect(fake.calls).toEqual([]);
@@ -700,7 +773,10 @@ describe("denied account", () => {
       return new Response(null, { status: 204 });
     });
     const storage = memoryStorage();
-    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    const store = new SyncStore(
+      owned({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock }),
+    );
+    await store.ready();
     store.setCover("novel", "vol2");
     store.setCurrent("novel", "c1");
     await vi.waitFor(() => {
@@ -715,7 +791,8 @@ describe("denied account", () => {
   it("doesn't take sync's cross-origin 403 for a denial, and keeps the change queued", async () => {
     const fetchImpl = vi.fn(() => Promise.resolve(Response.json({ error: "cross_origin" }, { status: 403 })));
     const storage = memoryStorage();
-    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    const store = new SyncStore(owned({ fetch: fetchImpl, storage, newId, withLock }));
+    await store.ready();
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
       expect(fetchImpl).toHaveBeenCalled();
@@ -756,54 +833,93 @@ describe("per-account state", () => {
     return { fetch: fetchImpl as unknown as typeof fetch, calls, covers };
   }
 
-  it("never sends one account's queued change under another's sign-in, and keeps it for that account", async () => {
+  it("shows and saves nothing until the account is known, then saves early changes for that account", async () => {
     const storage = memoryStorage();
-    const owner = new SyncStore({ fetch: () => new Promise(() => undefined), storage, newId, withLock });
-    owner.setCover("novel", "vol2");
-    await vi.waitFor(() => {
-      expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
-        outbox: [{ cover: "vol2" }],
+    storage.setItem(
+      "novel-reader:sync",
+      JSON.stringify({
+        v: 1,
+        snapshot: { ...emptyState, covers: [{ slug: "novel", cover: "vol1", updatedAt: 1 }] },
+        acked: [],
+        outbox: [],
+      }),
+    );
+    let answer: (scope: string | null) => void = () => undefined;
+    let asked = false;
+    const identify = () =>
+      new Promise<string | null>((resolve) => {
+        asked = true;
+        answer = resolve;
       });
-    });
-    // Mira signs in on the same browser: the owner's queued change is offered for the owner scope and refused.
-    const signedIn = { scope: MIRA };
-    const mira = server(signedIn);
-    const store = new SyncStore({ fetch: mira.fetch, storage, newId, withLock });
-    await store.sync();
-    expect(mira.calls[0]).toEqual({ method: "PUT", scope: "owner" });
-    expect(mira.covers.get(MIRA)?.size ?? 0).toBe(0);
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    const mira = server({ scope: MIRA });
+    const store = new SyncStore({ fetch: mira.fetch, storage, newId, withLock, identify });
+    // The owner's saved cover isn't shown to whoever opened the page; an edit made meanwhile shows from memory.
     expect(store.getView().covers).toEqual({});
-    // The owner's change is still queued under the owner's key; Mira's state has its own key.
+    store.setCover("other", "vol3");
+    expect(store.getView().covers).toEqual({ other: "vol3" });
+    const synced = store.sync();
+    await vi.waitFor(() => {
+      expect(asked).toBe(true);
+    });
+    answer(MIRA);
+    await synced;
+    await vi.waitFor(() => {
+      expect(mira.covers.get(MIRA)?.get("other")).toBe("vol3");
+    });
+    // The early edit went to Mira's state; the owner's saved copy is untouched.
+    expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({ outbox: [] });
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(mira.calls.every((c) => c.scope === MIRA)).toBe(true);
+  });
+
+  it("switches account on a scope refusal, keeping the other account's queued change for it", async () => {
+    const storage = memoryStorage();
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
+    const store = new SyncStore({
+      fetch: fake.fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve("owner"),
+    });
+    await store.ready();
+    signedIn.scope = MIRA;
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    });
+    expect(fake.covers.get(MIRA)?.size ?? 0).toBe(0);
     expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
       outbox: [{ cover: "vol2" }],
     });
-    expect(storage.getItem(`novel-reader:sync:${MIRA}`)).not.toBeNull();
-    store.setCover("novel", "vol3");
-    await vi.waitFor(() => {
-      expect(mira.covers.get(MIRA)?.get("novel")).toBe("vol3");
-    });
-    // The owner signs in again and the kept change is sent for the owner.
+    // The owner signs in again (a renewal asks for the account before sending): the kept change goes to the owner.
     signedIn.scope = "owner";
+    (store as unknown as { identify: () => Promise<string> }).identify = () => Promise.resolve("owner");
+    await store.wake();
     await store.sync();
-    await store.sync();
-    expect(mira.covers.get("owner")?.get("novel")).toBe("vol2");
-    expect(store.getView().covers).toEqual({ novel: "vol2" });
+    expect(fake.covers.get("owner")?.get("novel")).toBe("vol2");
   });
 
-  it("doesn't save a state answered for another scope", async () => {
+  it("neither saves nor acknowledges an answer that doesn't name the requested scope", async () => {
     const storage = memoryStorage();
-    const fetchImpl = vi.fn(() => Promise.resolve(Response.json(emptyState, { headers: { [SCOPE]: MIRA } })));
-    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    const fetchImpl = vi.fn((_path: string, init?: RequestInit) =>
+      Promise.resolve(
+        (init?.method ?? "GET") === "GET" ? Response.json(emptyState) : new Response(null, { status: 204 }),
+      ),
+    );
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve("owner"),
+    });
+    await store.ready();
+    store.setCover("novel", "vol2");
     await store.sync();
-    expect(storage.getItem("novel-reader:sync")).toBeNull();
-  });
-
-  it("treats an answer without the scope header as the owner's, from a Worker older than per-account state", async () => {
-    const storage = memoryStorage();
-    const fetchImpl = vi.fn(() => Promise.resolve(Response.json(emptyState)));
-    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
-    await store.sync();
-    expect(storage.getItem("novel-reader:sync")).not.toBeNull();
+    expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
+      outbox: [{ cover: "vol2" }],
+    });
   });
 });

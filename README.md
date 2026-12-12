@@ -158,7 +158,10 @@ this application that names one subject: a person's email, or the client ID of a
 `ACCESS_SERVICE_CLIENT_IDS` / `serviceClientIds` (used by headless agent tests, which send the
 `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers). Reading state is per identity (`worker/scope.ts`):
 the `OWNER_EMAILS` share the original state, every other person and each service token get their own, and the
-app keeps its saved copy per identity, sending the expected scope with each sync request (`x-sync-scope`).
+app keeps its saved copy per identity. The state API is `/api/state`, and every request names the expected scope
+(`x-sync-scope`, which `/api/me` also returns); the Worker refuses a missing or different scope with 409. The
+legacy unscoped `/api/sync` of older app versions serves only the owner's state. A person removed from the
+Access group loses online access at once, but chapters already downloaded on their device stay readable offline.
 
 `/access-denied` is the page Access sends refused sign-ins
 to and must be excluded from Access (a bypass application for that path). `/.well-known/assetlinks.json`

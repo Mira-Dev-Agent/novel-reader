@@ -121,8 +121,15 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
       phases[`${name}Ms`] = deps.now() - at;
     }
   };
-  const done = (outcome: string, result: FunctionUrlResult) => {
-    deps.log({ outcome, status: result.statusCode, ms: deps.now() - started, ...phases });
+  /** `kind` (person or service, never who) is logged on issuance, so a test can tell which kind was served. */
+  const done = (outcome: string, result: FunctionUrlResult, kind?: string) => {
+    deps.log({
+      outcome,
+      status: result.statusCode,
+      ms: deps.now() - started,
+      ...(kind ? { kind } : {}),
+      ...phases,
+    });
     return result;
   };
   if (event.requestContext?.http?.method !== "POST")
@@ -177,6 +184,7 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
         bucket: settings.bucket,
         region: aws.region,
       }),
+      access.identity.kind,
     );
   } catch {
     return done("sts_failed", reply(503, { error: "unavailable" }));

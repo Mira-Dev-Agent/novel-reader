@@ -226,17 +226,17 @@ describe("Access check", () => {
   });
 
   it("accepts any person the Access policy admitted", async () => {
-    const res = await call("/api/sync", { claims: { ...goodClaims(), email: "someone@example.test" } });
+    const res = await call("/api/me", { claims: { ...goodClaims(), email: "someone@example.test" } });
     expect(res.status).toBe(200);
   });
 
   it("accepts only the configured service tokens", async () => {
-    expect((await call("/api/sync", { claims: serviceClaims() })).status).toBe(200);
-    const other = await call("/api/sync", { claims: serviceClaims("unrelated.access") });
+    expect((await call("/api/me", { claims: serviceClaims() })).status).toBe(200);
+    const other = await call("/api/me", { claims: serviceClaims("unrelated.access") });
     expect(other.status).toBe(401);
     expect(await other.json()).toEqual({ error: "unauthenticated" });
     env.ACCESS_SERVICE_CLIENT_IDS = undefined;
-    expect((await call("/api/sync", { claims: serviceClaims() })).status).toBe(401);
+    expect((await call("/api/me", { claims: serviceClaims() })).status).toBe(401);
   });
 
   it.each([
@@ -730,29 +730,42 @@ describe("sign-in renewal page", () => {
 describe("per-person reading state", () => {
   const SCOPE = "x-sync-scope";
   const person = (email: string) => ({ ...goodClaims(), email });
-  const setCover = (claims: Record<string, unknown>, cover: string, scope?: string) =>
-    call("/api/sync/novels/some-novel/cover", {
+  const scopeOf = async (claims: Record<string, unknown>) =>
+    (await call("/api/me", { claims })).headers.get(SCOPE) ?? "";
+  const setCover = (
+    claims: Record<string, unknown>,
+    cover: string,
+    scope: string | null,
+    base = "/api/state",
+  ) =>
+    call(`${base}/novels/some-novel/cover`, {
       method: "PUT",
       claims,
       body: JSON.stringify({ mutationId: crypto.randomUUID(), cover }),
-      headers: { "content-type": "application/json", ...(scope ? { [SCOPE]: scope } : {}) },
+      headers: { "content-type": "application/json", ...(scope === null ? {} : { [SCOPE]: scope }) },
     });
   const coverOf = async (claims: Record<string, unknown>) => {
-    const res = await call("/api/sync", { claims });
+    const res = await call("/api/state", { claims, headers: { [SCOPE]: await scopeOf(claims) } });
     const body = await res.json<{ covers: { slug: string; cover: string }[] }>();
     return { scope: res.headers.get(SCOPE), cover: body.covers.find((c) => c.slug === "some-novel")?.cover };
   };
+
+  it("names the scope on /api/me without changing its body", async () => {
+    const res = await call("/api/me");
+    expect(res.headers.get(SCOPE)).toBe("owner");
+    expect(await res.json()).toEqual({ ok: true });
+    expect(await scopeOf(person("mira@example.test"))).toMatch(/^p-[0-9a-f]{32}$/);
+    expect(await scopeOf(serviceClaims())).toMatch(/^s-[0-9a-f]{32}$/);
+  });
 
   it("keeps both owner emails on the original owner state, and gives others their own", async () => {
     expect((await setCover(goodClaims(), "vol-a", "owner")).status).toBe(204);
     expect(await coverOf(person(" alias@EXAMPLE.test "))).toEqual({ scope: "owner", cover: "vol-a" });
     const mira = await coverOf(person("mira@example.test"));
     expect(mira.cover).toBeUndefined();
-    expect(mira.scope).toMatch(/^p-[0-9a-f]{32}$/);
     const service = await coverOf(serviceClaims());
     expect(service.cover).toBeUndefined();
-    expect(service.scope).toMatch(/^s-[0-9a-f]{32}$/);
-    expect(new Set([mira.scope, service.scope]).size).toBe(2);
+    expect(new Set([mira.scope, service.scope, "owner"]).size).toBe(3);
     expect([...stateNames.keys()].sort()).toEqual([
       "owner",
       "person:mira@example.test",
@@ -760,31 +773,32 @@ describe("per-person reading state", () => {
     ]);
   });
 
-  it("refuses a change queued for another account, naming the signed-in scope", async () => {
+  it("refuses a change or read for another account, or without a scope, naming the signed-in scope", async () => {
     const mira = person("mira@example.test");
-    const { scope } = await coverOf(mira);
-    const refused = await setCover(mira, "vol-b", "owner");
-    expect(refused.status).toBe(409);
-    expect(await refused.json()).toEqual({ error: "scope_mismatch" });
-    expect(refused.headers.get(SCOPE)).toBe(scope);
+    const scope = await scopeOf(mira);
+    for (const asked of ["owner", null]) {
+      const refused = await setCover(mira, "vol-b", asked);
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toEqual({ error: "scope_mismatch" });
+      expect(refused.headers.get(SCOPE)).toBe(scope);
+    }
+    expect((await call("/api/state", { claims: mira, headers: { [SCOPE]: "owner" } })).status).toBe(409);
+    expect((await call("/api/state", { claims: mira })).status).toBe(409);
+    expect((await setCover(goodClaims(), "vol-x", null)).status).toBe(409);
     expect((await coverOf(goodClaims())).cover).toBeUndefined();
-    expect((await setCover(mira, "vol-b", scope ?? "")).status).toBe(204);
+    expect((await setCover(mira, "vol-b", scope)).status).toBe(204);
     expect((await coverOf(mira)).cover).toBe("vol-b");
   });
 
-  it("refuses a read for another scope instead of returning state", async () => {
-    const res = await call("/api/sync", {
-      claims: person("mira@example.test"),
-      headers: { [SCOPE]: "owner" },
-    });
-    expect(res.status).toBe(409);
-  });
-
-  it("accepts changes without the scope header only for the owner", async () => {
-    expect((await setCover(goodClaims(), "vol-c")).status).toBe(204);
-    expect((await setCover(person("mira@example.test"), "vol-c")).status).toBe(409);
-    expect((await setCover(serviceClaims(), "vol-c")).status).toBe(409);
-    // Reads without the header answer with the signed-in identity's own state.
-    expect((await call("/api/sync", { claims: person("mira@example.test") })).status).toBe(200);
+  it("serves the legacy unscoped API to the owner only, refusing others as a denial", async () => {
+    expect((await setCover(goodClaims(), "vol-c", null, "/api/sync")).status).toBe(204);
+    expect((await call("/api/sync")).status).toBe(200);
+    for (const claims of [person("mira@example.test"), serviceClaims()]) {
+      const read = await call("/api/sync", { claims });
+      expect(read.status).toBe(403);
+      expect(await read.json()).toEqual({ error: "forbidden" });
+      expect((await setCover(claims, "vol-c", null, "/api/sync")).status).toBe(403);
+    }
+    expect((await coverOf(goodClaims())).cover).toBe("vol-c");
   });
 });
