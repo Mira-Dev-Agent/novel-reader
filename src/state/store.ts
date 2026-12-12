@@ -217,9 +217,15 @@ export class SyncStore {
   private readonly identify: () => Promise<string | null>;
   /**
    * Changes made in this tab that aren't saved yet: waiting for the state lock, or kept after a failed save
-   * until a save works. They are shown on top of the saved state.
+   * until a save works. Each carries the scope it was made under, or null when it was made while the account
+   * wasn't known (it is bound to the account once that is known). Those for the shown scope, and unbound
+   * ones, are shown on top of the saved state.
    */
-  private pending: Mutation[] = [];
+  private pending: { m: Mutation; scope: string | null }[] = [];
+  /** Counts renewals; answers to checks and requests started before the latest one are ignored. */
+  private generation = 0;
+  /** After a renewal, until a response names the signed-in account: nothing saved is shown or bound. */
+  private renewing = false;
   private view: View;
   private readonly listeners = new Set<() => void>();
   /** Chapters marked unread by hand during this session (`slug/id`); automatic read marks skip them. */
@@ -303,7 +309,8 @@ export class SyncStore {
   /** Shows changes at once, then saves them to the shared outbox under the state lock and syncs. */
   private add(mutations: Mutation[]): void {
     const now = Date.now();
-    this.pending.push(...mutations.map((m) => ({ ...m, at: m.at ?? now })));
+    const scope = this.resolved ? this.scope : null;
+    this.pending.push(...mutations.map((m) => ({ m: { ...m, at: m.at ?? now }, scope })));
     this.refresh();
     void this.savePending().then(() => this.sync());
   }
@@ -313,21 +320,27 @@ export class SyncStore {
    * in order and ahead of any changes made since, for the next attempt.
    */
   private savePending(): Promise<void> {
-    // Until the account is known the changes stay in memory, so they're saved for the right one.
-    if (!this.resolved) return Promise.resolve();
     return this.withLock(STATE_LOCK, () => {
-      const batch = this.pending;
-      if (batch.length) {
-        this.pending = [];
+      // Read inside the lock: each change goes to the scope it was made under; an unbound one is bound to
+      // the shown scope only if the account is known by now, otherwise it waits.
+      const failed: typeof this.pending = [];
+      const waiting: typeof this.pending = [];
+      const byScope = new Map<string, Mutation[]>();
+      for (const entry of this.pending) {
+        const scope = entry.scope ?? (this.resolved ? this.scope : null);
+        if (scope === null) waiting.push(entry);
+        else byScope.set(scope, [...(byScope.get(scope) ?? []), entry.m]);
+      }
+      this.pending = [];
+      for (const [scope, batch] of byScope)
         if (
           !this.write((saved) => {
             saved.outbox.push(...batch);
-          })
-        ) {
-          this.pending = [...batch, ...this.pending];
-          this.refresh();
-        }
-      }
+          }, scope)
+        )
+          failed.push(...batch.map((m) => ({ m, scope })));
+      this.pending = [...failed, ...waiting, ...this.pending];
+      if (failed.length) this.refresh();
       return Promise.resolve();
     });
   }
@@ -354,14 +367,11 @@ export class SyncStore {
   }
 
   /**
-   * Shows and syncs `next`'s saved state from now on, and saves it as the scope for every tab. Changes this
-   * tab couldn't save yet were made for the previous account and are dropped rather than sent for this one.
+   * Shows and syncs `next`'s saved state from now on, and saves it as the scope for every tab.
    */
-  private switchScope(next: string, keepPending = false): void {
+  private switchScope(next: string): void {
     if (next === this.scope) return;
-    if (!keepPending && this.pending.length)
-      console.warn("Unsaved changes for another account dropped", this.pending.length);
-    if (!keepPending) this.pending = [];
+    // Unsaved changes keep the scope they were made under and are saved there, not for this account.
     this.keptUnread.clear();
     this.scope = next;
     try {
@@ -379,19 +389,29 @@ export class SyncStore {
    */
   private resolve(): Promise<void> {
     if (this.resolved && !this.needsCheck) return Promise.resolve();
+    const generation = this.generation;
     this.identifying ??= this.identify()
       .then((scope) => {
-        if (scope) {
-          this.switchScope(scope, !this.resolved);
-          this.needsCheck = false;
-        }
-        this.resolved = true;
+        // A check started before a renewal says nothing about the account signed in now.
+        if (generation !== this.generation) return;
+        if (scope) this.confirm(scope);
+        // Without an answer the last confirmed account is assumed at start, but never after a renewal.
+        else if (!this.renewing) this.resolved = true;
         this.refresh();
       })
       .finally(() => {
-        this.identifying = null;
+        if (generation === this.generation) this.identifying = null;
       });
     return this.identifying;
+  }
+
+  /** A response named the signed-in account: show and bind to it from now on. */
+  private confirm(scope: string): void {
+    this.switchScope(scope);
+    this.needsCheck = false;
+    this.renewing = false;
+    this.resolved = true;
+    this.refresh();
   }
 
   private load(scope = this.scope): Saved {
@@ -438,7 +458,8 @@ export class SyncStore {
 
   /** Recomputes the view from the saved state (also called when another tab changed it). */
   refresh(saved: Saved = this.load()): void {
-    this.view = { ...compute(this.resolved ? saved : empty(), this.pending), settled: this.resolved };
+    const shown = this.pending.filter((p) => p.scope === null || p.scope === this.scope).map((p) => p.m);
+    this.view = { ...compute(this.resolved ? saved : empty(), shown), settled: this.resolved };
     for (const listener of this.listeners) listener();
   }
 
@@ -535,6 +556,7 @@ export class SyncStore {
             : ["POST", syncPaths.read(m.slug), { mutationId: m.id, changes: m.changes }];
     const seen = getDenial().stamp();
     const scope = this.scope;
+    const generation = this.generation;
     let answer: Answer;
     try {
       // The refusal check reads a 403's body, so it runs inside the deadline too: a body that stalls after
@@ -561,9 +583,14 @@ export class SyncStore {
       return "retry";
     }
     if (!this.report(answer, seen)) return "retry";
+    if (generation !== this.generation) return "retry";
     if (this.scopeChanged(answer)) return "switched";
-    // Accepted only when the answer is for the scope the change was sent for.
-    if (answer.ok) return answer.scope === scope ? "ok" : "retry";
+    // Accepted only when the answer is for the scope the change was sent for, which also names the account.
+    if (answer.ok && answer.scope === scope) {
+      if (this.renewing) this.confirm(scope);
+      return "ok";
+    }
+    if (answer.ok) return "retry";
     return [400, 413, 422].includes(answer.status) ? "drop" : "retry";
   }
 
@@ -578,13 +605,15 @@ export class SyncStore {
       return true;
     }
     this.switchBudget -= 1;
-    this.switchScope(answer.scope);
+    // The refusal names the signed-in account, so it settles a renewal too.
+    this.confirm(answer.scope);
     return true;
   }
 
   private async pull(): Promise<SyncState | "switched" | null> {
     const seen = getDenial().stamp();
     const scope = this.scope;
+    const generation = this.generation;
     let answer: Answer & { body: unknown };
     try {
       // The refusal check and the body are both read inside the deadline, so a response whose body stalls
@@ -611,9 +640,11 @@ export class SyncStore {
       return null;
     }
     if (!this.report(answer, seen)) return null;
+    if (generation !== this.generation) return null;
     if (this.scopeChanged(answer)) return "switched";
     // A state for a scope other than the one asked for is never saved under this scope's key.
     if (!answer.ok || answer.scope !== scope) return null;
+    if (this.renewing) this.confirm(scope);
     const parsed = SyncState.safeParse(answer.body);
     if (parsed.success) return parsed.data;
     console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
@@ -665,16 +696,12 @@ export class SyncStore {
    */
   wake(): Promise<void> {
     this.retryDelay = MIN_RETRY;
-    // A renewed sign-in may be another account's: the changes made so far are saved for the account they were
-    // made under, and until the check answers nothing saved is shown and new changes wait in memory.
-    const earlier = this.pending;
-    const scope = this.scope;
-    this.pending = [];
-    if (earlier.length && this.resolved)
-      void this.locked((saved) => {
-        saved.outbox.push(...earlier);
-      }, scope);
-    else this.pending = earlier;
+    // A renewed sign-in may be another account's. Changes made so far keep the scope they were made under;
+    // until a response names the account, nothing saved is shown and new changes stay unbound. Checks and
+    // requests already running belong to the earlier sign-in and are ignored.
+    this.generation += 1;
+    this.identifying = null;
+    this.renewing = true;
     this.resolved = false;
     this.needsCheck = true;
     this.refresh();
@@ -697,8 +724,7 @@ export class SyncStore {
       if (e.key === SCOPE_KEY || e.key === null) {
         const saved = this.savedScope();
         if (saved !== this.scope) {
-          // Changes made before this tab knows its account aren't anyone's yet, so they stay.
-          if (this.resolved) this.pending = [];
+          // Unsaved changes keep the scope they were made under (unbound ones stay unbound).
           this.keptUnread.clear();
           this.scope = saved;
         }

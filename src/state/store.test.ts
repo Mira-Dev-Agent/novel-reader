@@ -732,6 +732,7 @@ describe("stalled connections", () => {
         timeoutMs: 30,
       }),
     );
+    await store.ready();
     store.setCover("novel", "vol2");
     await store.sync();
     expect(sent).toHaveLength(1);
@@ -899,6 +900,48 @@ describe("per-account state", () => {
     await store.wake();
     await store.sync();
     expect(fake.covers.get("owner")?.get("novel")).toBe("vol2");
+  });
+
+  it("after a renewal keeps new changes unbound until a response names the account", async () => {
+    const storage = memoryStorage();
+    let who: string | null = "owner";
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    store.setCover("novel", "vol1");
+    await vi.waitFor(() => {
+      expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
+        outbox: [{ cover: "vol1" }],
+      });
+    });
+    // Mira's sign-in replaces the owner's; the account check can't answer yet.
+    who = null;
+    void store.wake();
+    expect(store.getView().settled).toBe(false);
+    store.setCover("other", "vol9");
+    await Promise.resolve();
+    await store.sync();
+    // Not saved under the owner's key, and not shown with the owner's state.
+    expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
+      outbox: [{ cover: "vol1" }],
+    });
+    expect(store.getView().covers).toEqual({ other: "vol9" });
+    // Once the check names Mira, the change is bound to Mira's state.
+    who = MIRA;
+    signedIn.scope = MIRA;
+    (store as unknown as { fetchImpl: typeof fetch }).fetchImpl = fake.fetch;
+    await store.wake();
+    await vi.waitFor(() => {
+      expect(fake.covers.get(MIRA)?.get("other")).toBe("vol9");
+    });
+    expect(fake.covers.get(MIRA)?.get("novel")).toBeUndefined();
   });
 
   it("neither saves nor acknowledges an answer that doesn't name the requested scope", async () => {

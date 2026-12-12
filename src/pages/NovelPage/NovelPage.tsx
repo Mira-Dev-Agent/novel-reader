@@ -41,7 +41,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   const currentId = view.current[slug];
   const current = novel.chapters.find((c) => c.id === currentId);
   // Until the account is known its progress isn't, so no start or continue target is offered yet.
-  const start = current ?? (view.settled ? novel.chapters[0] : undefined);
+  const start = view.settled ? (current ?? novel.chapters[0]) : undefined;
   const done = novel.chapters.filter((c) => c.langs.includes("en")).length;
   const coverVolumes = novel.volumes.filter((v) => v.cover);
   const chosen = coverVolumes.find((v) => v.key === view.covers[slug])?.key ?? novel.cover;
