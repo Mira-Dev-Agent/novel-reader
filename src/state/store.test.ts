@@ -32,6 +32,18 @@ function memoryStorage() {
   };
 }
 
+/** The account named by the shared saved scope record, or null when none is saved. */
+function scopeIn(storage: { getItem: (key: string) => string | null }): string | null {
+  const raw = storage.getItem("novel-reader:sync-scope");
+  if (!raw) return null;
+  try {
+    return (JSON.parse(raw) as { scope: string }).scope;
+  } catch {
+    // A bare scope id, as another tab of an earlier version writes it.
+    return raw;
+  }
+}
+
 let ids = 0;
 /**
  * Store options for a signed-in owner against a Worker that names the owner scope: the account check answers
@@ -870,7 +882,7 @@ describe("per-account state", () => {
     });
     // The early edit went to Mira's state; the owner's saved copy is untouched.
     expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({ outbox: [] });
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(scopeIn(storage)).toBe(MIRA);
     expect(mira.calls.every((c) => c.scope === MIRA)).toBe(true);
   });
 
@@ -889,7 +901,7 @@ describe("per-account state", () => {
     signedIn.scope = MIRA;
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
-      expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+      expect(scopeIn(storage)).toBe(MIRA);
     });
     expect(fake.covers.get(MIRA)?.size ?? 0).toBe(0);
     expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
@@ -1098,7 +1110,7 @@ describe("per-account state", () => {
     answer("owner");
     await Promise.resolve();
     await store.sync();
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(scopeIn(storage)).toBe(MIRA);
     store.setCover("novel", "vol2");
     await vi.waitFor(() => {
       expect(fake.covers.get(MIRA)?.get("novel")).toBe("vol2");
@@ -1177,7 +1189,7 @@ describe("per-account state", () => {
     const storage = {
       getItem: shared.getItem,
       setItem: (key: string, value: string) => {
-        if (key === "novel-reader:sync-scope") scopes.push(value);
+        if (key === "novel-reader:sync-scope") scopes.push((JSON.parse(value) as { scope: string }).scope);
         shared.setItem(key, value);
       },
     };
@@ -1237,7 +1249,7 @@ describe("per-account state", () => {
     signedIn.scope = MIRA;
     open();
     await vi.waitFor(() => {
-      expect(shared.getItem("novel-reader:sync-scope")).toBe(MIRA);
+      expect(scopeIn(shared)).toBe(MIRA);
     });
     // The check sent before that answers "owner" late; it switches nothing back.
     release("owner");
@@ -1310,7 +1322,7 @@ describe("per-account state", () => {
       identify: () => Promise.resolve(who),
     });
     await store.ready();
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(scopeIn(storage)).toBe(MIRA);
     // The key is removed elsewhere: the owner's saved state isn't shown in its place.
     who = { failure: "offline" };
     data.delete("novel-reader:sync-scope");
@@ -1322,7 +1334,7 @@ describe("per-account state", () => {
     who = MIRA;
     await store.sync();
     expect(store.getView().settled).toBe(true);
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(scopeIn(storage)).toBe(MIRA);
   });
 
   it("lets a newer account check confirm after an older pull's answer arrives first", async () => {
@@ -1372,11 +1384,11 @@ describe("per-account state", () => {
     // The older pull answers first and names the owner; the newer check then names Mira.
     open();
     await vi.waitFor(() => {
-      expect(storage.getItem("novel-reader:sync-scope")).toBe("owner");
+      expect(scopeIn(storage)).toBe("owner");
     });
     release(MIRA);
     await vi.waitFor(() => {
-      expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+      expect(scopeIn(storage)).toBe(MIRA);
     });
     store.setCover("other", "vol2");
     await vi.waitFor(() => {
@@ -1391,7 +1403,7 @@ describe("per-account state", () => {
     const storage = {
       getItem: shared.getItem,
       setItem: (key: string, value: string) => {
-        if (key === "novel-reader:sync-scope") scopes.push(value);
+        if (key === "novel-reader:sync-scope") scopes.push((JSON.parse(value) as { scope: string }).scope);
         shared.setItem(key, value);
       },
     };
@@ -1455,7 +1467,7 @@ describe("per-account state", () => {
     release(MIRA);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(scopes).toEqual(["owner"]);
-    expect(shared.getItem("novel-reader:sync-scope")).toBe("owner");
+    expect(scopeIn(shared)).toBe("owner");
   });
 
   it("doesn't clear an expired session reported by a later check when an older pull succeeds", async () => {
@@ -1537,7 +1549,7 @@ describe("per-account state", () => {
     open();
     await synced;
     await store.sync();
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(scopeIn(storage)).toBe(MIRA);
   });
 
   it("records a denial even when a newer check reported offline first", async () => {
@@ -1610,7 +1622,7 @@ describe("per-account state", () => {
       expect(asked).toBe(2);
     });
     await store.sync();
-    expect(storage.getItem("novel-reader:sync-scope")).toBe("owner");
+    expect(scopeIn(storage)).toBe("owner");
     expect(storage.getItem(`novel-reader:sync:${MIRA}`)).toBeNull();
   });
 
@@ -1640,6 +1652,70 @@ describe("per-account state", () => {
     await ready;
     await store.sync();
     expect(getDenial().isDenied()).toBe(false);
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(scopeIn(storage)).toBe(MIRA);
+  });
+
+  it("notices another tab switching away and back before using a late account check", async () => {
+    const storage = memoryStorage();
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked === 2) release = resolve;
+        else resolve("owner");
+      });
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify,
+    });
+    await store.ready();
+    expect(scopeIn(storage)).toBe("owner");
+    // A renewal's check goes out while Mira is signed in.
+    const woke = store.wake();
+    await vi.waitFor(() => {
+      expect(asked).toBe(2);
+    });
+    // Meanwhile another tab confirms Mira and then the owner again; no storage event has arrived here yet.
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other-1" }));
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: "owner", id: "other-2" }));
+    release(MIRA);
+    await woke;
+    await store.sync();
+    expect(scopeIn(storage)).toBe("owner");
+    expect(storage.getItem(`novel-reader:sync:${MIRA}`)).toBeNull();
+  });
+
+  it("saves the confirmed account's scope once storage recovers from a failed write", async () => {
+    const shared = memoryStorage();
+    let full = false;
+    const storage = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (full) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    let who: Identity = "owner";
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    // Mira signs in while storage is full: her scope can't be saved.
+    who = MIRA;
+    full = true;
+    await store.wake();
+    expect(scopeIn(shared)).toBe("owner");
+    // Confirmed again once storage works, it is saved, so an offline start shows Mira's state.
+    full = false;
+    await store.wake();
+    expect(scopeIn(shared)).toBe(MIRA);
   });
 });

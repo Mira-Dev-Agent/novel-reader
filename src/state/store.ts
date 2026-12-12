@@ -152,6 +152,16 @@ interface Answer {
 }
 type KeyValueStorage = Pick<Storage, "getItem" | "setItem">;
 
+/**
+ * The shared saved scope: the account plus an id unique to each write, so a tab can tell that another tab
+ * confirmed an account since it last looked even when the account is the same as before (a switch away and
+ * back). It is only written while holding the state lock, by a tab that has just re-read it (`catchUp`).
+ */
+interface ScopeRecord {
+  scope: string;
+  id: string;
+}
+
 export interface StoreOptions {
   fetch?: typeof fetch;
   /** Shared saved state; null keeps it in memory only. */
@@ -229,11 +239,11 @@ export class SyncStore {
   /** The scope whose state is shown and synced; see the file comment. */
   private scope: string;
   /**
-   * The shared saved scope as this tab last saw or wrote it. A different value in storage means another
-   * tab confirmed an account (or removed the record) since; `catchUp` acts on that before any answer is
-   * used, because the storage event announcing it may arrive only after an answer this tab is handling.
+   * The shared saved scope record as this tab last saw or wrote it. A different record in storage means
+   * another tab confirmed an account (or removed the record) since; `catchUp` acts on that before any answer
+   * is used, because the storage event announcing it may arrive only after an answer this tab is handling.
    */
-  private knownStored: string | null;
+  private knownStored: ScopeRecord | null;
   /** Whether the scope to show is settled (confirmed, or the last confirmed one when that can't be asked). */
   private resolved = false;
   /** Whether the scope must be asked again before anything is sent. */
@@ -291,8 +301,8 @@ export class SyncStore {
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.withLock = options.withLock ?? webLock;
     this.identify = options.identify ?? identifyScope;
-    this.knownStored = this.storedScope();
-    this.scope = this.knownStored ?? OWNER_SCOPE;
+    this.knownStored = this.storedRecord();
+    this.scope = this.knownStored?.scope ?? OWNER_SCOPE;
     // Nothing saved is shown until the account is known (`resolve`).
     this.view = { ...compute(empty(), []), settled: false };
   }
@@ -410,41 +420,57 @@ export class SyncStore {
     return scope === OWNER_SCOPE ? STORAGE_KEY : `${STORAGE_KEY}:${scope}`;
   }
 
-  /** The scope saved by this or another tab, or null when none is saved or it can't be read. */
-  private storedScope(): string | null {
+  /**
+   * The scope record saved by this or another tab, or null when none is saved or it can't be read. A bare
+   * scope id (the form written before records had ids) reads as that scope with a fixed id.
+   */
+  private storedRecord(): ScopeRecord | null {
+    let raw: string | null | undefined;
     try {
-      return this.storage?.getItem(SCOPE_KEY) || null;
+      raw = this.storage?.getItem(SCOPE_KEY);
     } catch {
       return null;
     }
+    if (!raw) return null;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        "scope" in parsed &&
+        "id" in parsed &&
+        typeof parsed.scope === "string" &&
+        typeof parsed.id === "string" &&
+        parsed.scope
+      )
+        return { scope: parsed.scope, id: parsed.id };
+    } catch {
+      // Not JSON: a bare scope id.
+    }
+    return { scope: raw, id: "" };
   }
 
   /**
    * Shows and syncs `next`'s saved state from now on, and saves it as the scope for every tab.
    */
   private switchScope(next: string): void {
-    if (next === this.scope) {
-      // The shown scope is unchanged, but the saved one may have been removed meanwhile; it is written again
-      // so a later start (offline included) shows this account, not the owner's default. A different saved
-      // scope is left alone: another tab confirmed it, and this tab follows it from the storage event.
-      if (this.storedScope() === null)
-        try {
-          this.storage?.setItem(SCOPE_KEY, next);
-          this.knownStored = next;
-        } catch {
-          // Saved on the next confirmation instead.
-        }
-      return;
+    // Called only from `confirm`, inside the state lock right after `catchUp` found the saved record
+    // unchanged, so `knownStored` is what storage holds and no other tab writes before this does. The record
+    // is written whenever it doesn't name `next`: on a switch, when it was removed, and when an earlier
+    // write failed (storage full), so a later start (offline included) shows this account.
+    if (this.storage && this.knownStored?.scope !== next) {
+      const record = { scope: next, id: this.newId() };
+      try {
+        this.storage.setItem(SCOPE_KEY, JSON.stringify(record));
+        this.knownStored = record;
+      } catch {
+        // Written again at the next confirmation.
+      }
     }
+    if (next === this.scope) return;
     // Unsaved changes keep the scope they were made under and are saved there, not for this account.
     this.keptUnread.clear();
     this.scope = next;
-    try {
-      this.storage?.setItem(SCOPE_KEY, next);
-      this.knownStored = next;
-    } catch {
-      // The other tabs learn the scope from their own next request instead.
-    }
     this.refresh();
   }
 
@@ -459,26 +485,11 @@ export class SyncStore {
     const generation = this.generation;
     const order = ++this.order;
     const check: Promise<void> = this.identify()
-      .then((identity) => {
-        // A check started before a renewal, or sent before the request whose answer last confirmed the
-        // account, says nothing about the account signed in now.
-        // Another tab's confirmation not yet seen here starts a new generation first (`catchUp`).
-        this.catchUp();
-        if (generation !== this.generation || order < this.confirmedAt) return;
-        const scope = typeof identity === "string" ? identity : null;
-        // Any answer is the newest news so far unless a later request's outcome was already reported; a named
-        // account is recorded as reported too, so an older failure can't be published over it afterwards.
-        // A denial is always recorded: it is a sticky refusal with its own ordering (the denial stamp), and a
-        // newer connection report (such as offline) says nothing against it.
-        const failure = identity !== null && typeof identity === "object" ? identity.failure : null;
-        if (failure === "denied") void getDenial().reportDenied();
-        else if (identity !== null && this.reportable(order) && failure !== null) reportConnection(failure);
-        if (scope) this.confirm(scope, order);
-        // Without an answer the last confirmed account is assumed at start, only when the server couldn't be
-        // reached or the sign-in expired (`mayAssume`), and never after a renewal.
-        else if (!this.renewing && mayAssume(identity)) this.resolved = true;
-        this.refresh();
-      })
+      .then((identity) =>
+        this.underStateLock(() => {
+          this.identified(identity, generation, order);
+        }),
+      )
       .finally(() => {
         if (this.identifying === check) this.identifying = null;
       });
@@ -487,10 +498,43 @@ export class SyncStore {
   }
 
   /**
+   * Runs `task` holding the state lock, the lock every write of the saved scope record takes. Answers are
+   * handled inside it, so re-reading the record (`catchUp`), deciding and writing it can't interleave with
+   * another tab's confirmation. `task` must not take the state lock itself.
+   */
+  private underStateLock<T>(task: () => T): Promise<T> {
+    return this.withLock(STATE_LOCK, () => Promise.resolve(task()));
+  }
+
+  /** Handles an account check's answer (inside the state lock). */
+  private identified(identity: Identity, generation: number, order: number): void {
+    // A check started before a renewal, or sent before the request whose answer last confirmed the
+    // account, says nothing about the account signed in now.
+    // Another tab's confirmation not yet seen here starts a new generation first (`catchUp`).
+    this.catchUp();
+    if (generation !== this.generation || order < this.confirmedAt) return;
+    const scope = typeof identity === "string" ? identity : null;
+    // Any answer is the newest news so far unless a later request's outcome was already reported; a named
+    // account is recorded as reported too, so an older failure can't be published over it afterwards.
+    // A denial is always recorded: it is a sticky refusal with its own ordering (the denial stamp), and a
+    // newer connection report (such as offline) says nothing against it.
+    const failure = identity !== null && typeof identity === "object" ? identity.failure : null;
+    if (failure === "denied") void getDenial().reportDenied();
+    else if (identity !== null && this.reportable(order) && failure !== null) reportConnection(failure);
+    if (scope) this.confirm(scope, order);
+    // Without an answer the last confirmed account is assumed at start, only when the server couldn't be
+    // reached or the sign-in expired (`mayAssume`), and never after a renewal.
+    else if (!this.renewing && mayAssume(identity)) this.resolved = true;
+    this.refresh();
+  }
+
+  /**
    * The answer to request `order` named the signed-in account: show and bind to it from now on. Checks and
    * requests sent before that request can no longer confirm anything (`confirmedAt`); those sent after it
    * still can, so a newer sign-in's answer is never discarded because an older one arrived first.
    */
+  // Runs inside the state lock (answers are handled under it), so its write of the saved scope record can't
+  // interleave with another tab's.
   private confirm(scope: string, order: number): void {
     // Changes made in this generation while the account wasn't known are this account's, bound at once so a
     // later switch can't carry them elsewhere. (Unbound changes of earlier generations were already dropped.)
@@ -692,6 +736,18 @@ export class SyncStore {
         reportConnection("offline");
       return "retry";
     }
+    const got = answer;
+    return this.underStateLock(() => this.pushed(got, scope, generation, order, seen));
+  }
+
+  /** Handles a push's answer (inside the state lock). */
+  private pushed(
+    answer: Answer,
+    scope: string,
+    generation: number,
+    order: number,
+    seen: DenialStamp,
+  ): SendResult {
     // An answer to a request from before a renewal, or from before another tab's confirmation (`catchUp`),
     // is about an earlier sign-in: neither reported nor used.
     this.catchUp();
@@ -765,6 +821,18 @@ export class SyncStore {
         reportConnection("offline");
       return null;
     }
+    const got = answer;
+    return this.underStateLock(() => this.pulled(got, scope, generation, order, seen));
+  }
+
+  /** Handles a pull's answer (inside the state lock). */
+  private pulled(
+    answer: Answer & { body: unknown },
+    scope: string,
+    generation: number,
+    order: number,
+    seen: DenialStamp,
+  ): SyncState | "switched" | null {
     this.catchUp();
     if (generation !== this.generation) return null;
     // Sent before the latest confirmation: its state is still that scope's and may be saved for it, but the
@@ -890,11 +958,11 @@ export class SyncStore {
   private catchUp(): boolean {
     // Without shared storage no other tab can change anything.
     if (!this.storage) return false;
-    const stored = this.storedScope();
-    if (stored === this.knownStored) return false;
+    const stored = this.storedRecord();
+    if (stored?.scope === this.knownStored?.scope && stored?.id === this.knownStored?.id) return false;
     this.knownStored = stored;
     if (stored === null) void this.wake();
-    else this.follow(stored);
+    else this.follow(stored.scope);
     return true;
   }
 
