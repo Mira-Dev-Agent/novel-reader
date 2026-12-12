@@ -396,9 +396,8 @@ export class SyncStore {
   /** Shows changes at once, then saves them to the shared outbox under the state lock and syncs. */
   private add(mutations: Mutation[]): void {
     const now = Date.now();
-    // Another tab's confirmation already saved is followed before binding, so the change is bound to the
-    // account confirmed most recently, not one this tab showed before noticing.
-    this.catchUp();
+    // The calling change method has already caught up with the saved scope record (once, so its own checks
+    // and this binding use the same record); the change is bound to that account and remembers the record.
     const scope = this.resolved ? this.scope : null;
     const generation = this.generation;
     const seen = this.knownStored?.id ?? null;
@@ -574,6 +573,20 @@ export class SyncStore {
     return this.withLock(STATE_LOCK, () => Promise.resolve(task()));
   }
 
+  /**
+   * Whether this browser has confirmed an account before: a saved scope record, or the owner's saved state
+   * from before records existed. Without either there is no last confirmed account to fall back to, and
+   * assuming the owner's default scope would bind whoever is using the browser to the owner's state.
+   */
+  private confirmedBefore(): boolean {
+    if (this.knownStored !== null) return true;
+    try {
+      return Boolean(this.storage?.getItem(STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  }
+
   /** Handles an account check's answer (inside the state lock). */
   private identified(identity: Identity, generation: number, order: number): void {
     // A check started before a renewal, or sent before the request whose answer last confirmed the
@@ -592,7 +605,7 @@ export class SyncStore {
     if (scope) this.confirm(scope, order);
     // Without an answer the last confirmed account is assumed at start, only when the server couldn't be
     // reached or the sign-in expired (`mayAssume`), and never after a renewal.
-    else if (!this.renewing && mayAssume(identity)) this.resolved = true;
+    else if (!this.renewing && mayAssume(identity) && this.confirmedBefore()) this.resolved = true;
     this.refresh();
   }
 

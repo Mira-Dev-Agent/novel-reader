@@ -1883,4 +1883,56 @@ describe("per-account state", () => {
     expect(scopeIn(shared)).toBe(MIRA);
     expect(storage.getItem(`novel-reader:sync:${MIRA}`) ?? "").toContain("vol5");
   });
+
+  it("assumes no account on a profile that never confirmed one when the first check is offline", async () => {
+    const storage = memoryStorage();
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve({ failure: "offline" }),
+    });
+    await store.ready();
+    expect(store.getView().settled).toBe(false);
+    store.setCover("novel", "vol2");
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync")).toBeNull();
+  });
+
+  it("binds a hand-made unread mark and its bookkeeping to one reading of the saved account", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const shared = memoryStorage();
+    // From the first read inside setRead on, another tab's Mira record is what storage holds.
+    let flip = false;
+    const storage = {
+      getItem: (key: string) => {
+        const value = shared.getItem(key);
+        if (flip && key === "novel-reader:sync-scope") {
+          flip = false;
+          shared.setItem(key, JSON.stringify({ scope: MIRA, id: "other" }));
+        }
+        return value;
+      },
+      setItem: shared.setItem,
+    };
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve("owner"),
+    });
+    await store.ready();
+    flip = true;
+    store.setRead("novel", ["c1"], "unread");
+    await Promise.resolve();
+    // The mark was made under the owner's record, which changed before it was saved: saved for nobody.
+    expect(shared.getItem(`novel-reader:sync:${MIRA}`) ?? "").not.toContain("unread");
+    expect(shared.getItem("novel-reader:sync") ?? "").not.toContain("unread");
+    expect(warn).toHaveBeenCalledWith("Dropped changes made while another tab was switching accounts", [
+      expect.objectContaining({ kind: "read" }),
+    ]);
+    warn.mockRestore();
+  });
 });
