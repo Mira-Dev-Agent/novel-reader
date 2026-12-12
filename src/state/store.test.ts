@@ -1170,7 +1170,27 @@ describe("per-account state", () => {
   });
 
   it("ignores an account check sent before a scope refusal named the signed-in account", async () => {
-    const storage = memoryStorage();
+    const shared = memoryStorage();
+    // Every account the store saves as current, in order.
+    const scopes: string[] = [];
+    const storage = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (key === "novel-reader:sync-scope") scopes.push(value);
+        shared.setItem(key, value);
+      },
+    };
+    // Two changes queued for the owner.
+    const change = (id: string, slug: string) => ({ kind: "cover", id, at: Date.now(), slug, cover: "vol1" });
+    shared.setItem(
+      "novel-reader:sync",
+      JSON.stringify({
+        v: 1,
+        snapshot: emptyState,
+        acked: [],
+        outbox: [change("q1", "a"), change("q2", "b")],
+      }),
+    );
     let release: (identity: Identity) => void = () => undefined;
     let asked = 0;
     const identify = () =>
@@ -1179,18 +1199,21 @@ describe("per-account state", () => {
         if (asked <= 2) resolve({ failure: "offline" });
         else release = resolve;
       });
-    const fake = server({ scope: MIRA });
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
     let open: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       open = resolve;
     });
     let first = true;
     const fetchImpl = async (path: string, init?: RequestInit) => {
+      // Answered for the account signed in when sent; the first answer is delivered only once released.
+      const response = fake.fetch(path, init);
       if (first) {
         first = false;
         await gate;
       }
-      return fake.fetch(path, init);
+      return response;
     };
     const store = new SyncStore({
       fetch: fetchImpl as unknown as typeof fetch,
@@ -1200,8 +1223,8 @@ describe("per-account state", () => {
       identify,
     });
     await store.ready();
-    // The owner is assumed offline; a queued change is being sent while a second sync asks for the account.
-    store.setCover("novel", "vol1");
+    // The first change is being sent (as the owner) when a second sync asks for the account, still as the owner.
+    void store.sync();
     await vi.waitFor(() => {
       expect(first).toBe(false);
     });
@@ -1209,21 +1232,20 @@ describe("per-account state", () => {
     await vi.waitFor(() => {
       expect(asked).toBe(3);
     });
-    // The send is refused with 409 naming Mira, so the store switches to Mira's state.
+    // Mira signs in; the second change, sent after that check, is refused with 409 naming Mira.
+    signedIn.scope = MIRA;
     open();
     await vi.waitFor(() => {
-      expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+      expect(shared.getItem("novel-reader:sync-scope")).toBe(MIRA);
     });
-    // The check sent before that answers "owner" late; it doesn't switch back.
+    // The check sent before that answers "owner" late; it switches nothing back.
     release("owner");
-    await Promise.resolve();
-    await store.sync();
-    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
-    store.setCover("other", "vol2");
-    await vi.waitFor(() => {
-      expect(fake.covers.get(MIRA)?.get("other")).toBe("vol2");
-    });
-    expect(storage.getItem("novel-reader:sync")).not.toContain("vol2");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    // The first change's answer confirmed the owner, the refusal then Mira, and nothing switched back.
+    expect(scopes).toEqual(["owner", MIRA]);
+    expect(store.getView().settled).toBe(true);
+    // The owner's second change stays queued for the owner.
+    expect(shared.getItem("novel-reader:sync")).toContain("q2");
   });
 
   it("shows nothing saved while an unreadable denial record blocks the account check", async () => {
@@ -1295,5 +1317,70 @@ describe("per-account state", () => {
     await Promise.resolve();
     expect(store.getView().settled).toBe(false);
     expect(store.getView().covers).toEqual({});
+    // Mira is confirmed again: the removed scope is saved again, so a later offline start shows her state.
+    who = MIRA;
+    await store.sync();
+    expect(store.getView().settled).toBe(true);
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+  });
+
+  it("lets a newer account check confirm after an older pull's answer arrives first", async () => {
+    const storage = memoryStorage();
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked <= 2) resolve({ failure: "offline" });
+        else release = resolve;
+      });
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let pulling = false;
+    const fetchImpl = async (path: string, init?: RequestInit) => {
+      // The pull is answered for the account signed in when it was sent, but delivered only once released.
+      const response = fake.fetch(path, init);
+      if ((init?.method ?? "GET") === "GET" && !pulling) {
+        pulling = true;
+        await gate;
+      }
+      return response;
+    };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      identify,
+    });
+    await store.ready();
+    void store.sync();
+    await vi.waitFor(() => {
+      expect(pulling).toBe(true);
+    });
+    // Mira signs in; a second sync's account check goes out after the owner's pull was sent.
+    signedIn.scope = MIRA;
+    void store.sync();
+    await vi.waitFor(() => {
+      expect(asked).toBe(3);
+    });
+    // The older pull answers first and names the owner; the newer check then names Mira.
+    open();
+    await vi.waitFor(() => {
+      expect(storage.getItem("novel-reader:sync-scope")).toBe("owner");
+    });
+    release(MIRA);
+    await vi.waitFor(() => {
+      expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    });
+    store.setCover("other", "vol2");
+    await vi.waitFor(() => {
+      expect(fake.covers.get(MIRA)?.get("other")).toBe("vol2");
+    });
+    expect(storage.getItem("novel-reader:sync")).not.toContain("vol2");
   });
 });

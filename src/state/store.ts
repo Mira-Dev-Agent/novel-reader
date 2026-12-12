@@ -251,6 +251,14 @@ export class SyncStore {
    * in and are dropped when it ends (`supersede`), because nothing can tell whose they were.
    */
   private generation = 0;
+  /**
+   * Orders every account check, push and pull by when it was sent. `confirmedAt` is the order of the request
+   * whose answer last confirmed the account. An answer to a request sent before that one was sent with what
+   * may be an earlier sign-in's cookie, so it can't confirm, switch or report anything; a later request's
+   * answer always can, even if an earlier one arrived after it was sent.
+   */
+  private order = 0;
+  private confirmedAt = -1;
   /** After a renewal, until a response names the signed-in account: nothing saved is shown or bound. */
   private renewing = false;
   private view: View;
@@ -407,7 +415,17 @@ export class SyncStore {
    * Shows and syncs `next`'s saved state from now on, and saves it as the scope for every tab.
    */
   private switchScope(next: string): void {
-    if (next === this.scope) return;
+    if (next === this.scope) {
+      // The shown scope is unchanged, but the saved one may have been removed or replaced meanwhile; it is
+      // written again so a later start (offline included) shows this account, not the owner's default.
+      if (this.storedScope() !== next)
+        try {
+          this.storage?.setItem(SCOPE_KEY, next);
+        } catch {
+          // Saved on the next confirmation instead.
+        }
+      return;
+    }
     // Unsaved changes keep the scope they were made under and are saved there, not for this account.
     this.keptUnread.clear();
     this.scope = next;
@@ -426,40 +444,43 @@ export class SyncStore {
    */
   private resolve(): Promise<void> {
     if (this.resolved && !this.needsCheck) return Promise.resolve();
+    if (this.identifying) return this.identifying;
     const generation = this.generation;
-    this.identifying ??= this.identify()
+    const order = ++this.order;
+    const check: Promise<void> = this.identify()
       .then((identity) => {
-        // A check started before a renewal says nothing about the account signed in now.
-        if (generation !== this.generation) return;
+        // A check started before a renewal, or sent before the request whose answer last confirmed the
+        // account, says nothing about the account signed in now.
+        if (generation !== this.generation || order < this.confirmedAt) return;
         const scope = typeof identity === "string" ? identity : null;
         if (identity !== null && typeof identity === "object") {
           if (identity.failure === "denied") void getDenial().reportDenied();
           else reportConnection(identity.failure);
         }
-        if (scope) this.confirm(scope);
+        if (scope) this.confirm(scope, order);
         // Without an answer the last confirmed account is assumed at start, only when the server couldn't be
         // reached or the sign-in expired (`mayAssume`), and never after a renewal.
         else if (!this.renewing && mayAssume(identity)) this.resolved = true;
         this.refresh();
       })
       .finally(() => {
-        if (generation === this.generation) this.identifying = null;
+        if (this.identifying === check) this.identifying = null;
       });
-    return this.identifying;
+    this.identifying = check;
+    return check;
   }
 
-  /** A response named the signed-in account: show and bind to it from now on. */
-  private confirm(scope: string): void {
+  /**
+   * The answer to request `order` named the signed-in account: show and bind to it from now on. Checks and
+   * requests sent before that request can no longer confirm anything (`confirmedAt`); those sent after it
+   * still can, so a newer sign-in's answer is never discarded because an older one arrived first.
+   */
+  private confirm(scope: string, order: number): void {
     // Changes made in this generation while the account wasn't known are this account's, bound at once so a
     // later switch can't carry them elsewhere. (Unbound changes of earlier generations were already dropped.)
     for (const entry of this.pending)
       if (entry.scope === null && entry.generation === this.generation) entry.scope = scope;
-    // A live response settles the account, so an account check still running (sent earlier, possibly with
-    // an earlier sign-in's cookie) must not override it: a new generation ignores that check's answer. The
-    // request that brought this response has already been answered, and every request after it is sent
-    // in the new generation, so nothing current is lost.
-    this.generation += 1;
-    this.identifying = null;
+    this.confirmedAt = Math.max(this.confirmedAt, order);
     this.switchScope(scope);
     this.needsCheck = false;
     this.renewing = false;
@@ -613,6 +634,7 @@ export class SyncStore {
     const seen = getDenial().stamp();
     const scope = this.scope;
     const generation = this.generation;
+    const order = ++this.order;
     let answer: Answer;
     try {
       // The refusal check reads a 403's body, so it runs inside the deadline too: a body that stalls after
@@ -635,19 +657,23 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (generation === this.generation && (isNetworkFailure(error) || error instanceof DeadlineError))
+      if (this.current(generation, order) && (isNetworkFailure(error) || error instanceof DeadlineError))
         reportConnection("offline");
       return "retry";
     }
     // An answer to a request from before a renewal is about the earlier sign-in: neither reported nor used.
     if (generation !== this.generation) return "retry";
+    // Sent before the latest confirmation: the change counts as accepted only if the answer names the scope
+    // it was sent for (the server applied it there), but the answer confirms, switches and reports nothing.
+    if (order < this.confirmedAt)
+      return answer.ok && answer.refusal === null && answer.scope === scope ? "ok" : "retry";
     if (!this.report(answer, seen)) return "retry";
-    if (this.scopeChanged(answer)) return "switched";
+    if (this.scopeChanged(answer, order)) return "switched";
     // Accepted only when the answer is for the scope the change was sent for, which also names the account.
     if (answer.ok && answer.scope === scope) {
       // A success naming the scope confirms the account: after a renewal, after an account check that
       // couldn't name it, and when it was only assumed.
-      if (this.needsCheck) this.confirm(scope);
+      if (this.needsCheck) this.confirm(scope, order);
       return "ok";
     }
     if (answer.ok) return "retry";
@@ -658,7 +684,7 @@ export class SyncStore {
    * Handles the Worker's scope refusal (409 naming the signed-in scope): switches to that scope while this
    * drain's allowance lasts, and returns true either way (the request wasn't applied).
    */
-  private scopeChanged(answer: Answer): boolean {
+  private scopeChanged(answer: Answer, order: number): boolean {
     if (answer.status !== 409 || !answer.scope) return false;
     if (this.switchBudget <= 0) {
       this.switchBudget = -1;
@@ -666,7 +692,7 @@ export class SyncStore {
     }
     this.switchBudget -= 1;
     // The refusal names the signed-in account, so it settles a renewal too.
-    this.confirm(answer.scope);
+    this.confirm(answer.scope, order);
     return true;
   }
 
@@ -674,6 +700,7 @@ export class SyncStore {
     const seen = getDenial().stamp();
     const scope = this.scope;
     const generation = this.generation;
+    const order = ++this.order;
     let answer: Answer & { body: unknown };
     try {
       // The refusal check and the body are both read inside the deadline, so a response whose body stalls
@@ -696,16 +723,19 @@ export class SyncStore {
         };
       });
     } catch (error) {
-      if (generation === this.generation && (isNetworkFailure(error) || error instanceof DeadlineError))
+      if (this.current(generation, order) && (isNetworkFailure(error) || error instanceof DeadlineError))
         reportConnection("offline");
       return null;
     }
     if (generation !== this.generation) return null;
-    if (!this.report(answer, seen)) return null;
-    if (this.scopeChanged(answer)) return "switched";
+    // Sent before the latest confirmation: its state is still that scope's and may be saved for it, but the
+    // answer confirms, switches and reports nothing.
+    const stale = order < this.confirmedAt;
+    if (stale ? answer.refusal !== null : !this.report(answer, seen)) return null;
+    if (!stale && this.scopeChanged(answer, order)) return "switched";
     // A state for a scope other than the one asked for is never saved under this scope's key.
     if (!answer.ok || answer.scope !== scope) return null;
-    if (this.needsCheck) this.confirm(scope);
+    if (!stale && this.needsCheck) this.confirm(scope, order);
     const parsed = SyncState.safeParse(answer.body);
     if (parsed.success) return parsed.data;
     console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
@@ -737,6 +767,11 @@ export class SyncStore {
       void getDenial().confirmAuthorised(seen);
     }
     return true;
+  }
+
+  /** Whether a request's failure may still be reported: same generation, not sent before the latest confirmation. */
+  private current(generation: number, order: number): boolean {
+    return generation === this.generation && order >= this.confirmedAt;
   }
 
   private scheduleRetry(): void {
