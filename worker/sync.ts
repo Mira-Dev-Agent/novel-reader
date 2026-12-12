@@ -5,7 +5,6 @@
  */
 import type { z } from "zod";
 import { version as DEPLOYED_VERSION } from "@/package.json";
-import { CLIENT_VERSION_HEADER, compareVersions, parseVersion } from "@/shared/clientVersion.ts";
 import { SLUG_PATTERN } from "@/shared/schema.ts";
 import {
   CoverBody,
@@ -18,7 +17,9 @@ import {
   type SyncState,
 } from "@/shared/sync.ts";
 import { json, noContent } from "@/worker/http.ts";
-import type { StateScope } from "@/worker/scope.ts";
+import type { StateScope } from "arcanum-accounts/scope";
+import { stateRefusal, updateRequired } from "arcanum-accounts/state-api";
+import { effectiveMinimum } from "arcanum-accounts/version";
 import type { Change } from "@/worker/state.ts";
 
 /** Largest request body accepted; a full read-mark batch is well under this. */
@@ -105,45 +106,15 @@ export async function handleSync(
 ): Promise<Response | null> {
   const base = [SYNC_PATH, LEGACY_SYNC_PATH].find((b) => path === b || path.startsWith(`${b}/`));
   if (!base) return null;
+  // Only app versions before per-account state use the legacy path; they are told to update. Every other request
+  // passes the shared account checks (arcanum-accounts/state-api): a current app version, then the signed-in
+  // scope. The minimum version is the configured one, capped at the version this Worker was deployed with.
   const response =
-    versionRefusal(request, base, minVersion) ??
-    scopeRefusal(request, scope) ??
+    (base === LEGACY_SYNC_PATH ? updateRequired() : null) ??
+    stateRefusal(request, { scopeId: scope.id, minimum: effectiveMinimum(minVersion, DEPLOYED_VERSION) }) ??
     (await route(request, path, state));
   response?.headers.set(SYNC_SCOPE_HEADER, scope.id);
   return response;
-}
-
-/**
- * Refuses apps too old for this API (shared/clientVersion.ts) with 426 `update_required`: every request on the
- * legacy path, which only versions before per-account state use, requests naming no valid version, and versions
- * below `minVersion`. Current versions reload into the new build; older ones keep their changes queued.
- */
-function versionRefusal(request: Request, base: string, minVersion: string | undefined): Response | null {
-  const version = parseVersion(request.headers.get(CLIENT_VERSION_HEADER) ?? "");
-  if (base === LEGACY_SYNC_PATH || !version) return json(426, { error: "update_required" });
-  const minimum = effectiveMinimum(minVersion);
-  return minimum && compareVersions(version, minimum) < 0 ? json(426, { error: "update_required" }) : null;
-}
-
-/**
- * The minimum version in force: the configured one, but never above the version this Worker was deployed with
- * (the app it serves), so a minimum set too high can't refuse the current app. Unset or malformed sets none.
- */
-function effectiveMinimum(minVersion: string | undefined): [number, number, number] | null {
-  if (!minVersion?.trim()) return null;
-  const configured = parseVersion(minVersion);
-  if (!configured) {
-    console.warn("MIN_CLIENT_VERSION is not MAJOR.MINOR.PATCH; no minimum applied", minVersion);
-    return null;
-  }
-  const deployed = parseVersion(DEPLOYED_VERSION);
-  return deployed && compareVersions(configured, deployed) > 0 ? deployed : configured;
-}
-
-/** Refuses a request that doesn't name the signed-in scope with 409 `scope_mismatch`. */
-function scopeRefusal(request: Request, scope: StateScope): Response | null {
-  if (request.headers.get(SYNC_SCOPE_HEADER) === scope.id) return null;
-  return json(409, { error: "scope_mismatch" });
 }
 
 async function route(request: Request, path: string, state: StateApi): Promise<Response | null> {

@@ -131,7 +131,7 @@ the current app.
 `signer/` is a Lambda (`nodejs24.x`, behind a Function URL) that hands the Worker read-only S3 credentials for
 15 minutes. Only the Worker can use it: each request carries an HMAC-SHA-256 over the key ID, timestamp and a hash
 of the signed-in Access assertion, made with a channel key both sides hold (`shared/signerChannel.ts`). The signer
-then validates the assertion itself (`shared/accessJwt.ts`, the same rules as the Worker), and calls STS `AssumeRole` on the
+then validates the assertion itself (`arcanum-accounts/access`, the same rules as the Worker), and calls STS `AssumeRole` on the
 role named by its `ORIGIN_ROLE_ARN` environment variable, with a session policy allowing only `s3:GetObject` on
 the content shapes and the two Android objects (`signer/src/credentials.ts`). Any channel failure answers a
 generic `channel` error, which the Worker turns into a temporary 503.
@@ -162,7 +162,7 @@ Cloudflare Access protects the whole hostname and decides who may sign in (one g
 the Worker and signer keep no list of people. They accept a current Access application token (`type: "app"`) for
 this application that names one subject: a person's email, or the client ID of a service token listed in
 `ACCESS_SERVICE_CLIENT_IDS` / `serviceClientIds` (used by headless agent tests, which send the
-`CF-Access-Client-Id` and `CF-Access-Client-Secret` headers). Reading state is per identity (`worker/scope.ts`):
+`CF-Access-Client-Id` and `CF-Access-Client-Secret` headers). Reading state is per identity (`arcanum-accounts/scope`):
 the `OWNER_EMAILS` share the original state, every other person and each service token get their own, and the
 app keeps its saved copy per identity. The state API is `/api/state`, and every request names the expected scope
 (`x-sync-scope`, which `/api/me` also returns); the Worker refuses a missing or different scope with 409. Every

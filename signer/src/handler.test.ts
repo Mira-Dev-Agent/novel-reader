@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
+import { AccessJwtVerifier } from "arcanum-accounts/access";
 import { base64UrlEncode, importChannelKey, signRequest } from "@/shared/signerChannel.ts";
 import type { AssumeRole } from "@/signer/src/credentials.ts";
 import { BUDGET_MS, handle, type FunctionUrlEvent, type SignerDeps } from "@/signer/src/handler.ts";

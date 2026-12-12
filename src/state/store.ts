@@ -48,7 +48,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
-import { CLIENT_VERSION_HEADER } from "@/shared/clientVersion.ts";
+import { CLIENT_VERSION_HEADER } from "arcanum-accounts/version";
 import { ChapterId, CoverKey, Slug } from "@/shared/schema.ts";
 import {
   DEFAULT_SETTINGS,
