@@ -27,6 +27,7 @@ import { serveContent, type ContentSource } from "@/worker/content.ts";
 import { deniedPage } from "@/worker/denied.ts";
 import { json } from "@/worker/http.ts";
 import { serveRenew } from "@/worker/renew.ts";
+import { stateScope } from "@/worker/scope.ts";
 import type { ReadingState } from "@/worker/state.ts";
 import { handleSync, type StateApi } from "@/worker/sync.ts";
 import { Timing } from "@/worker/timing.ts";
@@ -39,8 +40,13 @@ export interface Env {
   /** Access team domain with scheme, e.g. `https://<team>.cloudflareaccess.com`. */
   ACCESS_TEAM_DOMAIN: string;
   ACCESS_AUD: string;
-  /** Comma-separated owner emails. */
+  /**
+   * Comma-separated emails whose reading state is the original `owner` state object (worker/scope.ts). It
+   * maps state only; who may sign in is the Access policy's decision.
+   */
   OWNER_EMAILS: string;
+  /** Comma-separated client IDs of the Access service tokens accepted (agent tests); unset accepts none. */
+  ACCESS_SERVICE_CLIENT_IDS?: string | undefined;
   /**
    * How the bucket is read: `key` (the default when unset) signs requests with the S3 key below; `signer`
    * signs them with short-lived credentials from the signer Lambda (worker/credentials.ts). Any other value
@@ -101,12 +107,11 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     verifyAccess(request, {
       teamDomain: env.ACCESS_TEAM_DOMAIN,
       audience: env.ACCESS_AUD,
-      ownerEmails: env.OWNER_EMAILS,
+      serviceClientIds: env.ACCESS_SERVICE_CLIENT_IDS,
     }),
   );
   if (!access.ok) {
     if (access.reason === "unavailable") return json(503, { error: "access_unavailable" });
-    if (access.reason === "not_owner") return json(403, { error: "forbidden" });
     return json(401, { error: "unauthenticated" });
   }
 
@@ -117,7 +122,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
     // `json` sends Cache-Control: no-store, so no cache answers the check in the Worker's place.
     return json(200, { ok: true });
   }
-  // Reached only with a valid owner token: the checks above answered every other request.
+  // Reached only with a valid token: the checks above answered every other request.
   if (path === RENEW_PATH) return serveRenew(request, url);
   if (path.startsWith(CONTENT_PREFIX)) {
     if (request.method !== "GET" && request.method !== "HEAD")
@@ -138,9 +143,10 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
   );
   if (app) return app;
 
-  // One state object holds the single owner's reading state.
-  const state = env.SYNC.get(env.SYNC.idFromName("owner")) as unknown as StateApi;
-  const sync = await handleSync(request, path, state);
+  // Each identity has its own state object; the owner's emails share the original one (worker/scope.ts).
+  const scope = await stateScope(access.identity, env.OWNER_EMAILS);
+  const state = env.SYNC.get(env.SYNC.idFromName(scope.name)) as unknown as StateApi;
+  const sync = await handleSync(request, path, state, scope);
   return sync ?? json(404, { error: "not_found" });
 }
 

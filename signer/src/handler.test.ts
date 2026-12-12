@@ -66,6 +66,7 @@ const nowSeconds = () => Math.floor(clock / 1000);
 const goodClaims = (): Record<string, unknown> => ({
   iss: TEAM,
   aud: [AUD],
+  type: "app",
   email: OWNER,
   exp: nowSeconds() + 600,
   nbf: nowSeconds() - 10,
@@ -378,10 +379,24 @@ describe("assertion", () => {
       expect((await call(await event({ assertion }))).status).toBe(401);
   });
 
-  it("answers 403 for a valid token whose email isn't an owner", async () => {
-    const { status, body } = await withClaims({ ...goodClaims(), email: "someone@example.test" });
-    expect(status).toBe(403);
-    expect(body).toEqual({ error: "forbidden" });
+  it("issues credentials for any person the Access policy admitted", async () => {
+    const { status } = await withClaims({ ...goodClaims(), email: "someone@example.test" });
+    expect(status).toBe(200);
+  });
+
+  it("refuses service tokens until their client ID is configured, and tokens without one subject", async () => {
+    const service = { ...goodClaims(), email: "", common_name: "agent-tests.access" };
+    expect((await withClaims(service)).status).toBe(401);
+    expect((await withClaims({ ...goodClaims(), type: "org" })).status).toBe(401);
+    expect((await withClaims({ ...goodClaims(), common_name: "agent-tests.access" })).status).toBe(401);
+  });
+
+  it("issues credentials for a configured service token, and loads settings without the old owner list", async () => {
+    settings = { ...settings, serviceClientIds: ["agent-tests.access"] };
+    delete settings.ownerEmails;
+    const service = { ...goodClaims(), email: "", common_name: "agent-tests.access" };
+    expect((await withClaims(service)).status).toBe(200);
+    expect((await withClaims({ ...service, common_name: "unrelated.access" })).status).toBe(401);
   });
 
   it("answers 503 when the Access keys can't be fetched", async () => {
@@ -548,7 +563,7 @@ describe("SSM settings reader", () => {
       { ...good(), channelKeys: {} },
       { ...good(), channelKeys: { ka: "short" } },
       { ...good(), teamOrigin: "http://team.example.test" },
-      { ...good(), ownerEmails: [] },
+      { ...good(), serviceClientIds: [""] },
       { ...good(), bucket: "Bad.Bucket" },
       { ...good(), extra: true },
     ];

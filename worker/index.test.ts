@@ -50,6 +50,7 @@ async function token(claims: Record<string, unknown>, kid = "k1"): Promise<strin
 const goodClaims = () => ({
   iss: TEAM,
   aud: [AUD],
+  type: "app",
   email: OWNER,
   exp: Math.floor(Date.now() / 1000) + 600,
   nbf: Math.floor(Date.now() / 1000) - 10,
@@ -58,14 +59,23 @@ const goodClaims = () => ({
 let s3: (url: string, init?: RequestInit) => Response;
 
 function makeEnv(): Env {
-  // The namespace hands out one in-process state object, standing in for the RPC stub.
-  const state = new StateStore(testStorage());
+  // The namespace hands out one in-process state object per name, standing in for the RPC stubs.
+  const states = new Map<string, StateStore>();
+  stateNames = states;
   return {
     ASSETS: { fetch: () => Promise.resolve(new Response("app shell", { status: 200 })) },
-    SYNC: { idFromName: () => "owner", get: () => state },
+    SYNC: {
+      idFromName: (name: string) => name,
+      get: (name: string) => {
+        let state = states.get(name);
+        if (!state) states.set(name, (state = new StateStore(testStorage())));
+        return state;
+      },
+    },
     ACCESS_TEAM_DOMAIN: TEAM,
     ACCESS_AUD: AUD,
-    OWNER_EMAILS: `Other@example.test, ${OWNER.toUpperCase()}`,
+    OWNER_EMAILS: `Alias@example.test, ${OWNER.toUpperCase()}`,
+    ACCESS_SERVICE_CLIENT_IDS: `${SERVICE_ID}, other-test-client.access`,
     S3_ACCESS_KEY_ID: "AKIDEXAMPLE",
     S3_SECRET_ACCESS_KEY: "secret",
     S3_BUCKET: "test-bucket",
@@ -73,7 +83,12 @@ function makeEnv(): Env {
   } as unknown as Env;
 }
 
+const SERVICE_ID = "agent-tests.access";
+/** Service-token claims: the client ID as `common_name`, and an empty email. */
+const serviceClaims = (id = SERVICE_ID) => ({ ...goodClaims(), email: "", common_name: id });
+
 let env: Env;
+let stateNames: Map<string, StateStore>;
 let s3Requests: Request[];
 
 beforeEach(() => {
@@ -210,10 +225,28 @@ describe("Access check", () => {
     expect(await res.json()).toEqual({ error: "unauthenticated" });
   });
 
-  it("refuses a valid token for an account that isn't an owner", async () => {
+  it("accepts any person the Access policy admitted", async () => {
     const res = await call("/api/sync", { claims: { ...goodClaims(), email: "someone@example.test" } });
-    expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: "forbidden" });
+    expect(res.status).toBe(200);
+  });
+
+  it("accepts only the configured service tokens", async () => {
+    expect((await call("/api/sync", { claims: serviceClaims() })).status).toBe(200);
+    const other = await call("/api/sync", { claims: serviceClaims("unrelated.access") });
+    expect(other.status).toBe(401);
+    expect(await other.json()).toEqual({ error: "unauthenticated" });
+    env.ACCESS_SERVICE_CLIENT_IDS = undefined;
+    expect((await call("/api/sync", { claims: serviceClaims() })).status).toBe(401);
+  });
+
+  it.each([
+    ["no type", { ...goodClaims(), type: undefined }],
+    ["an organization token", { ...goodClaims(), type: "org" }],
+    ["no subject", { ...goodClaims(), email: "" }],
+    ["both an email and a service client ID", { ...goodClaims(), common_name: SERVICE_ID }],
+    ["a non-string email", { ...goodClaims(), email: 42 }],
+  ])("refuses a token with %s", async (_name, claims) => {
+    expect((await call("/api/sync", { claims })).status).toBe(401);
   });
 
   it("answers 503 when the signing keys can't be fetched, so the app retries", async () => {
@@ -251,10 +284,8 @@ describe("account check", () => {
     expect(await res.json()).toEqual({ ok: true });
   });
 
-  it("refuses other accounts and missing tokens like every API path, and allows only GET and HEAD", async () => {
-    const denied = await call("/api/me", { claims: { ...goodClaims(), email: "someone@example.test" } });
-    expect(denied.status).toBe(403);
-    expect(await denied.json()).toEqual({ error: "forbidden" });
+  it("refuses tokens without an accepted subject and missing tokens like every API path, and allows only GET and HEAD", async () => {
+    expect((await call("/api/me", { claims: serviceClaims("unrelated.access") })).status).toBe(401);
     expect((await call("/api/me", { claims: null })).status).toBe(401);
     expect((await call("/api/me", { method: "POST" })).status).toBe(405);
     expect((await call("/api/me", { method: "HEAD" })).status).toBe(200);
@@ -603,13 +634,11 @@ describe("Android app download routes", () => {
     expect(s3Requests).toHaveLength(0);
   });
 
-  it("refuses missing tokens and other accounts before reading the bucket", async () => {
+  it("refuses missing tokens and unaccepted service tokens before reading the bucket", async () => {
     serveBucket(JSON.stringify(manifest));
     for (const path of ["/api/app/android/latest", "/api/app/android/apk"]) {
       expect((await call(path, { claims: null })).status).toBe(401);
-      const denied = await call(path, { claims: { ...goodClaims(), email: "someone@example.test" } });
-      expect(denied.status).toBe(403);
-      expect(await denied.json()).toEqual({ error: "forbidden" });
+      expect((await call(path, { claims: serviceClaims("unrelated.access") })).status).toBe(401);
     }
     expect(s3Requests).toHaveLength(0);
   });
@@ -676,12 +705,11 @@ describe("sign-in renewal page", () => {
     expect((await call("/api/auth/renew")).status).toBe(400);
   });
 
-  it("refuses other accounts and missing tokens like every API path", async () => {
+  it("refuses unaccepted service tokens and missing tokens like every API path", async () => {
     const denied = await call(`/api/auth/renew?attempt=${ATTEMPT}`, {
-      claims: { ...goodClaims(), email: "someone@example.test" },
+      claims: serviceClaims("unrelated.access"),
     });
-    expect(denied.status).toBe(403);
-    expect(await denied.json()).toEqual({ error: "forbidden" });
+    expect(denied.status).toBe(401);
     const missing = await call(`/api/auth/renew?attempt=${ATTEMPT}`, { claims: null });
     expect(missing.status).toBe(401);
     expect(await missing.json()).toEqual({ error: "unauthenticated" });
@@ -696,5 +724,67 @@ describe("sign-in renewal page", () => {
     const res = await call(`/api/auth/renew/x?attempt=${ATTEMPT}`);
     expect(res.status).toBe(404);
     expect(await res.text()).not.toBe("app shell");
+  });
+});
+
+describe("per-person reading state", () => {
+  const SCOPE = "x-sync-scope";
+  const person = (email: string) => ({ ...goodClaims(), email });
+  const setCover = (claims: Record<string, unknown>, cover: string, scope?: string) =>
+    call("/api/sync/novels/some-novel/cover", {
+      method: "PUT",
+      claims,
+      body: JSON.stringify({ mutationId: crypto.randomUUID(), cover }),
+      headers: { "content-type": "application/json", ...(scope ? { [SCOPE]: scope } : {}) },
+    });
+  const coverOf = async (claims: Record<string, unknown>) => {
+    const res = await call("/api/sync", { claims });
+    const body = await res.json<{ covers: { slug: string; cover: string }[] }>();
+    return { scope: res.headers.get(SCOPE), cover: body.covers.find((c) => c.slug === "some-novel")?.cover };
+  };
+
+  it("keeps both owner emails on the original owner state, and gives others their own", async () => {
+    expect((await setCover(goodClaims(), "vol-a", "owner")).status).toBe(204);
+    expect(await coverOf(person(" alias@EXAMPLE.test "))).toEqual({ scope: "owner", cover: "vol-a" });
+    const mira = await coverOf(person("mira@example.test"));
+    expect(mira.cover).toBeUndefined();
+    expect(mira.scope).toMatch(/^p-[0-9a-f]{32}$/);
+    const service = await coverOf(serviceClaims());
+    expect(service.cover).toBeUndefined();
+    expect(service.scope).toMatch(/^s-[0-9a-f]{32}$/);
+    expect(new Set([mira.scope, service.scope]).size).toBe(2);
+    expect([...stateNames.keys()].sort()).toEqual([
+      "owner",
+      "person:mira@example.test",
+      `service:${SERVICE_ID}`,
+    ]);
+  });
+
+  it("refuses a change queued for another account, naming the signed-in scope", async () => {
+    const mira = person("mira@example.test");
+    const { scope } = await coverOf(mira);
+    const refused = await setCover(mira, "vol-b", "owner");
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({ error: "scope_mismatch" });
+    expect(refused.headers.get(SCOPE)).toBe(scope);
+    expect((await coverOf(goodClaims())).cover).toBeUndefined();
+    expect((await setCover(mira, "vol-b", scope ?? "")).status).toBe(204);
+    expect((await coverOf(mira)).cover).toBe("vol-b");
+  });
+
+  it("refuses a read for another scope instead of returning state", async () => {
+    const res = await call("/api/sync", {
+      claims: person("mira@example.test"),
+      headers: { [SCOPE]: "owner" },
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it("accepts changes without the scope header only for the owner", async () => {
+    expect((await setCover(goodClaims(), "vol-c")).status).toBe(204);
+    expect((await setCover(person("mira@example.test"), "vol-c")).status).toBe(409);
+    expect((await setCover(serviceClaims(), "vol-c")).status).toBe(409);
+    // Reads without the header answer with the signed-in identity's own state.
+    expect((await call("/api/sync", { claims: person("mira@example.test") })).status).toBe(200);
   });
 });

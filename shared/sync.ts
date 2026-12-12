@@ -82,6 +82,14 @@ export type SyncState = z.infer<typeof SyncState>;
 
 export const SYNC_PATH = "/api/sync";
 
+/**
+ * Header naming whose reading state a sync request or response is about (an opaque scope id, see
+ * worker/scope.ts). The Worker sends it on every sync response; the app sends the scope it expects, and the
+ * Worker answers a mismatch with 409 `{ "error": "scope_mismatch" }` instead of applying or returning state,
+ * so changes queued for one account are never sent under another's sign-in.
+ */
+export const SYNC_SCOPE_HEADER = "x-sync-scope";
+
 function novelPath(slug: string, leaf: string): string {
   if (slug.length > 64 || !SLUG_PATTERN.test(slug)) throw new Error("invalid slug");
   return `${SYNC_PATH}/novels/${slug}/${leaf}`;

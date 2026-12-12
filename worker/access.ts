@@ -7,15 +7,17 @@
  * - RS256 signature against the team's published keys (cached in memory, refetched for an unknown key id);
  * - the claim rules in shared/accessJwt.ts `checkClaims`: issuer is the team domain, the audience (a string or
  *   an array of strings) includes the application's AUD tag, `exp` is required and `nbf` honoured with 60 s
- *   of leeway, malformed values fail, and the email belongs to the owner list.
+ *   of leeway, malformed values fail, `type` is `app`, and the token names one subject: a person's email or
+ *   a configured service token's client ID.
+ * Who may sign in at all is the Access policy's decision (one group for every Arcanum site); the Worker
+ * doesn't keep its own list of people.
  *
- * The outcome tells three failures apart, so the app can react to each: no valid token (sign in again), a
- * valid token for an account that isn't an owner (no access), and signing keys that couldn't be fetched (a
- * temporary server problem, worth retrying).
+ * The outcome tells two failures apart, so the app can react to each: no valid token (sign in again), and
+ * signing keys that couldn't be fetched (a temporary server problem, worth retrying).
  */
 // The decoders and claim rules are the signer's (strict base64url and UTF-8), so the Worker and the signer
 // accept exactly the same assertions and a cached signer URL never outlives that agreement.
-import { checkClaims, decodeJwtJson } from "@/shared/accessJwt.ts";
+import { checkClaims, decodeJwtJson, listSetting, type AccessJwtResult } from "@/shared/accessJwt.ts";
 import { base64UrlDecode } from "@/shared/signerChannel.ts";
 
 export interface AccessConfig {
@@ -23,8 +25,8 @@ export interface AccessConfig {
   teamDomain: string;
   /** The Access application's audience (AUD) tag. */
   audience: string;
-  /** Comma-separated owner email addresses. */
-  ownerEmails: string;
+  /** Comma-separated client IDs of the service tokens accepted (agent tests); empty accepts none. */
+  serviceClientIds?: string | undefined;
 }
 
 interface Jwk extends JsonWebKey {
@@ -68,16 +70,14 @@ async function signingKey(team: string, kid: string): Promise<CryptoKey | null> 
 }
 
 /**
- * `unauthenticated`: no token, or one that is malformed, forged, expired or for another application;
- * `not_owner`: a valid token whose email isn't on the owner list; `unavailable`: the signing keys couldn't be
- * fetched, so the token couldn't be checked.
+ * `unauthenticated`: no token, or one that is malformed, forged, expired, for another application, or with no
+ * accepted subject; `unavailable`: the signing keys couldn't be fetched, so the token couldn't be checked.
  */
-export type AccessResult =
-  { ok: true; email: string } | { ok: false; reason: "unauthenticated" | "not_owner" | "unavailable" };
+export type AccessResult = AccessJwtResult;
 
 const UNAUTHENTICATED: AccessResult = { ok: false, reason: "unauthenticated" };
 
-/** Checks the request's Access token; succeeds with the signed-in owner's email. */
+/** Checks the request's Access token; succeeds with the token's identity. */
 export async function verifyAccess(request: Request, config: AccessConfig): Promise<AccessResult> {
   const token = request.headers.get("cf-access-jwt-assertion");
   const team = config.teamDomain.replace(/\/+$/, "");
@@ -115,11 +115,10 @@ export async function verifyAccess(request: Request, config: AccessConfig): Prom
     if (!valid) return UNAUTHENTICATED;
     // The same claim rules as the signer (shared/accessJwt.ts), so a URL the Worker caches for one request is
     // never served to an assertion the signer would refuse.
-    const ownerEmails = config.ownerEmails.split(",");
     return checkClaims(
       decodeJwtJson(payloadPart),
       team,
-      { audience: config.audience, ownerEmails },
+      { audience: config.audience, serviceClientIds: listSetting(config.serviceClientIds) },
       Date.now() / 1000,
     );
   } catch {

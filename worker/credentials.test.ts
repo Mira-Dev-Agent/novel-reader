@@ -64,7 +64,15 @@ async function token(extra: Record<string, unknown> = {}): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const head = b64(JSON.stringify({ alg: "RS256", kid: "k1" }));
   const body = b64(
-    JSON.stringify({ iss: TEAM, aud: [AUD], email: OWNER, exp: now + 600, nbf: now - 10, ...extra }),
+    JSON.stringify({
+      iss: TEAM,
+      aud: [AUD],
+      type: "app",
+      email: OWNER,
+      exp: now + 600,
+      nbf: now - 10,
+      ...extra,
+    }),
   );
   const sig = await crypto.subtle.sign(
     "RSASSA-PKCS1-v1_5",

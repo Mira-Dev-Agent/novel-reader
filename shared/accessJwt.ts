@@ -5,7 +5,11 @@
  * - the issuer equals the team origin (trailing slashes ignored on both sides);
  * - `aud` is a string or an array of strings and includes the application's audience tag;
  * - `exp` is required, `nbf` is honoured when present, both with 60 seconds of leeway;
- * - `email` is a string, compared lower-cased and trimmed against the owner list.
+ * - `type` is `"app"` (an Access application token);
+ * - the token names exactly one subject: a non-empty `email` (a person, normalized lower-cased and trimmed),
+ *   or a non-empty `common_name` that is one of the configured service client IDs (a service token). A
+ *   token with both, or with neither, fails. Who may sign in is decided by the Access policy; this check
+ *   only requires a well-formed, current application token for this application.
  * Any malformed value, including `null` where a number or string belongs, fails validation.
  *
  * Signing keys are cached per verifier for an hour. Refreshes are coalesced (concurrent callers share one
@@ -31,12 +35,15 @@ export interface AccessJwtConfig {
   teamOrigin: string;
   /** The Access application's audience (AUD) tag. */
   audience: string;
-  /** Owner emails; compared lower-cased and trimmed. */
-  ownerEmails: readonly string[];
+  /** Client IDs of the Access service tokens accepted as a subject (`common_name`); none when empty. */
+  serviceClientIds: readonly string[];
 }
 
+/** Who a valid token belongs to: a person by normalized email, or a service token by client ID. */
+export type AccessIdentity = { kind: "person"; email: string } | { kind: "service"; id: string };
+
 export type AccessJwtResult =
-  { ok: true; email: string } | { ok: false; reason: "unauthenticated" | "not_owner" | "unavailable" };
+  { ok: true; identity: AccessIdentity } | { ok: false; reason: "unauthenticated" | "unavailable" };
 
 interface KeySet {
   team: string;
@@ -63,7 +70,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 export function checkClaims(
   claims: unknown,
   team: string,
-  config: { audience: string; ownerEmails: readonly string[] },
+  config: { audience: string; serviceClientIds: readonly string[] },
   now: number,
 ): AccessJwtResult {
   if (!isRecord(claims)) return UNAUTHENTICATED;
@@ -77,11 +84,26 @@ export function checkClaims(
     if (typeof claims.nbf !== "number" || !Number.isFinite(claims.nbf)) return UNAUTHENTICATED;
     if (claims.nbf - LEEWAY_SECONDS > now) return UNAUTHENTICATED;
   }
-  if (typeof claims.email !== "string") return UNAUTHENTICATED;
-  const email = claims.email.trim().toLowerCase();
-  const owners = config.ownerEmails.map((e) => e.trim().toLowerCase()).filter(Boolean);
-  return email && owners.includes(email) ? { ok: true, email } : { ok: false, reason: "not_owner" };
+  if (claims.type !== "app") return UNAUTHENTICATED;
+  // A service token's assertion carries its client ID as `common_name` and an empty or missing email.
+  if ("email" in claims && typeof claims.email !== "string") return UNAUTHENTICATED;
+  if ("common_name" in claims && typeof claims.common_name !== "string") return UNAUTHENTICATED;
+  const email = typeof claims.email === "string" ? claims.email.trim().toLowerCase() : "";
+  const commonName = typeof claims.common_name === "string" ? claims.common_name.trim() : "";
+  if (email && commonName) return UNAUTHENTICATED;
+  if (email) return { ok: true, identity: { kind: "person", email } };
+  const services = config.serviceClientIds.map((id) => id.trim()).filter(Boolean);
+  if (commonName && services.includes(commonName))
+    return { ok: true, identity: { kind: "service", id: commonName } };
+  return UNAUTHENTICATED;
 }
+
+/** Splits a comma-separated setting into trimmed, non-empty entries. */
+export const listSetting = (value: string | undefined): string[] =>
+  (value ?? "")
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
 
 export const normalizeOrigin = (origin: string): string => origin.trim().replace(/\/+$/, "");
 
@@ -161,7 +183,7 @@ export class AccessJwtVerifier {
     return (await this.refresh(team)).keys.get(kid) ?? null;
   }
 
-  /** Validates an assertion; succeeds with the owner's normalized email. */
+  /** Validates an assertion; succeeds with the token's identity. */
   async verify(token: string, config: AccessJwtConfig): Promise<AccessJwtResult> {
     const team = normalizeOrigin(config.teamOrigin);
     if (!team.startsWith("https://") || !config.audience) return UNAUTHENTICATED;

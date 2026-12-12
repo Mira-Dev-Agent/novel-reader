@@ -10,10 +10,12 @@ import {
   CurrentBody,
   ReadBatchBody,
   SYNC_PATH,
+  SYNC_SCOPE_HEADER,
   SettingsBody,
   type SyncState,
 } from "@/shared/sync.ts";
 import { json, noContent } from "@/worker/http.ts";
+import { OWNER_SCOPE, type StateScope } from "@/worker/scope.ts";
 import type { Change } from "@/worker/state.ts";
 
 /** Largest request body accepted; a full read-mark batch is well under this. */
@@ -86,8 +88,37 @@ async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | 
 
 const notAllowed = () => json(405, { error: "method_not_allowed" });
 
-/** Handles `/api/sync` and the paths under it; returns null for paths it doesn't own. */
-export async function handleSync(request: Request, path: string, state: StateApi): Promise<Response | null> {
+/**
+ * Handles `/api/sync` and the paths under it for the signed-in identity's scope; returns null for paths it
+ * doesn't own. Every response it gives carries the scope header.
+ */
+export async function handleSync(
+  request: Request,
+  path: string,
+  state: StateApi,
+  scope: StateScope,
+): Promise<Response | null> {
+  if (path !== SYNC_PATH && !path.startsWith(`${SYNC_PATH}/`)) return null;
+  const response = scopeRefusal(request, scope) ?? (await route(request, path, state));
+  response?.headers.set(SYNC_SCOPE_HEADER, scope.id);
+  return response;
+}
+
+/**
+ * Refuses a request whose expected scope isn't the signed-in one. A request without the header comes from
+ * an app version older than per-person state: its reads are answered (they return the signed-in identity's
+ * own state), but its changes are accepted only for the owner scope, the only one such a version could have
+ * queued changes for.
+ */
+function scopeRefusal(request: Request, scope: StateScope): Response | null {
+  const expected = request.headers.get(SYNC_SCOPE_HEADER);
+  if (expected === null) {
+    if (request.method === "GET" || scope.id === OWNER_SCOPE) return null;
+  } else if (expected === scope.id) return null;
+  return json(409, { error: "scope_mismatch" });
+}
+
+async function route(request: Request, path: string, state: StateApi): Promise<Response | null> {
   if (path === SYNC_PATH) {
     if (request.method !== "GET") return notAllowed();
     return json(200, await state.getState());

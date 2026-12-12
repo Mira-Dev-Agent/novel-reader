@@ -455,7 +455,8 @@ describe("compact", () => {
 });
 
 describe("SyncStore sign-in and network failures", () => {
-  const opaqueRedirect = () => ({ type: "opaqueredirect", status: 0, ok: false }) as unknown as Response;
+  const opaqueRedirect = () =>
+    ({ type: "opaqueredirect", status: 0, ok: false, headers: new Headers() }) as unknown as Response;
 
   it("asks for manual redirects and reports a sign-in redirect as an expired session, keeping the change", async () => {
     reportConnection("online");
@@ -723,5 +724,86 @@ describe("denied account", () => {
     expect(getDenial().isDenied()).toBe(false);
     const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
     expect(saved.outbox).toHaveLength(1);
+  });
+});
+
+describe("per-account state", () => {
+  const SCOPE = "x-sync-scope";
+  const MIRA = "p-0123456789abcdef0123456789abcdef";
+  const emptyState: SyncState = { settings: null, covers: [], current: [], read: [] };
+
+  /** A Worker signed in as `signedIn`: refuses requests for another scope, and stores covers per scope. */
+  function server(signedIn: { scope: string }) {
+    const covers = new Map<string, Map<string, string>>();
+    const calls: { method: string; scope: string | null }[] = [];
+    const fetchImpl = vi.fn((path: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const asked = new Headers(init?.headers).get(SCOPE);
+      calls.push({ method, scope: asked });
+      const headers = { [SCOPE]: signedIn.scope };
+      if (asked !== signedIn.scope)
+        return Promise.resolve(Response.json({ error: "scope_mismatch" }, { status: 409, headers }));
+      const mine = covers.get(signedIn.scope) ?? new Map<string, string>();
+      covers.set(signedIn.scope, mine);
+      if (method === "GET") {
+        const state = { ...emptyState, covers: [...mine].map(([slug, cover]) => ({ slug, cover })) };
+        return Promise.resolve(Response.json(state, { headers }));
+      }
+      const slug = /novels\/([^/]+)\/cover$/.exec(path)?.[1] ?? "";
+      mine.set(slug, (JSON.parse(init?.body as string) as { cover: string }).cover);
+      return Promise.resolve(new Response(null, { status: 204, headers }));
+    });
+    return { fetch: fetchImpl as unknown as typeof fetch, calls, covers };
+  }
+
+  it("never sends one account's queued change under another's sign-in, and keeps it for that account", async () => {
+    const storage = memoryStorage();
+    const owner = new SyncStore({ fetch: () => new Promise(() => undefined), storage, newId, withLock });
+    owner.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
+        outbox: [{ cover: "vol2" }],
+      });
+    });
+    // Mira signs in on the same browser: the owner's queued change is offered for the owner scope and refused.
+    const signedIn = { scope: MIRA };
+    const mira = server(signedIn);
+    const store = new SyncStore({ fetch: mira.fetch, storage, newId, withLock });
+    await store.sync();
+    expect(mira.calls[0]).toEqual({ method: "PUT", scope: "owner" });
+    expect(mira.covers.get(MIRA)?.size ?? 0).toBe(0);
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    expect(store.getView().covers).toEqual({});
+    // The owner's change is still queued under the owner's key; Mira's state has its own key.
+    expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
+      outbox: [{ cover: "vol2" }],
+    });
+    expect(storage.getItem(`novel-reader:sync:${MIRA}`)).not.toBeNull();
+    store.setCover("novel", "vol3");
+    await vi.waitFor(() => {
+      expect(mira.covers.get(MIRA)?.get("novel")).toBe("vol3");
+    });
+    // The owner signs in again and the kept change is sent for the owner.
+    signedIn.scope = "owner";
+    await store.sync();
+    await store.sync();
+    expect(mira.covers.get("owner")?.get("novel")).toBe("vol2");
+    expect(store.getView().covers).toEqual({ novel: "vol2" });
+  });
+
+  it("doesn't save a state answered for another scope", async () => {
+    const storage = memoryStorage();
+    const fetchImpl = vi.fn(() => Promise.resolve(Response.json(emptyState, { headers: { [SCOPE]: MIRA } })));
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync")).toBeNull();
+  });
+
+  it("treats an answer without the scope header as the owner's, from a Worker older than per-account state", async () => {
+    const storage = memoryStorage();
+    const fetchImpl = vi.fn(() => Promise.resolve(Response.json(emptyState)));
+    const store = new SyncStore({ fetch: fetchImpl as unknown as typeof fetch, storage, newId, withLock });
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync")).not.toBeNull();
   });
 });

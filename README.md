@@ -101,17 +101,18 @@ covers from the shared cache after it goes offline.
 
 The Worker reads these secrets (set with `wrangler secret put`, never committed):
 
-| Secret                                     | Purpose                                                                                     |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
-| `ACCESS_TEAM_DOMAIN`                       | Cloudflare Access team domain, e.g. `https://<team>.cloudflareaccess.com`                   |
-| `ACCESS_AUD`                               | Audience tag of the Access application                                                      |
-| `OWNER_EMAILS`                             | Comma-separated emails allowed to use the API                                               |
-| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket (`key` mode)                                           |
-| `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region (`key` mode)                                                  |
-| `SIGNER_URL`                               | The signer's Function URL (`signer` mode)                                                   |
-| `SIGNER_KEY_ID`, `SIGNER_KEY`              | Channel key ID and 32-byte base64url channel key (`signer` mode)                            |
-| `ASSETLINKS_PACKAGE`                       | Android app package name(s), comma-separated, for `/.well-known/assetlinks.json` (optional) |
-| `ASSETLINKS_FINGERPRINTS`                  | Comma-separated SHA-256 signing certificate fingerprints for that file                      |
+| Secret                                     | Purpose                                                                                      |
+| ------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| `ACCESS_TEAM_DOMAIN`                       | Cloudflare Access team domain, e.g. `https://<team>.cloudflareaccess.com`                    |
+| `ACCESS_AUD`                               | Audience tag of the Access application                                                       |
+| `OWNER_EMAILS`                             | Comma-separated emails whose reading state is the original `owner` state (not an allow list) |
+| `ACCESS_SERVICE_CLIENT_IDS`                | Optional: comma-separated Access service-token client IDs accepted (headless agent tests)    |
+| `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | Read-only key for the content bucket (`key` mode)                                            |
+| `S3_BUCKET`, `S3_REGION`                   | Content bucket and its region (`key` mode)                                                   |
+| `SIGNER_URL`                               | The signer's Function URL (`signer` mode)                                                    |
+| `SIGNER_KEY_ID`, `SIGNER_KEY`              | Channel key ID and 32-byte base64url channel key (`signer` mode)                             |
+| `ASSETLINKS_PACKAGE`                       | Android app package name(s), comma-separated, for `/.well-known/assetlinks.json` (optional)  |
+| `ASSETLINKS_FINGERPRINTS`                  | Comma-separated SHA-256 signing certificate fingerprints for that file                       |
 
 The plain variable `CONTENT_SOURCE` (set in the dashboard; `keep_vars` keeps it across deploys) chooses how the
 bucket is read: `key` (the default when unset) signs requests in the Worker with the read-only key; `signer` signs
@@ -123,8 +124,8 @@ key itself is revoked.
 
 `signer/` is a Lambda (`nodejs24.x`, behind a Function URL) that hands the Worker read-only S3 credentials for
 15 minutes. Only the Worker can use it: each request carries an HMAC-SHA-256 over the key ID, timestamp and a hash
-of the owner's Access assertion, made with a channel key both sides hold (`shared/signerChannel.ts`). The signer
-then validates the assertion itself (`shared/accessJwt.ts`), checks the owner, and calls STS `AssumeRole` on the
+of the signed-in Access assertion, made with a channel key both sides hold (`shared/signerChannel.ts`). The signer
+then validates the assertion itself (`shared/accessJwt.ts`, the same rules as the Worker), and calls STS `AssumeRole` on the
 role named by its `ORIGIN_ROLE_ARN` environment variable, with a session policy allowing only `s3:GetObject` on
 the content shapes and the two Android objects (`signer/src/credentials.ts`). Any channel failure answers a
 generic `channel` error, which the Worker turns into a temporary 503.
@@ -134,7 +135,8 @@ The Worker keeps one credential set per isolate and renews it when less than fiv
 request, credentials at least a minute old are renewed once and the request retried; younger ones mean the object
 is missing.
 
-Its settings (Access team origin and audience, owner emails, bucket, channel keys by ID) are JSON in an SSM
+Its settings (Access team origin and audience, optional `serviceClientIds`, bucket, channel keys by ID; an old
+`ownerEmails` field is accepted and ignored) are JSON in an SSM
 Parameter Store `SecureString`; the function's own configuration holds only that parameter's name
 (`SETTINGS_PARAMETER`) and the role to assume (`ORIGIN_ROLE_ARN`). Settings are cached for at most five minutes, so rotating the channel key is: add the new
 key ID beside the old one, wait five minutes, switch the Worker's `SIGNER_KEY_ID`/`SIGNER_KEY`, then remove the
@@ -150,7 +152,15 @@ its tables on first use. For local app development
 without the Worker, set `NOVEL_READER_CONTENT_DIR` to a folder laid out like the bucket and run
 `npm run dev`.
 
-Cloudflare Access protects the whole hostname; `/access-denied` is the page Access sends refused sign-ins
+Cloudflare Access protects the whole hostname and decides who may sign in (one group for every Arcanum site);
+the Worker and signer keep no list of people. They accept a current Access application token (`type: "app"`) for
+this application that names one subject: a person's email, or the client ID of a service token listed in
+`ACCESS_SERVICE_CLIENT_IDS` / `serviceClientIds` (used by headless agent tests, which send the
+`CF-Access-Client-Id` and `CF-Access-Client-Secret` headers). Reading state is per identity (`worker/scope.ts`):
+the `OWNER_EMAILS` share the original state, every other person and each service token get their own, and the
+app keeps its saved copy per identity, sending the expected scope with each sync request (`x-sync-scope`).
+
+`/access-denied` is the page Access sends refused sign-ins
 to and must be excluded from Access (a bypass application for that path). `/.well-known/assetlinks.json`
 needs the same kind of bypass so Android can verify the app; it answers 404 until both `ASSETLINKS_*` settings
 are set.
