@@ -44,9 +44,11 @@
  *
  * Nothing saved is shown, and no change is saved, until the account is known: on start (and again before
  * sending after a sign-in renewal) the store asks `/api/me`, whose scope header names the signed-in account.
- * Changes made meanwhile are shown from memory and saved once it answers. If it can't answer (offline, or the
- * sign-in expired) the store uses the last account confirmed on this browser, so offline reading keeps
- * working, and checks again before it sends anything. Saves and pulls address the scope their request was
+ * Changes made meanwhile are shown from memory and saved once it answers. Only when it can't be reached
+ * (offline) or the sign-in expired does the store use the last account confirmed on this browser, so offline
+ * reading keeps working, and it checks again before it sends anything. A server that answers without naming
+ * the account (an error, or an older Worker) leaves the account unknown until a later check or sync response
+ * names it, because the person signed in now may not be the one last confirmed. Saves and pulls address the scope their request was
  * for, so another tab switching accounts mid-request can't write one account's result into another's copy.
  *
  * Every push and pull has its own deadline (`SYNC_TIMEOUT_MS`) covering the response, the refusal check
@@ -161,13 +163,29 @@ export interface StoreOptions {
   timeoutMs?: number;
   /**
    * The signed-in account's scope, null when it can't be told, or a failure for the store to report (only
-   * if the answer is still current); asks `/api/me` by default.
+   * if the answer is still current); asks `/api/me` by default. Only an "offline" or "session" failure lets
+   * the store fall back to the last confirmed account (`mayAssume`).
    */
   identify?: () => Promise<Identity>;
 }
 
 /** An account check's outcome: a scope, nothing known, or a failure to report like a sync request's. */
 export type Identity = string | null | { failure: "session" | "denied" | "offline" | "online" };
+
+/**
+ * Whether an account check that named no account still lets the store show the last account confirmed on
+ * this browser: only when the server couldn't be reached or the sign-in expired. In both cases nobody newer
+ * can have been confirmed through this browser, and offline reading must keep working. A server that was
+ * reached but named no account (an error status, or an answer without the scope header), and an unexplained
+ * failure, give no grounds to assume who is signed in, so the account stays unknown.
+ */
+function mayAssume(identity: Identity): boolean {
+  return (
+    identity !== null &&
+    typeof identity === "object" &&
+    (identity.failure === "offline" || identity.failure === "session")
+  );
+}
 
 /**
  * Asks `/api/me` for the signed-in account's scope. Otherwise it returns what went wrong (offline, an expired
@@ -222,11 +240,16 @@ export class SyncStore {
   /**
    * Changes made in this tab that aren't saved yet: waiting for the state lock, or kept after a failed save
    * until a save works. Each carries the scope it was made under, or null when it was made while the account
-   * wasn't known (it is bound to the account once that is known). Those for the shown scope, and unbound
+   * wasn't known (it is bound to the account once that is known, or dropped if the sign-in changes first). Those for the shown scope, and unbound
    * ones, are shown on top of the saved state.
    */
   private pending: { m: Mutation; scope: string | null; generation: number }[] = [];
-  /** Counts renewals; answers to checks and requests started before the latest one are ignored. */
+  /**
+   * Counts identity transitions: sign-in renewals (`wake`) and account switches seen from another tab
+   * (`follow`). Checks and requests started before the latest one belong to an earlier sign-in, so their
+   * answers and failures are ignored. Unbound changes (scope null) belong to the generation they were made
+   * in and are dropped when it ends (`supersede`), because nothing can tell whose they were.
+   */
   private generation = 0;
   /** After a renewal, until a response names the signed-in account: nothing saved is shown or bound. */
   private renewing = false;
@@ -327,7 +350,8 @@ export class SyncStore {
   private savePending(): Promise<void> {
     return this.withLock(STATE_LOCK, () => {
       // Read inside the lock: each change goes to the scope it was made under; an unbound one is bound to
-      // the shown scope only if the account is known by now, otherwise it waits.
+      // the shown scope only if the account is known by now, otherwise it waits (it is bound by `confirm`, or
+      // dropped by `supersede` if the generation ends first).
       const failed: typeof this.pending = [];
       const waiting: typeof this.pending = [];
       const byScope = new Map<string, Mutation[]>();
@@ -408,8 +432,9 @@ export class SyncStore {
           else reportConnection(identity.failure);
         }
         if (scope) this.confirm(scope);
-        // Without an answer the last confirmed account is assumed at start, but never after a renewal.
-        else if (!this.renewing) this.resolved = true;
+        // Without an answer the last confirmed account is assumed at start, only when the server couldn't be
+        // reached or the sign-in expired (`mayAssume`), and never after a renewal.
+        else if (!this.renewing && mayAssume(identity)) this.resolved = true;
         this.refresh();
       })
       .finally(() => {
@@ -421,8 +446,7 @@ export class SyncStore {
   /** A response named the signed-in account: show and bind to it from now on. */
   private confirm(scope: string): void {
     // Changes made in this generation while the account wasn't known are this account's, bound at once so a
-    // later switch can't carry them elsewhere. Unbound changes from an earlier, never-confirmed generation
-    // stay unbound.
+    // later switch can't carry them elsewhere. (Unbound changes of earlier generations were already dropped.)
     for (const entry of this.pending)
       if (entry.scope === null && entry.generation === this.generation) entry.scope = scope;
     this.switchScope(scope);
@@ -612,7 +636,9 @@ export class SyncStore {
     if (this.scopeChanged(answer)) return "switched";
     // Accepted only when the answer is for the scope the change was sent for, which also names the account.
     if (answer.ok && answer.scope === scope) {
-      if (this.renewing) this.confirm(scope);
+      // A success naming the scope confirms the account: after a renewal, after an account check that
+      // couldn't name it, and when it was only assumed.
+      if (this.needsCheck) this.confirm(scope);
       return "ok";
     }
     if (answer.ok) return "retry";
@@ -670,7 +696,7 @@ export class SyncStore {
     if (this.scopeChanged(answer)) return "switched";
     // A state for a scope other than the one asked for is never saved under this scope's key.
     if (!answer.ok || answer.scope !== scope) return null;
-    if (this.renewing) this.confirm(scope);
+    if (this.needsCheck) this.confirm(scope);
     const parsed = SyncState.safeParse(answer.body);
     if (parsed.success) return parsed.data;
     console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
@@ -725,13 +751,61 @@ export class SyncStore {
     // A renewed sign-in may be another account's. Changes made so far keep the scope they were made under;
     // until a response names the account, nothing saved is shown and new changes stay unbound. Checks and
     // requests already running belong to the earlier sign-in and are ignored.
-    this.generation += 1;
-    this.identifying = null;
+    this.supersede();
     this.renewing = true;
     this.resolved = false;
     this.needsCheck = true;
     this.refresh();
     return this.sync();
+  }
+
+  /**
+   * Starts a new generation: checks and requests already running are ignored from now on, and this tab's
+   * unbound changes are dropped. Those were made while the account wasn't known and the sign-in has changed
+   * since, so they can't be bound to anyone safely; keeping them would also leave `pending` non-empty for
+   * good, and every drain would count as unfinished and retry forever. Changes already bound keep their
+   * scope and are saved and sent for that account.
+   */
+  private supersede(): void {
+    this.generation += 1;
+    this.identifying = null;
+    const dropped = this.pending.filter((p) => p.scope === null);
+    if (dropped.length)
+      console.warn(
+        "Dropped changes made before the signed-in account was known",
+        dropped.map((p) => p.m),
+      );
+    this.pending = this.pending.filter((p) => p.scope !== null);
+  }
+
+  /** Follows another tab's change to the saved state; `key` is the changed key, null when all were cleared. */
+  private storageChanged(key: string | null): void {
+    // Another tab switched accounts: this one follows (see `follow`).
+    if (key === SCOPE_KEY || key === null) {
+      const saved = this.savedScope();
+      if (saved !== this.scope) {
+        this.follow(saved);
+        return;
+      }
+    }
+    if (key === this.storageKey() || key === SCOPE_KEY || key === null) this.refresh();
+  }
+
+  /**
+   * Another tab switched the shown account to `next`. That tab saves a scope only after a response named it,
+   * so it is shown here at once (unless this tab is renewing its own sign-in, which waits for its own answer).
+   * This is still an identity transition for this tab: its running check and requests were for the earlier
+   * account, so a late answer naming it can't switch every tab back, and a late refusal can't be counted
+   * against the new one. The account is checked again before this tab sends anything.
+   */
+  private follow(next: string): void {
+    this.supersede();
+    this.keptUnread.clear();
+    this.scope = next;
+    if (!this.renewing) this.resolved = true;
+    this.needsCheck = true;
+    this.refresh();
+    void this.sync();
   }
 
   /**
@@ -746,16 +820,7 @@ export class SyncStore {
       }
     };
     const onStorage = (e: StorageEvent) => {
-      // Another tab switched accounts: this one follows.
-      if (e.key === SCOPE_KEY || e.key === null) {
-        const saved = this.savedScope();
-        if (saved !== this.scope) {
-          // Unsaved changes keep the scope they were made under (unbound ones stay unbound).
-          this.keptUnread.clear();
-          this.scope = saved;
-        }
-      }
-      if (e.key === this.storageKey() || e.key === SCOPE_KEY || e.key === null) this.refresh();
+      this.storageChanged(e.key);
     };
     // Syncing paused while denied (or while the denial record is unknown) resumes once that clears.
     const denial = getDenial();

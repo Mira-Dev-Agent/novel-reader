@@ -3,7 +3,7 @@ import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { memoryLocks } from "@/src/offline/locks.ts";
-import { SyncStore, compact, type StoreOptions } from "@/src/state/store.ts";
+import { SyncStore, compact, type Identity, type StoreOptions } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -961,7 +961,7 @@ describe("per-account state", () => {
       storage,
       newId,
       withLock,
-      identify: () => Promise.resolve(null),
+      identify: () => Promise.resolve({ failure: "offline" }),
     });
     await store.ready();
     full = true;
@@ -998,5 +998,174 @@ describe("per-account state", () => {
     expect(JSON.parse(storage.getItem("novel-reader:sync") ?? "{}")).toMatchObject({
       outbox: [{ cover: "vol2" }],
     });
+  });
+
+  /** Delivers the storage event another tab's account switch raises. */
+  const otherTab = (store: SyncStore) => {
+    (store as unknown as { storageChanged: (key: string) => void }).storageChanged("novel-reader:sync-scope");
+  };
+
+  it("keeps the account unknown when the server answers the account check without naming it", async () => {
+    const storage = memoryStorage();
+    storage.setItem("novel-reader:sync-scope", MIRA);
+    storage.setItem(
+      `novel-reader:sync:${MIRA}`,
+      JSON.stringify({
+        v: 1,
+        snapshot: { ...emptyState, covers: [{ slug: "novel", cover: "vol1", updatedAt: 1 }] },
+        acked: [],
+        outbox: [],
+      }),
+    );
+    // The Worker is reachable but failing: the check and every request answer 503 without a scope.
+    let failing = true;
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
+    const fetchImpl = (path: string, init?: RequestInit) =>
+      failing ? Promise.resolve(new Response(null, { status: 503 })) : fake.fetch(path, init);
+    let who: Identity = { failure: "online" };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    // Mira was the last account confirmed here, but nothing of hers is shown to whoever opened the page.
+    expect(store.getView().settled).toBe(false);
+    expect(store.getView().covers).toEqual({});
+    store.setCover("other", "vol3");
+    await store.sync();
+    expect(storage.getItem(`novel-reader:sync:${MIRA}`)).not.toContain("vol3");
+    expect(storage.getItem("novel-reader:sync")).toBeNull();
+    // Once the server works and names the owner, the early change is bound to the owner.
+    failing = false;
+    who = "owner";
+    await store.sync();
+    await vi.waitFor(() => {
+      expect(fake.covers.get("owner")?.get("other")).toBe("vol3");
+    });
+    expect(storage.getItem(`novel-reader:sync:${MIRA}`)).not.toContain("vol3");
+  });
+
+  it("falls back to the last confirmed account only when the check can't reach the server", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      "novel-reader:sync",
+      JSON.stringify({
+        v: 1,
+        snapshot: { ...emptyState, covers: [{ slug: "novel", cover: "vol1", updatedAt: 1 }] },
+        acked: [],
+        outbox: [],
+      }),
+    );
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve({ failure: "offline" }),
+    });
+    await store.ready();
+    expect(store.getView().settled).toBe(true);
+    expect(store.getView().covers).toEqual({ novel: "vol1" });
+  });
+
+  it("ignores a late account check after another tab switched accounts", async () => {
+    const storage = memoryStorage();
+    let answer: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked === 1) answer = resolve;
+        else resolve(MIRA);
+      });
+    const signedIn = { scope: MIRA };
+    const fake = server(signedIn);
+    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock, identify });
+    void store.sync();
+    await vi.waitFor(() => {
+      expect(asked).toBe(1);
+    });
+    // Another tab confirms Mira while this tab's check, sent while the owner was signed in, is in flight.
+    storage.setItem("novel-reader:sync-scope", MIRA);
+    otherTab(store);
+    expect(store.getView().settled).toBe(true);
+    // The owner's late answer doesn't switch every tab back.
+    answer("owner");
+    await Promise.resolve();
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(fake.covers.get(MIRA)?.get("novel")).toBe("vol2");
+    });
+    expect(storage.getItem("novel-reader:sync")).toBeNull();
+  });
+
+  it("ignores a late denial after another tab switched accounts", async () => {
+    const storage = memoryStorage();
+    let answer: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked === 1) answer = resolve;
+        else resolve(MIRA);
+      });
+    const fake = server({ scope: MIRA });
+    const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock, identify });
+    void store.sync();
+    await vi.waitFor(() => {
+      expect(asked).toBe(1);
+    });
+    storage.setItem("novel-reader:sync-scope", MIRA);
+    otherTab(store);
+    // The earlier sign-in's refusal arrives late; it isn't counted against the account now signed in.
+    answer({ failure: "denied" });
+    await Promise.resolve();
+    await store.sync();
+    expect(getDenial().isBlocked()).toBe(false);
+  });
+
+  it("drops a change from a renewal that never named the account, so a later sync goes idle", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const storage = memoryStorage();
+    let who: Identity = "owner";
+    let failing = false;
+    const fake = server({ scope: "owner" });
+    const fetchImpl = (path: string, init?: RequestInit) =>
+      failing ? Promise.resolve(new Response(null, { status: 503 })) : fake.fetch(path, init);
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    // A renewal while the Worker fails: nothing names the account.
+    who = { failure: "online" };
+    failing = true;
+    await store.wake();
+    // Made while the account is unknown, then a second renewal starts before anything named it.
+    store.setCover("novel", "vol9");
+    await store.sync();
+    who = "owner";
+    failing = false;
+    await store.wake();
+    expect(store.getView().covers).toEqual({});
+    expect(warn).toHaveBeenCalledWith("Dropped changes made before the signed-in account was known", [
+      expect.objectContaining({ cover: "vol9" }),
+    ]);
+    // Successful syncs leave nothing to retry.
+    const calls = fake.calls.length;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fake.calls.length).toBe(calls);
+    expect(fake.covers.get("owner")?.get("novel")).toBeUndefined();
+    warn.mockRestore();
   });
 });
