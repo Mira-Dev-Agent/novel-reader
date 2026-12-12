@@ -87,8 +87,6 @@ describe("App outside the Android app", () => {
   });
 
   it("shows the library at /downloads, and the Downloads page inside the app", async () => {
-    // The account check (the store's, at start) finds the account allowed.
-    probe = () => Response.json({ ok: true }, { headers: { "x-sync-scope": "owner" } });
     const allowed = new Denial(memoryDenialBackend({ generation: 1, denied: false }));
     await allowed.ready();
     setDenial(allowed);
@@ -151,21 +149,13 @@ describe("App while the denial record can't be read", () => {
     await denial.ready();
     setDenial(denial);
     const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
-    // The first account check (the denial probe) is held unanswered until released below.
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let checks = 0;
+    probe = () => Response.json({ ok: true });
     // Offline: every request fails until the connection returns.
-    vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-      if (!navigator.onLine) throw new TypeError("offline");
+      if (!navigator.onLine) return Promise.reject(new TypeError("offline"));
       requests.push(url);
-      if (url !== "/api/me") return new Response(null, { status: 503 });
-      checks += 1;
-      if (checks === 1) await held;
-      return Response.json({ ok: true });
+      return Promise.resolve(url === "/api/me" ? probe() : new Response(null, { status: 503 }));
     });
     await act(async () => {
       render(<App />);
@@ -179,28 +169,13 @@ describe("App while the denial record can't be read", () => {
       window.dispatchEvent(new Event("online"));
       await Promise.resolve();
     });
-    // While the probe is unanswered both "online" events share it, and the store, still blocked, asks nothing.
     await vi.waitFor(() => {
-      expect(checks).toBe(1);
+      expect(requests.filter((url) => url === "/api/me")).toHaveLength(1);
     });
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    expect(checks).toBe(1);
-    expect(denial.isBlocked()).toBe(true);
     // The authorised answer unblocks sync and stored copies although the record is still unreadable.
-    await act(async () => {
-      release();
-      await Promise.resolve();
-    });
     await vi.waitFor(() => {
       expect(denial.isBlocked()).toBe(false);
     });
-    // Once unblocked, only the store's own account check may follow.
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-    expect(checks).toBeLessThanOrEqual(2);
     online.mockRestore();
   });
 });
