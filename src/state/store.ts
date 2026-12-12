@@ -344,15 +344,20 @@ export class SyncStore {
 
   setSettings(patch: SettingsPatch): void {
     if (!Object.keys(patch).length) return;
+    this.catchUp();
     this.queue({ kind: "settings", id: this.newId(), patch });
   }
 
   setCover(slug: string, cover: string): void {
+    // Another tab's saved confirmation is followed first, so the checks below look at the right account.
+    this.catchUp();
     if (this.view.covers[slug] === cover) return;
     this.queue({ kind: "cover", id: this.newId(), slug, cover });
   }
 
   setCurrent(slug: string, chapter: string): void {
+    // Another tab's saved confirmation is followed first, so the checks below look at the right account.
+    this.catchUp();
     if (this.view.current[slug] === chapter) return;
     this.queue({ kind: "current", id: this.newId(), slug, chapter });
   }
@@ -362,6 +367,8 @@ export class SyncStore {
    * here: this device's view may be out of date, and the hand-made change should win.
    */
   setRead(slug: string, ids: readonly string[], state: ReadState): void {
+    // Followed before the session's hand-made marks change, since following another account clears them.
+    this.catchUp();
     for (const id of ids) {
       if (state === "unread") this.keptUnread.add(`${slug}/${id}`);
       else this.keptUnread.delete(`${slug}/${id}`);
@@ -376,6 +383,8 @@ export class SyncStore {
 
   /** Marks a chapter read on reaching its end, unless it was marked unread by hand this session. */
   autoMarkRead(slug: string, id: string): void {
+    // Another tab's saved confirmation is followed first, so the checks below look at the right account.
+    this.catchUp();
     if (this.keptUnread.has(`${slug}/${id}`) || this.view.read[slug]?.[id] === "read") return;
     this.queue({ kind: "read", id: this.newId(), slug, changes: [{ id, state: "read" }] });
   }
@@ -440,11 +449,13 @@ export class SyncStore {
         if (scope === null) waiting.push(entry);
         else byScope.set(scope, [...(byScope.get(scope) ?? []), entry.m]);
       }
-      if (ambiguous.length)
+      if (ambiguous.length) {
         console.warn(
           "Dropped changes made while another tab was switching accounts",
           ambiguous.map((p) => p.m),
         );
+        this.refresh();
+      }
       this.pending = [];
       for (const [scope, batch] of byScope)
         if (
@@ -513,6 +524,12 @@ export class SyncStore {
       const record = { scope: next, id: this.newId() };
       try {
         this.storage.setItem(SCOPE_KEY, JSON.stringify(record));
+        // Provisional changes for `next` made under the record this write replaces were made under this
+        // account, and no other tab wrote in between (the lock is held), so they now count as made under
+        // the new record and aren't dropped as ambiguous.
+        const replaced = this.knownStored?.id ?? null;
+        for (const entry of this.pending)
+          if (entry.provisional && entry.scope === next && entry.seen === replaced) entry.seen = record.id;
         this.knownStored = record;
       } catch {
         // Written again at the next confirmation.
@@ -665,8 +682,12 @@ export class SyncStore {
     // Unsettled, only this generation's unbound changes show; nothing bound to an account does.
     const current = (p: (typeof this.pending)[number]) =>
       p.scope === null && p.generation === this.generation;
+    // A provisional change whose saved scope record has changed since it was made will be dropped
+    // (`savePending`), so it isn't shown meanwhile.
+    const doomed = (p: (typeof this.pending)[number]) =>
+      p.provisional === true && this.storage !== null && p.seen !== (this.knownStored?.id ?? null);
     const shown = this.pending
-      .filter((p) => current(p) || (this.resolved && p.scope === this.scope))
+      .filter((p) => !doomed(p) && (current(p) || (this.resolved && p.scope === this.scope)))
       .map((p) => p.m);
     this.view = { ...compute(this.resolved ? saved : empty(), shown), settled: this.resolved };
     for (const listener of this.listeners) listener();

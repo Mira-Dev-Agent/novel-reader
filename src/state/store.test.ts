@@ -1771,6 +1771,9 @@ describe("per-account state", () => {
     // Before the edit is saved another tab confirms Mira, then the owner again with a new record.
     storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other-1" }));
     storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: "owner", id: "other-2" }));
+    // Once the tab notices, the edit is no longer shown, before and after it is dropped.
+    otherTab(store);
+    expect(store.getView().covers).toEqual({});
     hold = false;
     for (const run of queued.splice(0)) run();
     await vi.waitFor(() => {
@@ -1779,6 +1782,105 @@ describe("per-account state", () => {
       ]);
     });
     expect(storage.getItem("novel-reader:sync") ?? "").not.toContain("vol2");
+    expect(store.getView().covers).toEqual({});
     warn.mockRestore();
+  });
+
+  it("checks another tab's saved account before deciding a cover is already chosen", async () => {
+    const storage = memoryStorage();
+    storage.setItem(
+      "novel-reader:sync",
+      JSON.stringify({
+        v: 1,
+        snapshot: { ...emptyState, covers: [{ slug: "novel", cover: "vol2", updatedAt: 1 }] },
+        acked: [],
+        outbox: [],
+      }),
+    );
+    const fake = server({ scope: MIRA });
+    let who: Identity = "owner";
+    const store = new SyncStore({
+      fetch: fake.fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    expect(store.getView().covers).toEqual({ novel: "vol2" });
+    // Another tab confirms Mira, whose cover differs; choosing the owner's cover is still Mira's change.
+    who = MIRA;
+    storage.setItem("novel-reader:sync-scope", JSON.stringify({ scope: MIRA, id: "other" }));
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(fake.covers.get(MIRA)?.get("novel")).toBe("vol2");
+    });
+  });
+
+  it("keeps an edit when this tab repairs its own failed scope write before saving it", async () => {
+    const shared = memoryStorage();
+    let full = false;
+    const storage = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (full) throw new DOMException("full", "QuotaExceededError");
+        shared.setItem(key, value);
+      },
+    };
+    let hold = false;
+    const queued: (() => void)[] = [];
+    const heldLock = <T>(name: string, task: () => Promise<T>) =>
+      hold && name === "novel-reader:state"
+        ? new Promise<T>((resolve, reject) => {
+            queued.push(() => {
+              task().then(resolve, reject);
+            });
+          })
+        : task();
+    let who: Identity = "owner";
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
+    let open: () => void = () => undefined;
+    let gate: Promise<void> = Promise.resolve();
+    const fetchImpl = async (path: string, init?: RequestInit) => {
+      const response = fake.fetch(path, init);
+      await gate;
+      return response;
+    };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock: heldLock,
+      identify: () => Promise.resolve(who),
+    });
+    await store.ready();
+    // Mira is confirmed while storage is full: the saved record still names the owner.
+    who = MIRA;
+    signedIn.scope = MIRA;
+    full = true;
+    await store.wake();
+    expect(scopeIn(shared)).toBe("owner");
+    full = false;
+    // A pull for Mira is in flight; an edit is made; the pull's answer repairs the record before the save.
+    gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    const pulls = fake.calls.filter((c) => c.method === "GET").length;
+    const synced = store.sync();
+    await vi.waitFor(() => {
+      expect(fake.calls.filter((c) => c.method === "GET").length).toBe(pulls + 1);
+    });
+    hold = true;
+    store.setCover("novel", "vol5");
+    open();
+    await vi.waitFor(() => {
+      expect(queued.length).toBe(2);
+    });
+    hold = false;
+    for (const run of queued.splice(0).reverse()) run();
+    await synced;
+    expect(scopeIn(shared)).toBe(MIRA);
+    expect(storage.getItem(`novel-reader:sync:${MIRA}`) ?? "").toContain("vol5");
   });
 });
