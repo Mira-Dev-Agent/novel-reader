@@ -27,4 +27,16 @@ describe("requireUpdate without a service worker", () => {
     reloaded.requireUpdate();
     expect(reload).toHaveBeenCalledTimes(1);
   });
+
+  it("tries again on a later refusal once the spacing has passed", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    const { requireUpdate } = await import("@/src/offline/updates.ts");
+    requireUpdate();
+    requireUpdate();
+    expect(reload).toHaveBeenCalledTimes(1);
+    now.mockReturnValue(1_000_000 + 10 * 60 * 1000);
+    requireUpdate();
+    expect(reload).toHaveBeenCalledTimes(2);
+    now.mockRestore();
+  });
 });

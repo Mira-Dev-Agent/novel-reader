@@ -31,6 +31,7 @@ let ready = false;
 let waiting: ServiceWorker | null = null;
 let requested = false;
 let forced = false;
+let checking = false;
 let registered: Promise<ServiceWorkerRegistration> | null = null;
 const listeners = new Set<() => void>();
 
@@ -106,11 +107,11 @@ export function applyUpdate(): void {
 
 /**
  * The server refused this build as too old: switches to a newer build as soon as one is ready, checking for
- * it now. Without a service worker, or when the check finds none, the page reloads once (spaced by
- * FORCED_RELOAD_INTERVAL_MS per session, so an unchanged build can't reload in a loop).
+ * it now. Without a service worker, or when the check finds none, the page reloads (at most once per
+ * FORCED_RELOAD_INTERVAL_MS per session, so an unchanged build can't reload in a loop). Callers ask again on
+ * each refusal, so a failed check or a reload held back by that spacing is retried by a later one.
  */
 export function requireUpdate(): void {
-  if (forced) return;
   forced = true;
   if (ready) {
     applyUpdate();
@@ -120,6 +121,8 @@ export function requireUpdate(): void {
     reloadOnce();
     return;
   }
+  if (checking) return;
+  checking = true;
   registered
     .then((registration) => registration.update().then(() => registration))
     .then(
@@ -127,9 +130,12 @@ export function requireUpdate(): void {
       (registration) => {
         if (!ready && !registration.installing && !registration.waiting) reloadOnce();
       },
-      // Offline or signed out: the next refusal can't ask again, but a later visibility check still finds it.
+      // Offline, signed out or not registered: the next refusal checks again.
       () => undefined,
-    );
+    )
+    .finally(() => {
+      checking = false;
+    });
 }
 
 function reloadOnce(): void {

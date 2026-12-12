@@ -558,11 +558,13 @@ export class SyncStore {
 
   /**
    * Whether the Worker refused this app version as too old (426). The change stays queued; the update hook
-   * switches to the current build, which sends it again after the reload.
+   * switches to the current build, which sends it again after the reload. A reload would lose changes that
+   * exist only in this page (pending after a failed save, or everything when there is no storage), so the hook
+   * waits until they are saved; the next refusal after that asks again.
    */
   private outdated(answer: Answer): boolean {
     if (answer.status !== 426) return false;
-    this.onUpdateRequired();
+    if (this.storage && !this.pending.length) this.onUpdateRequired();
     return true;
   }
 

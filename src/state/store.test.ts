@@ -952,8 +952,14 @@ describe("app version", () => {
   it("asks for the current build when refused as too old, keeping the change queued", async () => {
     const storage = memoryStorage();
     const onUpdateRequired = vi.fn();
+    let current = false;
     const store = newStore({
-      fetch: () => Promise.resolve(Response.json({ error: "update_required" }, { status: 426 })),
+      fetch: ((_path: string, init?: RequestInit) => {
+        if (!current) return Promise.resolve(Response.json({ error: "update_required" }, { status: 426 }));
+        return Promise.resolve(
+          init?.method ? new Response(null, { status: 204 }) : Response.json(emptySnapshot),
+        );
+      }) as typeof fetch,
       storage,
       newId,
       withLock,
@@ -963,8 +969,58 @@ describe("app version", () => {
     await vi.waitFor(() => {
       expect(onUpdateRequired).toHaveBeenCalled();
     });
-    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
-    expect(saved.outbox).toHaveLength(1);
+    expect(outboxOf(storage)).toHaveLength(1);
     expect(store.getView().covers).toEqual({ novel: "vol2" });
+    // The current build sends the queued change.
+    current = true;
+    await store.sync();
+    expect(outboxOf(storage)).toEqual([]);
+  });
+
+  it("doesn't ask for a reload while a change exists only in this page", async () => {
+    const shared = memoryStorage();
+    let full = true;
+    const storage = {
+      getItem: shared.getItem,
+      setItem: (key: string, value: string) => {
+        if (full) throw new Error("quota");
+        shared.setItem(key, value);
+      },
+    };
+    const onUpdateRequired = vi.fn();
+    let refusals = 0;
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const store = newStore({
+      fetch: ((_path: string, init?: RequestInit) => {
+        if (refusals < 2) {
+          refusals += 1;
+          return Promise.resolve(Response.json({ error: "update_required" }, { status: 426 }));
+        }
+        return Promise.resolve(
+          init?.method ? new Response(null, { status: 204 }) : Response.json(emptySnapshot),
+        );
+      }) as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      onUpdateRequired,
+    });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(refusals).toBe(1);
+    });
+    expect(onUpdateRequired).not.toHaveBeenCalled();
+    // Once the change is saved, the next refusal asks for the current build.
+    full = false;
+    await store.sync();
+    expect(onUpdateRequired).toHaveBeenCalledTimes(1);
+    expect(outboxOf(shared)).toHaveLength(1);
+    await store.sync();
+    expect(outboxOf(shared)).toEqual([]);
+    vi.mocked(console.warn).mockRestore();
   });
 });
+
+const emptySnapshot: SyncState = { settings: null, covers: [], current: [], read: [] };
+const outboxOf = (storage: { getItem: (key: string) => string | null }) =>
+  (JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] }).outbox;
