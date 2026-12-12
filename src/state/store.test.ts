@@ -1498,4 +1498,79 @@ describe("per-account state", () => {
     await first;
     expect(getConnection()).toBe("session");
   });
+
+  it("doesn't write a settled account back over another tab's newer confirmation", async () => {
+    const storage = memoryStorage();
+    const fake = server({ scope: "owner" });
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let pulling = false;
+    const fetchImpl = async (path: string, init?: RequestInit) => {
+      const response = fake.fetch(path, init);
+      if ((init?.method ?? "GET") === "GET" && !pulling) {
+        pulling = true;
+        await gate;
+      }
+      return response;
+    };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage,
+      newId,
+      withLock,
+      identify: () => Promise.resolve("owner"),
+    });
+    await store.ready();
+    const synced = store.sync();
+    await vi.waitFor(() => {
+      expect(pulling).toBe(true);
+    });
+    // Another tab confirms Mira; the owner pull answers here before the storage event arrives.
+    storage.setItem("novel-reader:sync-scope", MIRA);
+    open();
+    await synced;
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
+  });
+
+  it("records a denial even when a newer check reported offline first", async () => {
+    let asked = 0;
+    const identify = () => {
+      asked += 1;
+      return Promise.resolve<Identity>({ failure: "offline" });
+    };
+    let open: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    let pulling = false;
+    const fetchImpl = async (_path: string, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "GET" && !pulling) {
+        pulling = true;
+        await gate;
+      }
+      return Response.json({ error: "forbidden" }, { status: 403 });
+    };
+    const store = new SyncStore({
+      fetch: fetchImpl as unknown as typeof fetch,
+      storage: memoryStorage(),
+      newId,
+      withLock,
+      identify,
+    });
+    await store.ready();
+    const first = store.sync();
+    await vi.waitFor(() => {
+      expect(pulling).toBe(true);
+    });
+    // A later check reports offline before the pull's refusal is read.
+    await store.sync();
+    expect(asked).toBe(3);
+    open();
+    await first;
+    await vi.waitFor(() => {
+      expect(getDenial().isDenied()).toBe(true);
+    });
+  });
 });

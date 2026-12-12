@@ -260,7 +260,7 @@ export class SyncStore {
   private order = 0;
   private confirmedAt = -1;
   /**
-   * The order of the request whose outcome was last reported (connection, session, denial). An outcome of a
+   * The order of the request whose connection or session outcome was last reported. An outcome of a
    * request sent before that one is older news, so it isn't published over the newer one; for example an
    * older pull's success can't clear an expired session a later check found.
    */
@@ -422,9 +422,10 @@ export class SyncStore {
    */
   private switchScope(next: string): void {
     if (next === this.scope) {
-      // The shown scope is unchanged, but the saved one may have been removed or replaced meanwhile; it is
-      // written again so a later start (offline included) shows this account, not the owner's default.
-      if (this.storedScope() !== next)
+      // The shown scope is unchanged, but the saved one may have been removed meanwhile; it is written again
+      // so a later start (offline included) shows this account, not the owner's default. A different saved
+      // scope is left alone: another tab confirmed it, and this tab follows it from the storage event.
+      if (this.storedScope() === null)
         try {
           this.storage?.setItem(SCOPE_KEY, next);
         } catch {
@@ -461,10 +462,11 @@ export class SyncStore {
         const scope = typeof identity === "string" ? identity : null;
         // Any answer is the newest news so far unless a later request's outcome was already reported; a named
         // account is recorded as reported too, so an older failure can't be published over it afterwards.
-        if (identity !== null && this.reportable(order) && typeof identity === "object") {
-          if (identity.failure === "denied") void getDenial().reportDenied();
-          else reportConnection(identity.failure);
-        }
+        // A denial is always recorded: it is a sticky refusal with its own ordering (the denial stamp), and a
+        // newer connection report (such as offline) says nothing against it.
+        const failure = identity !== null && typeof identity === "object" ? identity.failure : null;
+        if (failure === "denied") void getDenial().reportDenied();
+        else if (identity !== null && this.reportable(order) && failure !== null) reportConnection(failure);
         if (scope) this.confirm(scope, order);
         // Without an answer the last confirmed account is assumed at start, only when the server couldn't be
         // reached or the sign-in expired (`mayAssume`), and never after a renewal.
@@ -494,6 +496,17 @@ export class SyncStore {
     this.renewing = false;
     this.resolved = true;
     this.refresh();
+  }
+
+  /**
+   * A push or pull answer named the scope it was sent for. While the account still needs checking this
+   * confirms it. Once it is settled on that same scope the answer only records its order, so an account
+   * check sent earlier can't switch the account afterwards; nothing is written to the shared scope (another
+   * tab may have confirmed a newer account there) and the view isn't recomputed.
+   */
+  private observe(scope: string, order: number): void {
+    if (this.needsCheck || !this.resolved || scope !== this.scope) this.confirm(scope, order);
+    else this.confirmedAt = Math.max(this.confirmedAt, order);
   }
 
   private load(scope = this.scope): Saved {
@@ -686,7 +699,7 @@ export class SyncStore {
       // A success naming the scope confirms the account: after a renewal, after an account check that
       // couldn't name it, when it was only assumed, and also when it is already settled, so that an account
       // check sent before this push can't switch the account afterwards.
-      this.confirm(scope, order);
+      this.observe(scope, order);
       return "ok";
     }
     if (answer.ok) return "retry";
@@ -753,7 +766,7 @@ export class SyncStore {
     // A state for a scope other than the one asked for is never saved under this scope's key.
     if (!answer.ok || answer.scope !== scope) return null;
     // As for a push: every current success records its order, settled account or not.
-    if (!stale) this.confirm(scope, order);
+    if (!stale) this.observe(scope, order);
     const parsed = SyncState.safeParse(answer.body);
     if (parsed.success) return parsed.data;
     console.warn("Sync state failed its check", parsed.error.issues.slice(0, 5));
@@ -774,8 +787,9 @@ export class SyncStore {
       if (publish) reportConnection("session");
       return false;
     }
+    // Recorded even when a newer request's outcome was reported: see the denial note in `resolve`.
     if (answer.refusal === "denied") {
-      if (publish) void getDenial().reportDenied();
+      void getDenial().reportDenied();
       return false;
     }
     if (publish) reportConnection("online");
