@@ -92,6 +92,7 @@ export class SyncStore extends SyncCore<SyncState, Mutation, View> {
         },
         request,
         compact,
+        compactOutbox,
         view: compute,
       },
       {
@@ -206,6 +207,32 @@ export function compact(acked: readonly Mutation[]): Mutation[] {
       changes: [...entry.marks].map(([id, state]) => ({ id, state })),
     })),
   ];
+}
+
+/**
+ * Unsent changes reduced like `compact`, for the store's outbox cap. A novel's combined read marks are split into
+ * batches of at most `MAX_BATCH` chapters, the most one request may carry. Each batch keeps the id of a different
+ * change that contributed to it, the newest for the last batch, because the server applies each id once. There are
+ * always enough: every contributing change carried at most `MAX_BATCH` marks, so the combined marks need no more
+ * batches than there were changes.
+ */
+export function compactOutbox(outbox: readonly Mutation[]): Mutation[] {
+  const readIds = new Map<string, string[]>();
+  for (const m of outbox) if (m.kind === "read") readIds.set(m.slug, [...(readIds.get(m.slug) ?? []), m.id]);
+  return compact(outbox).flatMap((m): Mutation[] => {
+    if (m.kind !== "read" || m.changes.length <= MAX_BATCH) return [m];
+    const ids = readIds.get(m.slug) ?? [];
+    const batches: (typeof m.changes)[] = [];
+    for (let start = 0; start < m.changes.length; start += MAX_BATCH)
+      batches.push(m.changes.slice(start, start + MAX_BATCH));
+    const firstId = ids.length - batches.length;
+    return batches.map((changes, i) => ({
+      kind: "read",
+      id: ids[firstId + i] ?? m.id,
+      slug: m.slug,
+      changes,
+    }));
+  });
 }
 
 function compute(s: SyncState, changes: readonly Mutation[]): View {
