@@ -477,20 +477,29 @@ describe("assertion", () => {
     expect(certs).toHaveBeenCalledTimes(2);
   });
 
-  it("answers 503, not 401, when a refresh for an unknown key fails, backs off or finds no usable keys", async () => {
+  it("answers 503, not 401, when a refresh for an unknown key fails or finds no usable keys", async () => {
     expect((await call(await event())).status).toBe(200);
-    clock += 60_000;
     const unknown = await token(goodClaims(), "k9");
     certs.mockRejectedValueOnce(new Error("down"));
     expect((await call(await event({ assertion: unknown }))).status).toBe(503);
-    // Inside the 10-second backoff no fetch starts, and the answer is still "unavailable".
-    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
     expect(certs).toHaveBeenCalledTimes(2);
-    clock += 10_000;
+    // After the unknown-key limit, the next refresh is made and reads a document without usable keys.
+    clock += 60_000;
     certs.mockResolvedValueOnce(Response.json({ keys: [] }));
     expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(3);
     // Keys already cached keep working throughout.
     expect((await call(await event())).status).toBe(200);
+  });
+
+  it("starts no key fetch for 10 seconds after a failed one, answering 503 meanwhile", async () => {
+    certs.mockRejectedValueOnce(new Error("down"));
+    expect((await call(await event())).status).toBe(503);
+    expect((await call(await event())).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(1);
+    clock += 10_000;
+    expect((await call(await event())).status).toBe(200);
+    expect(certs).toHaveBeenCalledTimes(2);
   });
 
   it("shares one key fetch between concurrent requests", async () => {
