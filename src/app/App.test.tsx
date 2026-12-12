@@ -87,6 +87,8 @@ describe("App outside the Android app", () => {
   });
 
   it("shows the library at /downloads, and the Downloads page inside the app", async () => {
+    // The account check (the store's, at start) finds the account allowed.
+    probe = () => Response.json({ ok: true }, { headers: { "x-sync-scope": "owner" } });
     const allowed = new Denial(memoryDenialBackend({ generation: 1, denied: false }));
     await allowed.ready();
     setDenial(allowed);
@@ -169,9 +171,11 @@ describe("App while the denial record can't be read", () => {
       window.dispatchEvent(new Event("online"));
       await Promise.resolve();
     });
+    // The denial probe runs once despite two "online" events; the store's own account check may add one more.
     await vi.waitFor(() => {
-      expect(requests.filter((url) => url === "/api/me")).toHaveLength(1);
+      expect(requests.filter((url) => url === "/api/me").length).toBeGreaterThanOrEqual(1);
     });
+    expect(requests.filter((url) => url === "/api/me").length).toBeLessThanOrEqual(2);
     // The authorised answer unblocks sync and stored copies although the record is still unreadable.
     await vi.waitFor(() => {
       expect(denial.isBlocked()).toBe(false);

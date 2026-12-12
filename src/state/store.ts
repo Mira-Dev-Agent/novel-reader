@@ -100,6 +100,8 @@ const Saved = z.object({
 type Saved = z.infer<typeof Saved>;
 
 export interface View {
+  /** Whether the account is known; until then the view holds only this tab's unsaved changes. */
+  settled: boolean;
   settings: Settings;
   /** Chosen cover per novel slug. */
   covers: Readonly<Record<string, string>>;
@@ -162,12 +164,13 @@ export interface StoreOptions {
 }
 
 /**
- * Asks `/api/me` for the signed-in account's scope. A Worker older than per-account state answers without the
- * header and only ever served the owner. Null when it can't be told (offline, expired sign-in, refused).
+ * Asks `/api/me` for the signed-in account's scope. Null when it can't be told: offline, an expired sign-in or
+ * a denial (each reported the way sync requests report them), or a 200 without the header, which comes from a
+ * Worker that doesn't name scopes and so can't confirm whose state to show.
  */
 async function identifyScope(): Promise<string | null> {
   try {
-    return await withDeadline(SYNC_TIMEOUT_MS, undefined, async (signal) => {
+    const answer = await withDeadline(SYNC_TIMEOUT_MS, undefined, async (signal) => {
       const response = await fetch(PROBE_PATH, {
         headers: { accept: "application/json" },
         credentials: "same-origin",
@@ -175,10 +178,15 @@ async function identifyScope(): Promise<string | null> {
         cache: "no-store",
         signal,
       });
-      if (response.status !== 200) return null;
-      return response.headers.get(SYNC_SCOPE_HEADER) ?? OWNER_SCOPE;
+      const refusal = await refusalOf(response);
+      return { refusal, ok: response.status === 200, scope: response.headers.get(SYNC_SCOPE_HEADER) };
     });
-  } catch {
+    if (answer.refusal === "session") reportConnection("session");
+    else if (answer.refusal === "denied") void getDenial().reportDenied();
+    else reportConnection("online");
+    return answer.ok && answer.refusal === null ? answer.scope : null;
+  } catch (error) {
+    if (isNetworkFailure(error) || error instanceof DeadlineError) reportConnection("offline");
     return null;
   }
 }
@@ -202,6 +210,8 @@ export class SyncStore {
   private resolved = false;
   /** Whether the scope must be asked again before anything is sent. */
   private needsCheck = true;
+  /** Scope switches left in the current drain; negative once a refusal came after it ran out. */
+  private switchBudget = MAX_SWITCHES;
   /** The `/api/me` check running now, shared by callers. */
   private identifying: Promise<void> | null = null;
   private readonly identify: () => Promise<string | null>;
@@ -230,7 +240,7 @@ export class SyncStore {
     this.identify = options.identify ?? identifyScope;
     this.scope = this.savedScope();
     // Nothing saved is shown until the account is known (`resolve`).
-    this.view = compute(empty(), []);
+    this.view = { ...compute(empty(), []), settled: false };
   }
 
   /** Settles once the account whose saved state to show is known (see the file comment). */
@@ -384,12 +394,6 @@ export class SyncStore {
     return this.identifying;
   }
 
-  /** Asks for the account now; true once it is confirmed. */
-  private async confirmed(): Promise<boolean> {
-    await this.resolve();
-    return !this.needsCheck;
-  }
-
   private load(scope = this.scope): Saved {
     if (!this.storage) return structuredClone(this.memory.get(scope) ?? empty());
     try {
@@ -434,7 +438,7 @@ export class SyncStore {
 
   /** Recomputes the view from the saved state (also called when another tab changed it). */
   refresh(saved: Saved = this.load()): void {
-    this.view = compute(this.resolved ? saved : empty(), this.pending);
+    this.view = { ...compute(this.resolved ? saved : empty(), this.pending), settled: this.resolved };
     for (const listener of this.listeners) listener();
   }
 
@@ -482,8 +486,9 @@ export class SyncStore {
   /** Sends the outbox oldest first, then pulls; false when something must be retried later. */
   private async drain(): Promise<boolean> {
     // After a renewal (or with the account only assumed) it is asked again before anything is sent.
-    if (this.needsCheck && !(await this.confirmed())) return false;
-    let switches = 0;
+    // Every request names its scope and the Worker refuses another account's, so sends don't wait for the
+    // account check; its answer (or a 409) settles which account's queue is current.
+    this.switchBudget = MAX_SWITCHES;
     for (let head = this.load().outbox[0]; head; head = this.load().outbox[0]) {
       if (getDenial().isBlocked()) return false;
       const sent = head;
@@ -493,7 +498,7 @@ export class SyncStore {
       if (result === "retry") return false;
       // The signed-in account changed: the loop goes on with that account's own outbox.
       if (result === "switched") {
-        if (++switches > MAX_SWITCHES) return false;
+        if (this.switchBudget < 0) return false;
         continue;
       }
       if (result === "drop") console.warn("Sync change rejected and dropped", sent);
@@ -562,9 +567,17 @@ export class SyncStore {
     return [400, 413, 422].includes(answer.status) ? "drop" : "retry";
   }
 
-  /** Handles the Worker's scope refusal (409 naming the signed-in scope): switches to that scope, true. */
+  /**
+   * Handles the Worker's scope refusal (409 naming the signed-in scope): switches to that scope while this
+   * drain's allowance lasts, and returns true either way (the request wasn't applied).
+   */
   private scopeChanged(answer: Answer): boolean {
     if (answer.status !== 409 || !answer.scope) return false;
+    if (this.switchBudget <= 0) {
+      this.switchBudget = -1;
+      return true;
+    }
+    this.switchBudget -= 1;
     this.switchScope(answer.scope);
     return true;
   }
@@ -652,8 +665,19 @@ export class SyncStore {
    */
   wake(): Promise<void> {
     this.retryDelay = MIN_RETRY;
-    // A renewed sign-in may be another account's.
+    // A renewed sign-in may be another account's: the changes made so far are saved for the account they were
+    // made under, and until the check answers nothing saved is shown and new changes wait in memory.
+    const earlier = this.pending;
+    const scope = this.scope;
+    this.pending = [];
+    if (earlier.length && this.resolved)
+      void this.locked((saved) => {
+        saved.outbox.push(...earlier);
+      }, scope);
+    else this.pending = earlier;
+    this.resolved = false;
     this.needsCheck = true;
+    this.refresh();
     return this.sync();
   }
 
@@ -673,7 +697,8 @@ export class SyncStore {
       if (e.key === SCOPE_KEY || e.key === null) {
         const saved = this.savedScope();
         if (saved !== this.scope) {
-          this.pending = [];
+          // Changes made before this tab knows its account aren't anyone's yet, so they stay.
+          if (this.resolved) this.pending = [];
           this.keptUnread.clear();
           this.scope = saved;
         }
@@ -754,7 +779,7 @@ export function compact(acked: readonly Mutation[]): Mutation[] {
   ];
 }
 
-function compute(saved: Saved, pending: readonly Mutation[]): View {
+function compute(saved: Saved, pending: readonly Mutation[]): Omit<View, "settled"> {
   const s = saved.snapshot;
   let settings: Settings = s.settings?.value ?? DEFAULT_SETTINGS;
   const covers: Record<string, string> = {};

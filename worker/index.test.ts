@@ -801,4 +801,10 @@ describe("per-person reading state", () => {
     }
     expect((await coverOf(goodClaims())).cover).toBe("vol-c");
   });
+
+  it("refuses a legacy request that names a scope other than the owner's", async () => {
+    const refused = await setCover(goodClaims(), "vol-d", "p-0123456789abcdef0123456789abcdef", "/api/sync");
+    expect(refused.status).toBe(409);
+    expect((await setCover(goodClaims(), "vol-d", "owner", "/api/sync")).status).toBe(204);
+  });
 });

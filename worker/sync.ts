@@ -116,7 +116,12 @@ export async function handleSync(
  * neither show nor save another account's state in the copy that belongs to the owner.
  */
 function scopeRefusal(request: Request, scope: StateScope, legacy: boolean): Response | null {
-  if (legacy) return scope.id === OWNER_SCOPE ? null : json(403, { error: "forbidden" });
+  if (legacy) {
+    if (scope.id !== OWNER_SCOPE) return json(403, { error: "forbidden" });
+    // Only versions that send no scope use this path; one naming another scope is refused, not applied.
+    const named = request.headers.get(SYNC_SCOPE_HEADER);
+    return named === null || named === OWNER_SCOPE ? null : json(409, { error: "scope_mismatch" });
+  }
   if (request.headers.get(SYNC_SCOPE_HEADER) === scope.id) return null;
   return json(409, { error: "scope_mismatch" });
 }
