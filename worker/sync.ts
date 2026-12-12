@@ -4,6 +4,8 @@
  * `ReadingState` Durable Object (state.ts), which skips a change whose mutation id it has already applied.
  */
 import type { z } from "zod";
+import { version as DEPLOYED_VERSION } from "@/package.json";
+import { CLIENT_VERSION_HEADER, compareVersions, parseVersion } from "@/shared/clientVersion.ts";
 import { SLUG_PATTERN } from "@/shared/schema.ts";
 import {
   CoverBody,
@@ -16,7 +18,7 @@ import {
   type SyncState,
 } from "@/shared/sync.ts";
 import { json, noContent } from "@/worker/http.ts";
-import { OWNER_SCOPE, type StateScope } from "@/worker/scope.ts";
+import type { StateScope } from "@/worker/scope.ts";
 import type { Change } from "@/worker/state.ts";
 
 /** Largest request body accepted; a full read-mark batch is well under this. */
@@ -90,38 +92,56 @@ async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | 
 const notAllowed = () => json(405, { error: "method_not_allowed" });
 
 /**
- * Handles the state API for the signed-in identity's scope: `/api/state` (scope header required) and the
- * legacy `/api/sync` (owner only); returns null for paths it doesn't own. Every response carries the scope
- * header.
+ * Handles the state API for the signed-in identity's scope on `/api/state` (app version and scope headers
+ * required), refusing the legacy `/api/sync`; returns null for paths it doesn't own. Every response carries
+ * the scope header.
  */
 export async function handleSync(
   request: Request,
   path: string,
   state: StateApi,
   scope: StateScope,
+  minVersion?: string,
 ): Promise<Response | null> {
   const base = [SYNC_PATH, LEGACY_SYNC_PATH].find((b) => path === b || path.startsWith(`${b}/`));
   if (!base) return null;
   const response =
-    scopeRefusal(request, scope, base === LEGACY_SYNC_PATH) ??
-    (await route(request, `${SYNC_PATH}${path.slice(base.length)}`, state));
+    versionRefusal(request, base, minVersion) ??
+    scopeRefusal(request, scope) ??
+    (await route(request, path, state));
   response?.headers.set(SYNC_SCOPE_HEADER, scope.id);
   return response;
 }
 
 /**
- * Refuses a request for a scope other than the signed-in one. On `/api/state` the request must name the
- * signed-in scope. The legacy path, used by app versions that keep one unscoped copy of the state, serves
- * only the owner: anyone else is refused with the 403 `forbidden` those versions treat as a denial, so they
- * neither show nor save another account's state in the copy that belongs to the owner.
+ * Refuses apps too old for this API (shared/clientVersion.ts) with 426 `update_required`: every request on the
+ * legacy path, which only versions before per-account state use, requests naming no valid version, and versions
+ * below `minVersion`. Current versions reload into the new build; older ones keep their changes queued.
  */
-function scopeRefusal(request: Request, scope: StateScope, legacy: boolean): Response | null {
-  if (legacy) {
-    if (scope.id !== OWNER_SCOPE) return json(403, { error: "forbidden" });
-    // Only versions that send no scope use this path; one naming another scope is refused, not applied.
-    const named = request.headers.get(SYNC_SCOPE_HEADER);
-    return named === null || named === OWNER_SCOPE ? null : json(409, { error: "scope_mismatch" });
+function versionRefusal(request: Request, base: string, minVersion: string | undefined): Response | null {
+  const version = parseVersion(request.headers.get(CLIENT_VERSION_HEADER) ?? "");
+  if (base === LEGACY_SYNC_PATH || !version) return json(426, { error: "update_required" });
+  const minimum = effectiveMinimum(minVersion);
+  return minimum && compareVersions(version, minimum) < 0 ? json(426, { error: "update_required" }) : null;
+}
+
+/**
+ * The minimum version in force: the configured one, but never above the version this Worker was deployed with
+ * (the app it serves), so a minimum set too high can't refuse the current app. Unset or malformed sets none.
+ */
+function effectiveMinimum(minVersion: string | undefined): [number, number, number] | null {
+  if (!minVersion?.trim()) return null;
+  const configured = parseVersion(minVersion);
+  if (!configured) {
+    console.warn("MIN_CLIENT_VERSION is not MAJOR.MINOR.PATCH; no minimum applied", minVersion);
+    return null;
   }
+  const deployed = parseVersion(DEPLOYED_VERSION);
+  return deployed && compareVersions(configured, deployed) > 0 ? deployed : configured;
+}
+
+/** Refuses a request that doesn't name the signed-in scope with 409 `scope_mismatch`. */
+function scopeRefusal(request: Request, scope: StateScope): Response | null {
   if (request.headers.get(SYNC_SCOPE_HEADER) === scope.id) return null;
   return json(409, { error: "scope_mismatch" });
 }

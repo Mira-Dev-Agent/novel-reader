@@ -13,6 +13,9 @@
  *
  * While the app stays open (an installed app can run for days), the worker script is checked for updates
  * whenever the page becomes visible again, at most once an hour.
+ *
+ * When the Worker refuses this build as too old, `requireUpdate` checks for a newer build at once and switches
+ * to it as soon as it is ready, without waiting for the reader to press Reload.
  */
 import { useSyncExternalStore } from "react";
 import { SKIP_WAITING } from "@/src/sw/routing.ts";
@@ -20,16 +23,22 @@ import { SKIP_WAITING } from "@/src/sw/routing.ts";
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 /** If the waiting worker hasn't taken over by then (it was replaced or failed), the page reloads anyway. */
 const TAKEOVER_TIMEOUT_MS = 5_000;
+/** Session key and spacing of the plain reloads `requireUpdate` falls back to, so they can't repeat in a loop. */
+const FORCED_RELOAD_KEY = "novel-reader:forced-reload";
+const FORCED_RELOAD_INTERVAL_MS = 10 * 60 * 1000;
 
 let ready = false;
 let waiting: ServiceWorker | null = null;
 let requested = false;
+let forced = false;
+let registered: Promise<ServiceWorkerRegistration> | null = null;
 const listeners = new Set<() => void>();
 
 function setReady(): void {
   if (ready) return;
   ready = true;
   for (const listener of listeners) listener();
+  if (forced) applyUpdate();
 }
 
 /** Starts the service worker. Safe to call once at startup; does nothing without service worker support. */
@@ -48,7 +57,8 @@ export function startServiceWorker(): void {
     hadController = true;
   });
 
-  void container.register("/sw.js", { scope: "/", updateViaCache: "none" }).then(
+  registered = container.register("/sw.js", { scope: "/", updateViaCache: "none" });
+  void registered.then(
     (registration) => {
       const watch = (worker: ServiceWorker | null) => {
         if (!worker) return;
@@ -92,6 +102,45 @@ export function applyUpdate(): void {
       location.reload();
     }, TAKEOVER_TIMEOUT_MS);
   } else location.reload();
+}
+
+/**
+ * The server refused this build as too old: switches to a newer build as soon as one is ready, checking for
+ * it now. Without a service worker, or when the check finds none, the page reloads once (spaced by
+ * FORCED_RELOAD_INTERVAL_MS per session, so an unchanged build can't reload in a loop).
+ */
+export function requireUpdate(): void {
+  if (forced) return;
+  forced = true;
+  if (ready) {
+    applyUpdate();
+    return;
+  }
+  if (!registered) {
+    reloadOnce();
+    return;
+  }
+  registered
+    .then((registration) => registration.update().then(() => registration))
+    .then(
+      // A worker still installing calls setReady, which switches to it, once it is ready.
+      (registration) => {
+        if (!ready && !registration.installing && !registration.waiting) reloadOnce();
+      },
+      // Offline or signed out: the next refusal can't ask again, but a later visibility check still finds it.
+      () => undefined,
+    );
+}
+
+function reloadOnce(): void {
+  try {
+    const last = Number(sessionStorage.getItem(FORCED_RELOAD_KEY) ?? 0);
+    if (Date.now() - last < FORCED_RELOAD_INTERVAL_MS) return;
+    sessionStorage.setItem(FORCED_RELOAD_KEY, String(Date.now()));
+  } catch {
+    return;
+  }
+  location.reload();
 }
 
 /** True once a newer build is ready to use. */

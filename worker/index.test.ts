@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
+import { version as APP_VERSION } from "@/package.json";
 import { RENEW_SCRIPT, RENEWED_MESSAGE } from "@/shared/renew.ts";
 import { resetAccessKeys } from "@/worker/access.ts";
 import worker, { type Env } from "@/worker/index.ts";
@@ -109,9 +110,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-async function call(path: string, init: RequestInit & { claims?: Record<string, unknown> | null } = {}) {
+/**
+ * Sends a request to the Worker. Like the app, it names the app version and the owner's scope unless the test
+ * sets those headers itself or passes `scope: null` / `version: null` to leave them out.
+ */
+async function call(
+  path: string,
+  init: RequestInit & {
+    claims?: Record<string, unknown> | null;
+    scope?: string | null;
+    version?: string | null;
+  } = {},
+) {
   const headers = new Headers(init.headers);
   if (init.claims !== null) headers.set("cf-access-jwt-assertion", await token(init.claims ?? goodClaims()));
+  if (!headers.has("x-sync-scope") && init.scope !== null) headers.set("x-sync-scope", init.scope ?? "owner");
+  if (!headers.has("x-client-version") && init.version !== null)
+    headers.set("x-client-version", init.version ?? APP_VERSION);
   // Same-origin JSON, as the app sends, unless a test sets its own headers.
   if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
   if (init.body && !headers.has("origin")) headers.set("origin", "https://reader.example.test");
@@ -220,7 +235,7 @@ describe("Access check", () => {
     ["expired", { ...goodClaims(), exp: Math.floor(Date.now() / 1000) - 600 }],
     ["not yet valid", { ...goodClaims(), nbf: Math.floor(Date.now() / 1000) + 600 }],
   ])("asks for sign-in again on a request with %s", async (_name, claims) => {
-    const res = await call("/api/sync", { claims });
+    const res = await call("/api/state", { claims });
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({ error: "unauthenticated" });
   });
@@ -246,17 +261,17 @@ describe("Access check", () => {
     ["both an email and a service client ID", { ...goodClaims(), common_name: SERVICE_ID }],
     ["a non-string email", { ...goodClaims(), email: 42 }],
   ])("refuses a token with %s", async (_name, claims) => {
-    expect((await call("/api/sync", { claims })).status).toBe(401);
+    expect((await call("/api/state", { claims })).status).toBe(401);
   });
 
   it("answers 503 when the signing keys can't be fetched, so the app retries", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
     vi.stubGlobal("fetch", () => Promise.resolve(new Response("down", { status: 502 })));
-    const res = await call("/api/sync");
+    const res = await call("/api/state");
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({ error: "access_unavailable" });
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("network")));
-    expect((await call("/api/sync")).status).toBe(503);
+    expect((await call("/api/state")).status).toBe(503);
   });
 
   it("refuses a token with a tampered payload", async () => {
@@ -264,14 +279,16 @@ describe("Access check", () => {
     const [head, , sig] = good.split(".");
     const forged = `${head ?? ""}.${b64url(JSON.stringify({ ...goodClaims(), email: OWNER }))}x.${sig ?? ""}`;
     const res = await worker.fetch(
-      new Request("https://reader.example.test/api/sync", { headers: { "cf-access-jwt-assertion": forged } }),
+      new Request("https://reader.example.test/api/state", {
+        headers: { "cf-access-jwt-assertion": forged },
+      }),
       env,
     );
     expect(res.status).toBe(401);
   });
 
   it("accepts an owner email case-insensitively", async () => {
-    const res = await call("/api/sync", { claims: { ...goodClaims(), email: "OWNER@example.test" } });
+    const res = await call("/api/state", { claims: { ...goodClaims(), email: "OWNER@example.test" } });
     expect(res.status).toBe(200);
   });
 });
@@ -353,14 +370,14 @@ describe("content proxy", () => {
 describe("sync API", () => {
   const put = (path: string, body: unknown, method = "PUT") =>
     call(path, { method, body: JSON.stringify(body), headers: { "content-type": "application/json" } });
-  const state = async () => (await call("/api/sync")).json<Record<string, unknown[]>>();
+  const state = async () => (await call("/api/state")).json<Record<string, unknown[]>>();
 
   it("stores settings, covers, current chapters and read marks", async () => {
     const settings = { lang: "ja", theme: "dark", font: "sans", size: 20, leading: "2" };
     expect(
       (
         await put(
-          "/api/sync/settings",
+          "/api/state/settings",
           { mutationId: "mutation-01", patch: { lang: "ja", theme: "dark" } },
           "PATCH",
         )
@@ -369,21 +386,21 @@ describe("sync API", () => {
     expect(
       (
         await put(
-          "/api/sync/settings",
+          "/api/state/settings",
           { mutationId: "mutation-1b", patch: { font: "sans", size: 20 } },
           "PATCH",
         )
       ).status,
     ).toBe(204);
     expect(
-      (await put("/api/sync/settings", { mutationId: "mutation-1c", patch: { leading: "2" } }, "PATCH"))
+      (await put("/api/state/settings", { mutationId: "mutation-1c", patch: { leading: "2" } }, "PATCH"))
         .status,
     ).toBe(204);
     expect(
-      (await put("/api/sync/novels/novel/cover", { mutationId: "mutation-02", cover: "vol2" })).status,
+      (await put("/api/state/novels/novel/cover", { mutationId: "mutation-02", cover: "vol2" })).status,
     ).toBe(204);
     expect(
-      (await put("/api/sync/novels/novel/current", { mutationId: "mutation-03", chapter: "011-8" })).status,
+      (await put("/api/state/novels/novel/current", { mutationId: "mutation-03", chapter: "011-8" })).status,
     ).toBe(204);
     const read = {
       mutationId: "mutation-04",
@@ -392,7 +409,7 @@ describe("sync API", () => {
         { id: "011-8", state: "unread" },
       ],
     };
-    expect((await put("/api/sync/novels/novel/read", read, "POST")).status).toBe(204);
+    expect((await put("/api/state/novels/novel/read", read, "POST")).status).toBe(204);
 
     const s = await state();
     expect(s.settings).toMatchObject({ value: settings });
@@ -405,27 +422,32 @@ describe("sync API", () => {
   });
 
   it("ignores a retried change instead of overwriting a newer one", async () => {
-    await put("/api/sync/novels/novel/cover", { mutationId: "mutation-a1", cover: "vol1" });
-    await put("/api/sync/novels/novel/cover", { mutationId: "mutation-b2", cover: "vol2" });
+    await put("/api/state/novels/novel/cover", { mutationId: "mutation-a1", cover: "vol1" });
+    await put("/api/state/novels/novel/cover", { mutationId: "mutation-b2", cover: "vol2" });
     // The first change arrives again (a retry after a lost reply).
     expect(
-      (await put("/api/sync/novels/novel/cover", { mutationId: "mutation-a1", cover: "vol1" })).status,
+      (await put("/api/state/novels/novel/cover", { mutationId: "mutation-a1", cover: "vol1" })).status,
     ).toBe(204);
     expect((await state()).covers).toMatchObject([{ cover: "vol2" }]);
   });
 
   it.each([
-    ["bad JSON", "/api/sync/novels/novel/cover", "{", 400],
+    ["bad JSON", "/api/state/novels/novel/cover", "{", 400],
     [
       "empty settings patch",
-      "/api/sync/settings",
+      "/api/state/settings",
       JSON.stringify({ mutationId: "mutation-08", patch: {} }),
       422,
     ],
-    ["invalid body", "/api/sync/novels/novel/cover", JSON.stringify({ mutationId: "x", cover: "vol1" }), 422],
+    [
+      "invalid body",
+      "/api/state/novels/novel/cover",
+      JSON.stringify({ mutationId: "x", cover: "vol1" }),
+      422,
+    ],
     [
       "bad chapter id",
-      "/api/sync/novels/novel/current",
+      "/api/state/novels/novel/current",
       JSON.stringify({ mutationId: "mutation-09", chapter: "../x" }),
       422,
     ],
@@ -435,7 +457,7 @@ describe("sync API", () => {
   });
 
   it("rejects bodies over the size limit", async () => {
-    const res = await call("/api/sync/settings", { method: "PATCH", body: "x".repeat(200 * 1024) });
+    const res = await call("/api/state/settings", { method: "PATCH", body: "x".repeat(200 * 1024) });
     expect(res.status).toBe(413);
   });
 
@@ -450,20 +472,20 @@ describe("sync API", () => {
         if (pulls === 20) controller.close();
       },
     });
-    const res = await call("/api/sync/settings", { method: "PATCH", body });
+    const res = await call("/api/state/settings", { method: "PATCH", body });
     expect(res.status).toBe(413);
     expect(pulls).toBeLessThan(10);
   });
 
   it("refuses changes that aren't same-origin JSON", async () => {
     const body = JSON.stringify({ mutationId: "mutation-20", cover: "vol1" });
-    const plain = await call("/api/sync/novels/novel/cover", {
+    const plain = await call("/api/state/novels/novel/cover", {
       method: "PUT",
       body,
       headers: { "content-type": "text/plain", origin: "https://reader.example.test" },
     });
     expect(plain.status).toBe(415);
-    const foreign = await call("/api/sync/novels/novel/cover", {
+    const foreign = await call("/api/state/novels/novel/cover", {
       method: "PUT",
       body,
       headers: { "content-type": "application/json", origin: "https://evil.example.test" },
@@ -473,10 +495,10 @@ describe("sync API", () => {
   });
 
   it("rejects wrong methods and bad slugs", async () => {
-    expect((await call("/api/sync", { method: "POST", body: "{}" })).status).toBe(405);
-    expect((await call("/api/sync/novels/novel/read", { method: "PUT", body: "{}" })).status).toBe(405);
+    expect((await call("/api/state", { method: "POST", body: "{}" })).status).toBe(405);
+    expect((await call("/api/state/novels/novel/read", { method: "PUT", body: "{}" })).status).toBe(405);
     expect(
-      (await put("/api/sync/novels/Bad_Slug/cover", { mutationId: "mutation-10", cover: "v" })).status,
+      (await put("/api/state/novels/Bad_Slug/cover", { mutationId: "mutation-10", cover: "v" })).status,
     ).toBe(404);
   });
 });
@@ -741,8 +763,9 @@ describe("per-person reading state", () => {
     call(`${base}/novels/some-novel/cover`, {
       method: "PUT",
       claims,
+      scope,
       body: JSON.stringify({ mutationId: crypto.randomUUID(), cover }),
-      headers: { "content-type": "application/json", ...(scope === null ? {} : { [SCOPE]: scope }) },
+      headers: { "content-type": "application/json" },
     });
   const coverOf = async (claims: Record<string, unknown>) => {
     const res = await call("/api/state", { claims, headers: { [SCOPE]: await scopeOf(claims) } });
@@ -790,21 +813,34 @@ describe("per-person reading state", () => {
     expect((await coverOf(mira)).cover).toBe("vol-b");
   });
 
-  it("serves the legacy unscoped API to the owner only, refusing others as a denial", async () => {
-    expect((await setCover(goodClaims(), "vol-c", null, "/api/sync")).status).toBe(204);
-    expect((await call("/api/sync")).status).toBe(200);
-    for (const claims of [person("mira@example.test"), serviceClaims()]) {
-      const read = await call("/api/sync", { claims });
-      expect(read.status).toBe(403);
-      expect(await read.json()).toEqual({ error: "forbidden" });
-      expect((await setCover(claims, "vol-c", null, "/api/sync")).status).toBe(403);
+  it("tells apps too old for the state API to update", async () => {
+    for (const base of ["/api/sync", "/api/state"]) {
+      const old = base === "/api/sync" ? {} : { version: null };
+      const read = await call(base, old);
+      expect(read.status).toBe(426);
+      expect(await read.json()).toEqual({ error: "update_required" });
     }
-    expect((await coverOf(goodClaims())).cover).toBe("vol-c");
+    expect((await call("/api/sync", { scope: null })).status).toBe(426);
+    expect((await setCover(goodClaims(), "vol-c", null, "/api/sync")).status).toBe(426);
+    expect((await call("/api/state", { version: "1.8" })).status).toBe(426);
+    expect((await coverOf(goodClaims())).cover).toBeUndefined();
   });
 
-  it("refuses a legacy request that names a scope other than the owner's", async () => {
-    const refused = await setCover(goodClaims(), "vol-d", "p-0123456789abcdef0123456789abcdef", "/api/sync");
-    expect(refused.status).toBe(409);
-    expect((await setCover(goodClaims(), "vol-d", "owner", "/api/sync")).status).toBe(204);
+  it("refuses versions below MIN_CLIENT_VERSION, capping it at the deployed version", async () => {
+    const [major = 0, minor = 0, patch = 0] = APP_VERSION.split(".").map(Number);
+    const v = (...parts: number[]) => parts.join(".");
+    const older = major > 0 ? v(major - 1, minor, patch) : "0.0.0";
+    env.MIN_CLIENT_VERSION = APP_VERSION;
+    expect((await call("/api/state", { version: older })).status).toBe(426);
+    expect((await call("/api/state")).status).toBe(200);
+    expect((await call("/api/state", { version: v(major, minor, patch + 1) })).status).toBe(200);
+    // Set above this deployment's own version: the current app is still served, older ones aren't.
+    env.MIN_CLIENT_VERSION = v(major + 1, 0, 0);
+    expect((await call("/api/state")).status).toBe(200);
+    expect((await call("/api/state", { version: older })).status).toBe(426);
+    // A malformed minimum applies none.
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    env.MIN_CLIENT_VERSION = "soon";
+    expect((await call("/api/state", { version: "0.0.1" })).status).toBe(200);
   });
 });

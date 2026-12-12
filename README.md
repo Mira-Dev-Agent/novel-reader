@@ -120,6 +120,12 @@ them with short-lived credentials from the signer Lambda instead. Switching it n
 it the rollback. The key stays in the Worker's secrets for that rollback until its bindings are removed and the
 key itself is revoked.
 
+The plain variable `MIN_CLIENT_VERSION` (also set in the dashboard and kept across deploys) is the oldest app
+version (MAJOR.MINOR.PATCH) the reading-state API serves. Raise it when the state API changes in a way older
+versions can't follow; open apps below it reload into the current build. Unset requires only that the app names
+a version. A value above the version the Worker was deployed with is capped at that version, so it can't refuse
+the current app.
+
 ### Signer
 
 `signer/` is a Lambda (`nodejs24.x`, behind a Function URL) that hands the Worker read-only S3 credentials for
@@ -159,8 +165,10 @@ this application that names one subject: a person's email, or the client ID of a
 `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers). Reading state is per identity (`worker/scope.ts`):
 the `OWNER_EMAILS` share the original state, every other person and each service token get their own, and the
 app keeps its saved copy per identity. The state API is `/api/state`, and every request names the expected scope
-(`x-sync-scope`, which `/api/me` also returns); the Worker refuses a missing or different scope with 409. The
-legacy unscoped `/api/sync` of older app versions serves only the owner's state. A person removed from the
+(`x-sync-scope`, which `/api/me` also returns); the Worker refuses a missing or different scope with 409. Every
+request also names the app version (`x-client-version`). Versions below the `MIN_CLIENT_VERSION`
+Worker variable, requests without a version and the legacy `/api/sync` get 426, and the app reloads into the
+current build and sends its queued changes again. A person removed from the
 Access group loses online access at once, but chapters already downloaded on their device stay readable offline.
 
 `/access-denied` is the page Access sends refused sign-ins

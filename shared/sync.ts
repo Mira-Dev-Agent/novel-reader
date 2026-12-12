@@ -88,8 +88,8 @@ export type SyncState = z.infer<typeof SyncState>;
 export const SYNC_PATH = "/api/state";
 
 /**
- * The state API of app versions older than per-account state: the same requests without a scope. The Worker
- * still answers it, for the owner's state only (worker/sync.ts).
+ * The state API of app versions older than per-account state. The Worker refuses it with 426
+ * `update_required` (shared/clientVersion.ts).
  */
 export const LEGACY_SYNC_PATH = "/api/sync";
 

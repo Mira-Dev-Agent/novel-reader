@@ -16,7 +16,7 @@
  *   or with credentials from the signer Lambda, depending on `CONTENT_SOURCE`;
  * - `GET /api/app/android/latest` and `GET /api/app/android/apk`: the Android app's update manifest and APK
  *   from the same bucket (shared/appRoutes.ts, read through app.ts);
- * - `/api/sync...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
+ * - `/api/state...`: reading state, kept by the `ReadingState` Durable Object (sync.ts, state.ts).
  */
 import { RENEW_PATH } from "@/shared/renew.ts";
 import { SYNC_SCOPE_HEADER } from "@/shared/sync.ts";
@@ -56,6 +56,13 @@ export interface Env {
    * without a deploy.
    */
   CONTENT_SOURCE?: string;
+  /**
+   * Oldest app version (MAJOR.MINOR.PATCH) the reading-state API serves; older ones are told to update
+   * (shared/clientVersion.ts). Unset requires only that a version is named. Capped at the version this Worker
+   * was deployed with. A dashboard variable kept across deploys (`keep_vars`), so it can be raised without a
+   * deploy.
+   */
+  MIN_CLIENT_VERSION?: string;
   S3_ACCESS_KEY_ID: string;
   S3_SECRET_ACCESS_KEY: string;
   S3_BUCKET: string;
@@ -151,7 +158,7 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
   // Each identity has its own state object; the owner's emails share the original one (worker/scope.ts).
   const scope = await stateScope(access.identity, env.OWNER_EMAILS);
   const state = env.SYNC.get(env.SYNC.idFromName(scope.name)) as unknown as StateApi;
-  const sync = await handleSync(request, path, state, scope);
+  const sync = await handleSync(request, path, state, scope, env.MIN_CLIENT_VERSION);
   return sync ?? json(404, { error: "not_found" });
 }
 

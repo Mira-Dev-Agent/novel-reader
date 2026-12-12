@@ -3,7 +3,7 @@
  * with the Worker.
  *
  * Saved in localStorage and shared by every tab of the app:
- * - `snapshot`: the state last received from `GET /api/sync`;
+ * - `snapshot`: the state last received from `GET /api/state`;
  * - `acked`: changes the server has accepted since that snapshot was fetched;
  * - `outbox`: changes made here that the server hasn't accepted yet, oldest first.
  * What the app shows is the snapshot with `acked` and then `outbox` applied on top. A change therefore
@@ -48,6 +48,7 @@
  */
 import { useSyncExternalStore } from "react";
 import { z } from "zod";
+import { CLIENT_VERSION_HEADER } from "@/shared/clientVersion.ts";
 import { ChapterId, CoverKey, Slug } from "@/shared/schema.ts";
 import {
   DEFAULT_SETTINGS,
@@ -62,6 +63,8 @@ import {
 } from "@/shared/sync.ts";
 import { DeadlineError, withDeadline } from "@/src/lib/deadline.ts";
 import { API_HEADERS, refusalOf } from "@/src/lib/refusal.ts";
+import { APP_VERSION } from "@/src/lib/version.ts";
+import { requireUpdate } from "@/src/offline/updates.ts";
 import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
 import { getDenial, type DenialStamp } from "@/src/state/denial.ts";
 
@@ -149,6 +152,8 @@ export interface StoreOptions {
   withLock?: <T>(name: string, task: () => Promise<T>) => Promise<T>;
   /** Deadline for each push and pull; `SYNC_TIMEOUT_MS` by default. */
   timeoutMs?: number;
+  /** Called when the Worker refuses this app version as too old; `requireUpdate` by default. */
+  onUpdateRequired?: () => void;
 }
 
 function webLock<T>(name: string, task: () => Promise<T>): Promise<T> {
@@ -178,6 +183,7 @@ export class SyncStore {
   /** The account of the copy last shown here, so a switch made by another tab is noticed. */
   private shownScope: string | null = null;
   private readonly fetchImpl: typeof fetch;
+  private readonly onUpdateRequired: () => void;
   /** Storage shared with other tabs, or null when there is none. */
   private readonly storage: KeyValueStorage | null;
   private readonly newId: () => string;
@@ -187,6 +193,7 @@ export class SyncStore {
   constructor(options: StoreOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? SYNC_TIMEOUT_MS;
     this.fetchImpl = options.fetch ?? ((...args) => fetch(...args));
+    this.onUpdateRequired = options.onUpdateRequired ?? requireUpdate;
     this.storage = options.storage === undefined ? defaultStorage() : options.storage;
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.withLock = options.withLock ?? webLock;
@@ -458,7 +465,7 @@ export class SyncStore {
       answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
         const response = await this.fetchImpl(path, {
           method,
-          headers: { ...API_HEADERS, "content-type": "application/json", ...scopeHeader(asked) },
+          headers: { ...API_HEADERS, "content-type": "application/json", ...stateHeaders(asked) },
           body: JSON.stringify(body),
           credentials: "same-origin",
           redirect: "manual",
@@ -476,6 +483,7 @@ export class SyncStore {
       return "retry";
     }
     if (!this.report(answer, seen)) return "retry";
+    if (this.outdated(answer)) return "retry";
     const switched = await this.switched(answer, asked);
     if (switched !== "no") return switched === "yes" ? "switched" : "retry";
     // Accepted only when the answer names the account the change was sent for.
@@ -491,7 +499,7 @@ export class SyncStore {
       // is retried as well.
       answer = await withDeadline(this.timeoutMs, undefined, async (signal) => {
         const response = await this.fetchImpl(SYNC_PATH, {
-          headers: { ...API_HEADERS, accept: "application/json", ...scopeHeader(asked) },
+          headers: { ...API_HEADERS, accept: "application/json", ...stateHeaders(asked) },
           credentials: "same-origin",
           redirect: "manual",
           signal,
@@ -511,6 +519,7 @@ export class SyncStore {
       return null;
     }
     if (!this.report(answer, seen)) return null;
+    if (this.outdated(answer)) return null;
     const switched = await this.switched(answer, asked);
     if (switched !== "no") return switched === "yes" ? "switched" : null;
     if (!answer.ok || answer.scope !== asked) return null;
@@ -544,6 +553,16 @@ export class SyncStore {
       reportAuthenticated();
       void getDenial().confirmAuthorised(seen);
     }
+    return true;
+  }
+
+  /**
+   * Whether the Worker refused this app version as too old (426). The change stays queued; the update hook
+   * switches to the current build, which sends it again after the reload.
+   */
+  private outdated(answer: Answer): boolean {
+    if (answer.status !== 426) return false;
+    this.onUpdateRequired();
     return true;
   }
 
@@ -668,8 +687,9 @@ export function compact(acked: readonly Mutation[]): Mutation[] {
 }
 
 /** The scope header naming the copy's account; none while it isn't known (the Worker answers 409 naming it). */
-function scopeHeader(scope: string | null): Record<string, string> {
-  return scope === null ? {} : { [SYNC_SCOPE_HEADER]: scope };
+/** Headers every state request carries: the app version, and the account the saved copy belongs to once known. */
+function stateHeaders(scope: string | null): Record<string, string> {
+  return { [CLIENT_VERSION_HEADER]: APP_VERSION, ...(scope === null ? {} : { [SYNC_SCOPE_HEADER]: scope }) };
 }
 
 function compute(saved: Saved, pending: readonly Mutation[]): View {

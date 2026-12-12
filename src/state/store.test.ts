@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_BATCH, type SyncState } from "@/shared/sync.ts";
+import { APP_VERSION } from "@/src/lib/version.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { memoryLocks } from "@/src/offline/locks.ts";
@@ -848,7 +849,8 @@ describe("one account per browser", () => {
     const storage = memoryStorage();
     let otherTabSwitches = false;
     const store = new SyncStore({
-      fetch: () => Promise.reject(new TypeError("offline")),
+      // Mira's Worker, so the sync after the discarded change settles instead of retrying.
+      fetch: worker({ scope: MIRA }).fetch,
       storage,
       newId,
       // Another tab held the state lock and switched the copy to Mira; this tab's storage event hasn't run
@@ -922,5 +924,47 @@ describe("one account per browser", () => {
     full = false;
     expect((store as unknown as { pending: unknown[] }).pending).toEqual([]);
     vi.mocked(console.warn).mockRestore();
+  });
+});
+
+describe("app version", () => {
+  it("names the app version on every state request", async () => {
+    const seen: (string | null)[] = [];
+    const store = newStore({
+      fetch: ((_path: string, init?: RequestInit) => {
+        seen.push(new Headers(init?.headers).get("x-client-version"));
+        return Promise.resolve(
+          init?.method
+            ? new Response(null, { status: 204 })
+            : Response.json((JSON.parse(OWNER_COPY) as { snapshot: SyncState }).snapshot),
+        );
+      }) as typeof fetch,
+      newId,
+      withLock,
+    });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(seen).toHaveLength(2);
+    });
+    expect(seen).toEqual([APP_VERSION, APP_VERSION]);
+  });
+
+  it("asks for the current build when refused as too old, keeping the change queued", async () => {
+    const storage = memoryStorage();
+    const onUpdateRequired = vi.fn();
+    const store = newStore({
+      fetch: () => Promise.resolve(Response.json({ error: "update_required" }, { status: 426 })),
+      storage,
+      newId,
+      withLock,
+      onUpdateRequired,
+    });
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect(onUpdateRequired).toHaveBeenCalled();
+    });
+    const saved = JSON.parse(storage.getItem("novel-reader:sync") ?? "{}") as { outbox: unknown[] };
+    expect(saved.outbox).toHaveLength(1);
+    expect(store.getView().covers).toEqual({ novel: "vol2" });
   });
 });
