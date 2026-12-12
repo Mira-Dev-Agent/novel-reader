@@ -228,6 +228,12 @@ export class SyncStore {
   private readonly memory = new Map<string, Saved>();
   /** The scope whose state is shown and synced; see the file comment. */
   private scope: string;
+  /**
+   * The shared saved scope as this tab last saw or wrote it. A different value in storage means another
+   * tab confirmed an account (or removed the record) since; `catchUp` acts on that before any answer is
+   * used, because the storage event announcing it may arrive only after an answer this tab is handling.
+   */
+  private knownStored: string | null;
   /** Whether the scope to show is settled (confirmed, or the last confirmed one when that can't be asked). */
   private resolved = false;
   /** Whether the scope must be asked again before anything is sent. */
@@ -285,7 +291,8 @@ export class SyncStore {
     this.newId = options.newId ?? (() => crypto.randomUUID());
     this.withLock = options.withLock ?? webLock;
     this.identify = options.identify ?? identifyScope;
-    this.scope = this.savedScope();
+    this.knownStored = this.storedScope();
+    this.scope = this.knownStored ?? OWNER_SCOPE;
     // Nothing saved is shown until the account is known (`resolve`).
     this.view = { ...compute(empty(), []), settled: false };
   }
@@ -403,11 +410,6 @@ export class SyncStore {
     return scope === OWNER_SCOPE ? STORAGE_KEY : `${STORAGE_KEY}:${scope}`;
   }
 
-  /** The scope saved by this or another tab; the owner's when none is saved yet. */
-  private savedScope(): string {
-    return this.storedScope() ?? OWNER_SCOPE;
-  }
-
   /** The scope saved by this or another tab, or null when none is saved or it can't be read. */
   private storedScope(): string | null {
     try {
@@ -428,6 +430,7 @@ export class SyncStore {
       if (this.storedScope() === null)
         try {
           this.storage?.setItem(SCOPE_KEY, next);
+          this.knownStored = next;
         } catch {
           // Saved on the next confirmation instead.
         }
@@ -438,6 +441,7 @@ export class SyncStore {
     this.scope = next;
     try {
       this.storage?.setItem(SCOPE_KEY, next);
+      this.knownStored = next;
     } catch {
       // The other tabs learn the scope from their own next request instead.
     }
@@ -458,6 +462,8 @@ export class SyncStore {
       .then((identity) => {
         // A check started before a renewal, or sent before the request whose answer last confirmed the
         // account, says nothing about the account signed in now.
+        // Another tab's confirmation not yet seen here starts a new generation first (`catchUp`).
+        this.catchUp();
         if (generation !== this.generation || order < this.confirmedAt) return;
         const scope = typeof identity === "string" ? identity : null;
         // Any answer is the newest news so far unless a later request's outcome was already reported; a named
@@ -686,7 +692,9 @@ export class SyncStore {
         reportConnection("offline");
       return "retry";
     }
-    // An answer to a request from before a renewal is about the earlier sign-in: neither reported nor used.
+    // An answer to a request from before a renewal, or from before another tab's confirmation (`catchUp`),
+    // is about an earlier sign-in: neither reported nor used.
+    this.catchUp();
     if (generation !== this.generation) return "retry";
     // Sent before the latest confirmation: the change counts as accepted only if the answer names the scope
     // it was sent for (the server applied it there), but the answer confirms, switches and reports nothing.
@@ -757,6 +765,7 @@ export class SyncStore {
         reportConnection("offline");
       return null;
     }
+    this.catchUp();
     if (generation !== this.generation) return null;
     // Sent before the latest confirmation: its state is still that scope's and may be saved for it, but the
     // answer confirms, switches and reports nothing.
@@ -805,6 +814,7 @@ export class SyncStore {
 
   /** Whether a request's failure may still be reported: same generation, not sent before the latest confirmation. */
   private current(generation: number, order: number): boolean {
+    this.catchUp();
     return generation === this.generation && order >= this.confirmedAt;
   }
 
@@ -865,21 +875,27 @@ export class SyncStore {
 
   /** Follows another tab's change to the saved state; `key` is the changed key, null when all were cleared. */
   private storageChanged(key: string | null): void {
-    if (key === SCOPE_KEY || key === null) {
-      const saved = this.storedScope();
-      // The saved scope was removed (or can't be read): nobody confirmed an account, so this tab no longer
-      // knows whose state it shows and asks again, showing nothing saved meanwhile, as after a renewal.
-      if (saved === null) {
-        void this.wake();
-        return;
-      }
-      // Another tab switched accounts: this one follows (see `follow`).
-      if (saved !== this.scope) {
-        this.follow(saved);
-        return;
-      }
-    }
+    if ((key === SCOPE_KEY || key === null) && this.catchUp()) return;
     if (key === this.storageKey() || key === SCOPE_KEY || key === null) this.refresh();
+  }
+
+  /**
+   * Acts on a change another tab made to the shared saved scope since this tab last saw it; true if there
+   * was one. Called from the storage event and, because that event can arrive late, before every answer is
+   * used. A removed (or unreadable) scope means nobody confirmed an account, so this tab asks again showing
+   * nothing saved, as after a renewal. A saved scope, even the one shown here, means another tab confirmed
+   * that account after this tab last looked, so it is followed (`follow`). Either way checks and requests
+   * already running start a new generation and their answers are ignored.
+   */
+  private catchUp(): boolean {
+    // Without shared storage no other tab can change anything.
+    if (!this.storage) return false;
+    const stored = this.storedScope();
+    if (stored === this.knownStored) return false;
+    this.knownStored = stored;
+    if (stored === null) void this.wake();
+    else this.follow(stored);
+    return true;
   }
 
   /**

@@ -299,8 +299,9 @@ describe("SyncStore saving", () => {
     tabB.setCover("novel", "vol2");
     await vi.advanceTimersByTimeAsync(0);
     blocked = false;
-    // The retry saves the pending change even though sending still fails.
-    await vi.advanceTimersByTimeAsync(2_000);
+    // A retry saves the pending change even though sending still fails. (Tab A also follows tab B's saved
+    // account, whose extra sync attempt lengthens the retry delay.)
+    await vi.advanceTimersByTimeAsync(10_000);
     const reloaded = new SyncStore(owned({ fetch: offline.fetch, storage: shared, newId, withLock }));
     await reloaded.ready();
     expect(reloaded.getView()).toMatchObject({ covers: { novel: "vol2" }, current: { novel: "a1" } });
@@ -1501,7 +1502,9 @@ describe("per-account state", () => {
 
   it("doesn't write a settled account back over another tab's newer confirmation", async () => {
     const storage = memoryStorage();
-    const fake = server({ scope: "owner" });
+    let who: Identity = "owner";
+    const signedIn = { scope: "owner" };
+    const fake = server(signedIn);
     let open: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
       open = resolve;
@@ -1520,17 +1523,20 @@ describe("per-account state", () => {
       storage,
       newId,
       withLock,
-      identify: () => Promise.resolve("owner"),
+      identify: () => Promise.resolve(who),
     });
     await store.ready();
     const synced = store.sync();
     await vi.waitFor(() => {
       expect(pulling).toBe(true);
     });
-    // Another tab confirms Mira; the owner pull answers here before the storage event arrives.
+    // Mira signs in and another tab confirms her; the owner pull answers here before the storage event.
+    who = MIRA;
+    signedIn.scope = MIRA;
     storage.setItem("novel-reader:sync-scope", MIRA);
     open();
     await synced;
+    await store.sync();
     expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
   });
 
@@ -1572,5 +1578,68 @@ describe("per-account state", () => {
     await vi.waitFor(() => {
       expect(getDenial().isDenied()).toBe(true);
     });
+  });
+
+  it("follows another tab's confirmation before using a late account check, even before its storage event", async () => {
+    const storage = memoryStorage();
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked === 1) release = resolve;
+        else resolve("owner");
+      });
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify,
+    });
+    const ready = store.ready();
+    await vi.waitFor(() => {
+      expect(asked).toBe(1);
+    });
+    // The check went out while Mira was signed in; the owner then signs in and another tab confirms him.
+    storage.setItem("novel-reader:sync-scope", "owner");
+    // Mira's late answer arrives before the storage event: it is ignored, and the owner's record stays.
+    release(MIRA);
+    await ready;
+    await vi.waitFor(() => {
+      expect(asked).toBe(2);
+    });
+    await store.sync();
+    expect(storage.getItem("novel-reader:sync-scope")).toBe("owner");
+    expect(storage.getItem(`novel-reader:sync:${MIRA}`)).toBeNull();
+  });
+
+  it("ignores a late denial when another tab confirmed an account before its storage event arrived", async () => {
+    const storage = memoryStorage();
+    let release: (identity: Identity) => void = () => undefined;
+    let asked = 0;
+    const identify = () =>
+      new Promise<Identity>((resolve) => {
+        asked += 1;
+        if (asked === 1) release = resolve;
+        else resolve(MIRA);
+      });
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      withLock,
+      identify,
+    });
+    const ready = store.ready();
+    await vi.waitFor(() => {
+      expect(asked).toBe(1);
+    });
+    storage.setItem("novel-reader:sync-scope", MIRA);
+    release({ failure: "denied" });
+    await ready;
+    await store.sync();
+    expect(getDenial().isDenied()).toBe(false);
+    expect(storage.getItem("novel-reader:sync-scope")).toBe(MIRA);
   });
 });
