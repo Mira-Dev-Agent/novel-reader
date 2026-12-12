@@ -777,7 +777,7 @@ describe("one account per browser", () => {
       if ((init?.method ?? "GET") === "GET")
         return Promise.resolve(
           Response.json(
-            { ...emptyState, covers: [...mine].map(([slug, cover]) => ({ slug, cover })) },
+            { ...emptyState, covers: [...mine].map(([slug, cover]) => ({ slug, cover, updatedAt: 1 })) },
             { headers },
           ),
         );
@@ -833,9 +833,44 @@ describe("one account per browser", () => {
     const store = new SyncStore({ fetch: fake.fetch, storage, newId, withLock });
     store.setCover("novel", "vol3");
     await vi.waitFor(() => {
-      expect(fake.covers.get(MIRA)?.get("novel")).toBe("vol3");
+      expect(saved(storage)).toMatchObject({
+        scope: MIRA,
+        outbox: [],
+        acked: [],
+        snapshot: { covers: [{ slug: "novel", cover: "vol3" }] },
+      });
     });
-    expect(saved(storage).scope).toBe(MIRA);
+    expect(fake.covers.get(MIRA)?.get("novel")).toBe("vol3");
+  });
+
+  it("doesn't queue a change on a copy another tab switched to another account before this tab heard of it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const storage = memoryStorage();
+    let otherTabSwitches = false;
+    const store = new SyncStore({
+      fetch: () => Promise.reject(new TypeError("offline")),
+      storage,
+      newId,
+      // Another tab held the state lock and switched the copy to Mira; this tab's storage event hasn't run
+      // yet when it gets the lock.
+      withLock: (name, task) => {
+        if (otherTabSwitches) {
+          otherTabSwitches = false;
+          storage.setItem(
+            "novel-reader:sync",
+            JSON.stringify({ v: 1, scope: MIRA, snapshot: emptyState, acked: [], outbox: [] }),
+          );
+        }
+        return withLock(name, task);
+      },
+    });
+    otherTabSwitches = true;
+    store.setCover("novel", "vol2");
+    await vi.waitFor(() => {
+      expect((store as unknown as { pending: unknown[] }).pending).toEqual([]);
+    });
+    expect(saved(storage)).toMatchObject({ scope: MIRA, outbox: [] });
+    vi.mocked(console.warn).mockRestore();
   });
 
   it("keeps state saved before accounts were named as the owner's", async () => {

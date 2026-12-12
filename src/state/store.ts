@@ -261,6 +261,9 @@ export class SyncStore {
    */
   private savePending(): Promise<void> {
     return this.withLock(STATE_LOCK, () => {
+      // Another tab may have switched the copy to a different account before this tab heard of it; refreshing
+      // first drops the changes made for the previous account instead of queueing them on the new one.
+      if (this.pending.length) this.refresh();
       const batch = this.pending;
       if (batch.length) {
         this.pending = [];
