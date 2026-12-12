@@ -18,7 +18,7 @@
   "private": true,
   "dependencies": {
     "@aws-sdk/client-sts": "3.1177.0",
-    "arcanum-accounts": "github:Mira-Dev-Agent/arcanum-accounts#fca90efea3f18fce5896b6d2d987cd0e7da6e633",
+    "arcanum-accounts": "github:Mira-Dev-Agent/arcanum-accounts#v0.1.0",
     "aws4fetch": "^1.0.20",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
