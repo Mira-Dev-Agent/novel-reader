@@ -27,7 +27,7 @@
  * a cold Access key fetch) and `stsMs` (the STS call, logged whether it succeeded or failed). A phase that
  * didn't run is left out, so a slow cold call shows which dependency it waited on.
  */
-import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
+import { AccessJwtVerifier } from "arcanum-accounts/access";
 import {
   MAX_REQUEST_BYTES,
   importChannelKey,

@@ -89,17 +89,16 @@ export const SYNC_PATH = "/api/state";
 
 /**
  * The state API of app versions older than per-account state. The Worker refuses it with 426
- * `update_required` (shared/clientVersion.ts).
+ * `update_required` (arcanum-accounts/version).
  */
 export const LEGACY_SYNC_PATH = "/api/sync";
 
 /**
- * Header naming whose reading state a request or response is about (an opaque scope id, see worker/scope.ts).
- * The Worker sends it on every state response and on `/api/me`; on `SYNC_PATH` the app sends the scope it
- * expects, and the Worker answers a mismatch or a missing header with 409 `{ "error": "scope_mismatch" }`
- * instead of applying or returning state.
+ * Header naming whose reading state a request or response is about (arcanum-accounts/state-api). The Worker
+ * sends it on every state response and on `/api/me`; on `SYNC_PATH` the app sends the scope it expects, and the
+ * Worker answers a mismatch or a missing header with 409 `{ "error": "scope_mismatch" }`.
  */
-export const SYNC_SCOPE_HEADER = "x-sync-scope";
+export { SYNC_SCOPE_HEADER } from "arcanum-accounts/state-api";
 
 function novelPath(slug: string, leaf: string): string {
   if (slug.length > 64 || !SLUG_PATTERN.test(slug)) throw new Error("invalid slug");

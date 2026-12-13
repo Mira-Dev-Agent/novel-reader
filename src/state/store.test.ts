@@ -4,7 +4,7 @@ import { APP_VERSION } from "@/src/lib/version.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { memoryLocks } from "@/src/offline/locks.ts";
-import { SyncStore, compact, type StoreOptions } from "@/src/state/store.ts";
+import { SyncStore, compact, compactOutbox, type StoreOptions } from "@/src/state/store.ts";
 
 type Call = { method: string; path: string; body: unknown };
 
@@ -486,6 +486,42 @@ describe("compact", () => {
         ],
       },
     ]);
+  });
+});
+
+describe("compactOutbox", () => {
+  const marks = (from: number, to: number, state: "read" | "unread") =>
+    Array.from({ length: to - from }, (_, i) => ({ id: `c${String(from + i)}`, state }));
+
+  it("splits a novel's combined read marks into batches the state API accepts", () => {
+    const result = compactOutbox([
+      { kind: "read", id: "r1", slug: "novel", changes: marks(0, 400, "read") },
+      { kind: "settings", id: "s1", patch: { theme: "dark" } },
+      { kind: "read", id: "r2", slug: "novel", changes: marks(400, 800, "read") },
+      { kind: "read", id: "r3", slug: "novel", changes: marks(0, 1, "unread") },
+      { kind: "read", id: "o1", slug: "other", changes: marks(0, 2, "read") },
+    ]);
+    const reads = result.filter((m) => m.kind === "read");
+    expect(reads.map((m) => [m.slug, m.changes.length])).toEqual([
+      ["novel", 500],
+      ["novel", 300],
+      ["other", 2],
+    ]);
+    const novel = new Map(
+      reads.filter((m) => m.slug === "novel").flatMap((m) => m.changes.map((c) => [c.id, c.state])),
+    );
+    expect(novel.size).toBe(800);
+    expect(novel.get("c0")).toBe("unread");
+    expect(novel.get("c799")).toBe("read");
+    expect(result).toContainEqual({ kind: "settings", id: "s1", patch: { theme: "dark" } });
+  });
+
+  it("leaves batches within the limit as compact makes them", () => {
+    const outbox = [
+      { kind: "read" as const, id: "r1", slug: "novel", changes: marks(0, 3, "read") },
+      { kind: "read" as const, id: "r2", slug: "novel", changes: marks(1, 2, "unread") },
+    ];
+    expect(compactOutbox(outbox)).toEqual(compact(outbox));
   });
 });
 

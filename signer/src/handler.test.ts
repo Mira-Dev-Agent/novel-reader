@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
+import { AccessJwtVerifier } from "arcanum-accounts/access";
 import { base64UrlEncode, importChannelKey, signRequest } from "@/shared/signerChannel.ts";
 import type { AssumeRole } from "@/signer/src/credentials.ts";
 import { BUDGET_MS, handle, type FunctionUrlEvent, type SignerDeps } from "@/signer/src/handler.ts";
@@ -415,24 +415,27 @@ describe("assertion", () => {
     expect(body).toEqual({ error: "unavailable" });
   });
 
-  it("refreshes for an unknown key ID at most once a minute", async () => {
+  it("refreshes for an unknown key ID at most once a minute, answering unavailable in between", async () => {
     expect((await call(await event())).status).toBe(200);
     expect(certs).toHaveBeenCalledTimes(1);
     const unknown = await token(goodClaims(), "k9");
-    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
-    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
-    expect(certs).toHaveBeenCalledTimes(1);
-    clock += 60_000;
+    // The first unknown key ID refreshes at once; the team doesn't have it.
     expect((await call(await event({ assertion: unknown }))).status).toBe(401);
     expect(certs).toHaveBeenCalledTimes(2);
+    // Within the minute no further fetch: retried later, not refused as unauthenticated.
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(2);
+    clock += 60_000;
+    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
+    expect(certs).toHaveBeenCalledTimes(3);
   });
 
-  it("picks up a rotated Access key after the rate limit", async () => {
+  it("picks up a key Access starts using right after the last fetch", async () => {
     expect((await call(await event())).status).toBe(200);
     certs.mockImplementation(() =>
       Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k2", alg: "RS256" }] })),
     );
-    clock += 60_000;
+    clock += 1000;
     expect((await call(await event({ assertion: await token(goodClaims(), "k2") }))).status).toBe(200);
   });
 
@@ -474,20 +477,29 @@ describe("assertion", () => {
     expect(certs).toHaveBeenCalledTimes(2);
   });
 
-  it("answers 503, not 401, when a refresh for an unknown key fails, backs off or finds no usable keys", async () => {
+  it("answers 503, not 401, when a refresh for an unknown key fails or finds no usable keys", async () => {
     expect((await call(await event())).status).toBe(200);
-    clock += 60_000;
     const unknown = await token(goodClaims(), "k9");
     certs.mockRejectedValueOnce(new Error("down"));
     expect((await call(await event({ assertion: unknown }))).status).toBe(503);
-    // Inside the 10-second backoff no fetch starts, and the answer is still "unavailable".
-    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
     expect(certs).toHaveBeenCalledTimes(2);
-    clock += 10_000;
+    // After the unknown-key limit, the next refresh is made and reads a document without usable keys.
+    clock += 60_000;
     certs.mockResolvedValueOnce(Response.json({ keys: [] }));
     expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(3);
     // Keys already cached keep working throughout.
     expect((await call(await event())).status).toBe(200);
+  });
+
+  it("starts no key fetch for 10 seconds after a failed one, answering 503 meanwhile", async () => {
+    certs.mockRejectedValueOnce(new Error("down"));
+    expect((await call(await event())).status).toBe(503);
+    expect((await call(await event())).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(1);
+    clock += 10_000;
+    expect((await call(await event())).status).toBe(200);
+    expect(certs).toHaveBeenCalledTimes(2);
   });
 
   it("shares one key fetch between concurrent requests", async () => {
