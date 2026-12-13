@@ -189,6 +189,11 @@
 .social .ident {
   position: relative;
 }
+/* The tab row reaches into the avatar's column, so when it follows the name row directly the name row is made as
+   tall as the avatar's extent (1px offset plus 34px), keeping the row's divider clear of the avatar. */
+.social .ident:has(+ .tabs) {
+  min-height: 35px;
+}
 /* Left of the name row, in the card's 56px padding column (12px from the card's edge). */
 .social .av {
   position: absolute;
