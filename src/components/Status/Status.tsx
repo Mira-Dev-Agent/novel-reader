@@ -3,6 +3,7 @@ import type { Lang } from "@/shared/schema.ts";
 import type { ContentError } from "@/src/lib/content.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
+import { applyUpdate } from "@/src/offline/updates.ts";
 import { signInAgain } from "@/src/state/session.ts";
 import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
 import styles from "@/src/components/Status/Status.module.css";
@@ -50,7 +51,9 @@ export function Status({
               : t.deniedWeb
             : t.loadError;
   // A newer format and an expired sign-in both need a full page load; other errors retry the load itself.
-  // Signing in again also ends the quiet renewal's cooldown (session.ts) before the reload.
+  // Signing in again also ends the quiet renewal's cooldown (session.ts) before the reload. A newer format
+  // goes through `applyUpdate`: a plain reload would keep serving this build while a newer one waits in the
+  // service worker, so it switches to the waiting build first (and just reloads when none is waiting).
   const reload = error.kind === "newer" || error.kind === "session";
   return (
     <div className={styles.status} role="alert">
@@ -61,7 +64,7 @@ export function Status({
           className="pill-button"
           onClick={() => {
             if (error.kind === "session") signInAgain();
-            else location.reload();
+            else applyUpdate();
           }}
         >
           {error.kind === "session" ? t.signInAgain : t.retry}

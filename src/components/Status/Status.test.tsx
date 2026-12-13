@@ -7,6 +7,9 @@ import { EPISODE_KEY } from "@/src/state/session.ts";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
 
+vi.mock("@/src/offline/updates.ts", () => ({ applyUpdate: vi.fn() }));
+const { applyUpdate } = await import("@/src/offline/updates.ts");
+
 // Unless a test says otherwise, the page runs inside the Android app, where downloads and stored copies are
 // available (offline/enabled.ts).
 const IN_APP = { version: "1.1.0", code: 10100 };
@@ -31,6 +34,15 @@ describe("Status", () => {
     expect(screen.queryByRole("button", { name: t.signInAgain })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: t.retry }));
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Status for a newer content format", () => {
+  it("switches to a waiting newer build through the update path instead of a plain reload", () => {
+    render(<Status error={new ContentError("newer", "format 3")} lang="en" />);
+    expect(screen.getByText(t.newerFormat)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t.retry }));
+    expect(applyUpdate).toHaveBeenCalledTimes(1);
   });
 });
 

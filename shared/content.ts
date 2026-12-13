@@ -11,13 +11,16 @@ import {
   LANGS,
   ChapterFile,
   Library,
+  CHAPTER_VERSION,
   NovelManifest,
   SCHEMA_VERSION,
   SLUG_PATTERN,
   type Block,
   type ChapterEntry,
+  type DiscordChat,
   type Part,
   type Rich,
+  type SocialPost,
 } from "@/shared/schema.ts";
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; newer: boolean; errors: string[] };
@@ -74,15 +77,19 @@ export function isContentKey(key: string): boolean {
 // ---------------------------------------------------------------------------------------------------------
 // Parsing
 
-function versionError(data: unknown): ParseResult<never> | null {
+/**
+ * A "newer format" error when a file's `schemaVersion` is above `newest`, the newest version of that kind of
+ * file this build reads (chapters have their own, see `CHAPTER_VERSION`).
+ */
+function versionError(data: unknown, newest: number): ParseResult<never> | null {
   if (typeof data !== "object" || data === null)
     return { ok: false, newer: false, errors: ["not an object"] };
   const version = (data as { schemaVersion?: unknown }).schemaVersion;
-  if (typeof version === "number" && Number.isInteger(version) && version > SCHEMA_VERSION) {
+  if (typeof version === "number" && Number.isInteger(version) && version > newest) {
     return {
       ok: false,
       newer: true,
-      errors: [`content format ${String(version)} is newer than this reader (${String(SCHEMA_VERSION)})`],
+      errors: [`content format ${String(version)} is newer than this reader (${String(newest)})`],
     };
   }
   return null;
@@ -95,8 +102,13 @@ function formatIssues(error: z.ZodError): string[] {
   });
 }
 
-function parseWith<T>(schema: z.ZodType<T>, data: unknown, extra: (value: T) => string[]): ParseResult<T> {
-  const version = versionError(data);
+function parseWith<T>(
+  schema: z.ZodType<T>,
+  newest: number,
+  data: unknown,
+  extra: (value: T) => string[],
+): ParseResult<T> {
+  const version = versionError(data, newest);
   if (version) return version;
   const result = schema.safeParse(data);
   if (!result.success) return { ok: false, newer: false, errors: formatIssues(result.error) };
@@ -124,6 +136,18 @@ export function richOf(blocks: readonly Block[]): {
   const scan = (rich: Rich) => {
     out.push(rich);
   };
+  const scanChat = (chat: DiscordChat) => {
+    for (const item of chat.items) {
+      if (item.k === "msg") item.lines.forEach(scan);
+      else scan(item.c);
+    }
+  };
+  const scanSocial = (post: SocialPost) => {
+    post.lines.forEach(scan);
+    post.quote?.lines.forEach(scan);
+    post.card?.lines.forEach(scan);
+    if (post.chat) scanChat(post.chat);
+  };
   for (const block of blocks) {
     switch (block.t) {
       case "p":
@@ -138,7 +162,7 @@ export function richOf(blocks: readonly Block[]): {
         break;
       case "panel":
         if (block.title) scan(block.title);
-        block.lines.forEach(scan);
+        for (const line of block.lines) scan(Array.isArray(line) ? line : line.c);
         break;
       case "stream":
         scan(block.title);
@@ -150,12 +174,30 @@ export function richOf(blocks: readonly Block[]): {
         scan(block.title);
         for (const post of block.posts)
           for (const part of post.parts) {
-            if (part.k === "text") part.lines.forEach(scan);
-            else for (const social of part.posts) social.lines.forEach(scan);
+            switch (part.k) {
+              case "text":
+                part.lines.forEach(scan);
+                break;
+              case "social":
+                part.posts.forEach(scanSocial);
+                break;
+              case "discord":
+                scanChat(part);
+                break;
+              case "aa":
+                // ASCII art is plain strings: it holds no runs, notes or footnote markers.
+                break;
+            }
           }
         break;
       case "social":
-        for (const social of block.posts) social.lines.forEach(scan);
+        block.posts.forEach(scanSocial);
+        break;
+      case "discord":
+        scanChat(block);
+        break;
+      case "line":
+        for (const item of block.items) item.lines.forEach(scan);
         break;
       case "notes":
         footnotes.push(...block.items);
@@ -181,7 +223,7 @@ const runsOf = (lines: readonly Rich[], kind: "tl" | "fn") =>
  * - every footnote marker has exactly one numbered footnote to point at.
  */
 export function parseChapter(data: unknown): ParseResult<ChapterFile> {
-  return parseWith(ChapterFile, data, (chapter) => {
+  return parseWith(ChapterFile, CHAPTER_VERSION, data, (chapter) => {
     const errors: string[] = [];
     chapter.tlNotes.forEach((note, index) => {
       if (note.n !== index + 1) errors.push(`tlNotes.${String(index)}: expected n=${String(index + 1)}`);
@@ -210,7 +252,7 @@ export function parseChapter(data: unknown): ParseResult<ChapterFile> {
  * default cover, and parts that each start at a listed chapter, in reading order.
  */
 export function parseManifest(data: unknown): ParseResult<NovelManifest> {
-  return parseWith(NovelManifest, data, (novel) => {
+  return parseWith(NovelManifest, SCHEMA_VERSION, data, (novel) => {
     const errors: string[] = [];
     for (const id of duplicates(novel.chapters.map((c) => c.id))) errors.push(`duplicate chapter id ${id}`);
     for (const key of duplicates(novel.volumes.map((v) => v.key))) errors.push(`duplicate volume ${key}`);
@@ -235,7 +277,7 @@ export function parseManifest(data: unknown): ParseResult<NovelManifest> {
 
 /** Checks the library: no slug or alias may name two novels, and counts must be consistent. */
 export function parseLibrary(data: unknown): ParseResult<Library> {
-  return parseWith(Library, data, (library) => {
+  return parseWith(Library, SCHEMA_VERSION, data, (library) => {
     const names = library.novels.flatMap((novel) => [novel.slug, ...novel.aliases]);
     const errors = duplicates(names).map((name) => `slug or alias ${name} names more than one novel`);
     for (const novel of library.novels)
