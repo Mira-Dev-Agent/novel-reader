@@ -234,6 +234,17 @@ describe("parseChapter", () => {
     expect(!manifest2.ok && manifest2.newer).toBe(true);
   });
 
+  it("rejects blank post names and a bare post's handle or button", () => {
+    const withPost = (post: object) => ({
+      ...chapter,
+      body: [...chapter.body, { t: "social", posts: [post] }],
+    });
+    expect(parseChapter(withPost({ name: "", lines: [[t("card")]] })).ok).toBe(true);
+    expect(parseChapter(withPost({ name: " ", lines: [] })).ok).toBe(false);
+    expect(parseChapter(withPost({ name: "", handle: "@a", lines: [] })).ok).toBe(false);
+    expect(parseChapter(withPost({ name: "", button: "Follow", lines: [] })).ok).toBe(false);
+  });
+
   it("tells which blocks need chapter format 2", () => {
     const post = { name: "Ren", lines: [] };
     const thread = (extra: object, parts: object[] = []) =>

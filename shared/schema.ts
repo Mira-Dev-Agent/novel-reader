@@ -182,7 +182,13 @@ export const SocialPost = z
     chat: DiscordChat.optional(),
     tabs: z.array(Label).min(1).max(10).optional(),
   })
-  .strict();
+  .strict()
+  // A post is either named or bare (an empty name). A blank name would be drawn as bare, and a bare post
+  // has no name row, so it can't show a handle or a follow button.
+  .refine((post) => post.name === "" || post.name.trim() !== "", { message: "blank post name" })
+  .refine((post) => post.name !== "" || (post.handle === undefined && post.button === undefined), {
+    message: "a post without a name has no handle or button",
+  });
 export type SocialPost = z.infer<typeof SocialPost>;
 
 /** One line of ASCII art, kept exactly as written: spaces matter and the line may be empty. */
