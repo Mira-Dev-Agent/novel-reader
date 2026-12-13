@@ -12,8 +12,18 @@
  */
 import { z } from "zod";
 
-/** Major version of the content format. Readers refuse files with a newer version. */
+/**
+ * Major version of the content format, and the version of novel manifests and the library index. Readers
+ * refuse files with a newer version.
+ */
 export const SCHEMA_VERSION = 1;
+
+/**
+ * Newest chapter format this reader understands. Chapter files say 1 unless they use a feature of format 2
+ * (see `usesChapterFormat2`), so readers built before format 2 keep reading every chapter that doesn't
+ * need it, and report the others as newer content rather than as broken files.
+ */
+export const CHAPTER_VERSION = 2;
 
 export const LANGS = ["en", "ja"] as const;
 export const Lang = z.enum(LANGS);
@@ -100,33 +110,108 @@ export type Rich = z.infer<typeof Rich>;
 // ---------------------------------------------------------------------------------------------------------
 // Blocks
 
-/** A social-media post card; several in one block form a reply chain. */
+/**
+ * One entry of a Discord-style chat: a run of consecutive messages by one author (shown under one name),
+ * or a system line such as a call starting or someone joining.
+ */
+export const DiscordItem = z.discriminatedUnion("k", [
+  z
+    .object({
+      k: z.literal("msg"),
+      name: z.string().trim().min(1).max(200),
+      lines: z.array(Rich).min(1).max(200),
+    })
+    .strict(),
+  z.object({ k: z.literal("sys"), c: Rich }).strict(),
+]);
+export type DiscordItem = z.infer<typeof DiscordItem>;
+
+/**
+ * The fields of a Discord-style chat: an optional channel header as written, the messages and system lines,
+ * and an optional input-bar placeholder. Used by the `discord` block and by chats nested in forum posts and
+ * social posts.
+ */
+const discordChat = {
+  title: Label.optional(),
+  items: z.array(DiscordItem).min(1).max(1_000),
+  input: Label.optional(),
+};
+export const DiscordChat = z.object(discordChat).strict();
+export type DiscordChat = z.infer<typeof DiscordChat>;
+
+/**
+ * A social-media post card; several in one block form a reply chain. Besides the post itself it may carry
+ * the parts of a profile page or of an embedded card:
+ * - `attribution`: a line above the post naming who reposted it;
+ * - `context`: a line above a profile, such as who else follows it;
+ * - `button`: a profile's follow button, as written;
+ * - `tabs`: the profile page's tab row, drawn under the card;
+ * - `card`: a box embedded at the end of the post, such as a channel's subscriber banner;
+ * - `chat`: a Discord chat shown inside the post;
+ * - `quote`: a quoted post embedded after the text.
+ * A post with an empty name is drawn without its avatar and name row.
+ */
+const ReplyTo = z.object({ label: Label, handle: Label, rest: z.string().max(500) }).strict();
+
+/** A post quoted inside another post: its head, reply line and text. */
+export const QuotedPost = z
+  .object({
+    name: z.string().trim().min(1).max(200),
+    handle: z.string().max(200).optional(),
+    replyTo: ReplyTo.optional(),
+    lines: z.array(Rich).max(200),
+  })
+  .strict();
+export type QuotedPost = z.infer<typeof QuotedPost>;
+
 export const SocialPost = z
   .object({
+    attribution: Label.optional(),
+    context: Label.optional(),
     name: z.string().max(200),
     handle: z.string().max(200).optional(),
+    button: Label.optional(),
     /** "Replying to @x" line: the label in the chapter's language, the handle, and any text after it. */
-    replyTo: z
-      .object({ label: Label, handle: Label, rest: z.string().max(500) })
+    replyTo: ReplyTo.optional(),
+    lines: z.array(Rich).max(200),
+    quote: QuotedPost.optional(),
+    card: z
+      .object({ lines: z.array(Rich).min(1).max(50) })
       .strict()
       .optional(),
-    lines: z.array(Rich).max(200),
+    chat: DiscordChat.optional(),
+    tabs: z.array(Label).min(1).max(10).optional(),
   })
   .strict();
 export type SocialPost = z.infer<typeof SocialPost>;
 
-/** Part of a forum post: its own text lines, or a social post quoted inside it. */
+/** One line of ASCII art, kept exactly as written: spaces matter and the line may be empty. */
+const ArtLine = z.string().max(1_000);
+
+/**
+ * Part of a forum post: its own text lines, social posts quoted inside it, ASCII art (drawn in a font with
+ * the character widths the art is drawn for), or a Discord chat.
+ */
 export const ThreadPart = z.discriminatedUnion("k", [
   z.object({ k: z.literal("text"), lines: z.array(Rich).min(1).max(500) }).strict(),
   z.object({ k: z.literal("social"), posts: z.array(SocialPost).min(1).max(50) }).strict(),
+  z.object({ k: z.literal("aa"), lines: z.array(ArtLine).min(1).max(200) }).strict(),
+  z.object({ k: z.literal("discord"), ...discordChat }).strict(),
 ]);
 export type ThreadPart = z.infer<typeof ThreadPart>;
 
+/**
+ * A forum post. The head shows `no`, `name` and `id` as written (the number may keep its punctuation, the ID
+ * may be empty or misprinted), then `tail`, any text after the ID such as a thread's closing notice, then the
+ * reply anchors `to`, each drawn as `>>n`.
+ */
 export const ThreadPost = z
   .object({
     no: z.string().min(1).max(20),
     name: z.string().max(200),
     id: z.string().max(100),
+    tail: Label.optional(),
+    to: z.array(z.string().min(1).max(20)).min(1).max(100).optional(),
     /** Highlighted posters: the protagonist's sister, or other recurring regulars. */
     mark: z.enum(["sister", "fixed"]).optional(),
     parts: z.array(ThreadPart).max(100),
@@ -149,6 +234,24 @@ export const SuperChat = z
   })
   .strict();
 export type SuperChat = z.infer<typeof SuperChat>;
+
+/**
+ * One message bubble of a LINE-style phone chat: the correspondent's (`in`, drawn on the left) or the
+ * phone owner's (`out`, drawn on the right). `read` is the read mark shown beside an `out` bubble, as
+ * written in the chapter's language.
+ */
+export const LineItem = z.discriminatedUnion("side", [
+  z.object({ side: z.literal("in"), lines: z.array(Rich).min(1).max(200) }).strict(),
+  z.object({ side: z.literal("out"), lines: z.array(Rich).min(1).max(200), read: Label.optional() }).strict(),
+]);
+export type LineItem = z.infer<typeof LineItem>;
+
+/** A panel line drawn centred or right-aligned instead of left-aligned. */
+export const AlignedLine = z.object({ align: z.enum(["center", "right"]), c: Rich }).strict();
+export type AlignedLine = z.infer<typeof AlignedLine>;
+/** A panel line: inline text, left-aligned, or an aligned line. */
+export const PanelLine = z.union([Rich, AlignedLine]);
+export type PanelLine = z.infer<typeof PanelLine>;
 
 /** One live-chat entry: an ordinary message, or a Super Chat. */
 export const ChatMsg = z.union([Rich, SuperChat]);
@@ -178,6 +281,23 @@ export const Block = z.discriminatedUnion("t", [
   z.object({ t: z.literal("stats"), lines: z.array(Rich).min(1).max(20) }).strict(),
   /** Forum thread with numbered posts. */
   z.object({ t: z.literal("thread"), title: Rich, posts: z.array(ThreadPost).min(1).max(2_000) }).strict(),
+  /**
+   * A Discord-style channel or direct-message chat: an optional channel header as written, the messages
+   * and system lines, and an optional input-bar placeholder.
+   */
+  z.object({ t: z.literal("discord"), ...discordChat }).strict(),
+  /**
+   * A LINE-style phone chat screen: the correspondent's name in the header bar, the message bubbles, and
+   * whether the screen shows its input bar.
+   */
+  z
+    .object({
+      t: z.literal("line"),
+      title: Label.optional(),
+      items: z.array(LineItem).min(1).max(1_000),
+      bar: z.literal(true).optional(),
+    })
+    .strict(),
   /** Social-media posts outside a forum thread. */
   z.object({ t: z.literal("social"), posts: z.array(SocialPost).min(1).max(50) }).strict(),
   /** The author's footnotes; `n` matches the `fn` markers in the text. */
@@ -200,13 +320,56 @@ export const Block = z.discriminatedUnion("t", [
       bg: Hex,
       fg: Hex.optional(),
       title: Rich.optional(),
-      lines: z.array(Rich).max(2_000),
+      lines: z.array(PanelLine).max(2_000),
     })
     .strict(),
   /** The author's reader poll. */
   z.object({ t: z.literal("poll"), title: Rich, options: z.array(Rich).min(1).max(50) }).strict(),
 ]);
 export type Block = z.infer<typeof Block>;
+
+/** Whether a social post uses any field added in chapter format 2. */
+const socialPostIsFormat2 = (post: SocialPost) =>
+  post.attribution !== undefined ||
+  post.context !== undefined ||
+  post.button !== undefined ||
+  post.card !== undefined ||
+  post.chat !== undefined ||
+  post.tabs !== undefined ||
+  post.quote !== undefined;
+
+/**
+ * Whether blocks use anything added in chapter format 2: the `discord` and `line` blocks, aligned panel
+ * lines, the social posts' profile, card, chat and quote fields, and forum posts' `tail`, `to`, ASCII art and chat
+ * parts. A chapter using any of them must say `schemaVersion: 2`; one using none says 1.
+ */
+export function usesChapterFormat2(blocks: readonly Block[]): boolean {
+  return blocks.some((block) => {
+    switch (block.t) {
+      case "discord":
+      case "line":
+        return true;
+      case "panel":
+        return block.lines.some((line) => !Array.isArray(line));
+      case "social":
+        return block.posts.some(socialPostIsFormat2);
+      case "thread":
+        return block.posts.some(
+          (post) =>
+            post.tail !== undefined ||
+            post.to !== undefined ||
+            post.parts.some(
+              (part) =>
+                part.k === "aa" ||
+                part.k === "discord" ||
+                (part.k === "social" && part.posts.some(socialPostIsFormat2)),
+            ),
+        );
+      default:
+        return false;
+    }
+  });
+}
 
 /**
  * A translator's note. The term is plain text; the note may hold links. Neither may hold note anchors or
@@ -234,13 +397,20 @@ export type TlNote = z.infer<typeof TlNote>;
  */
 export const ChapterFile = z
   .object({
-    schemaVersion: z.literal(SCHEMA_VERSION),
+    schemaVersion: z.union([z.literal(SCHEMA_VERSION), z.literal(CHAPTER_VERSION)]),
     foreword: z.array(Block).max(500).optional(),
     body: z.array(Block).max(20_000),
     afterword: z.array(Block).max(500).optional(),
     tlNotes: z.array(TlNote).max(999),
   })
-  .strict();
+  .strict()
+  // A format-1 file must stay readable by readers built before format 2, so it may not use its features.
+  .refine(
+    (chapter) =>
+      chapter.schemaVersion !== SCHEMA_VERSION ||
+      !usesChapterFormat2([...(chapter.foreword ?? []), ...chapter.body, ...(chapter.afterword ?? [])]),
+    { message: "uses chapter format 2 features but says schemaVersion 1", path: ["schemaVersion"] },
+  );
 export type ChapterFile = z.infer<typeof ChapterFile>;
 
 /**

@@ -11,7 +11,14 @@ import {
   parseLibrary,
   parseManifest,
 } from "@/shared/content.ts";
-import { SCHEMA_VERSION, type Library, type NovelManifest } from "@/shared/schema.ts";
+import {
+  CHAPTER_VERSION,
+  SCHEMA_VERSION,
+  usesChapterFormat2,
+  type Block,
+  type Library,
+  type NovelManifest,
+} from "@/shared/schema.ts";
 
 const t = (text: string) => ({ k: "t" as const, text });
 
@@ -136,7 +143,7 @@ describe("parseChapter", () => {
               { k: "text", lines: [[t("hello"), { k: "fn", n: 1 }]] },
               {
                 k: "social",
-                posts: [{ name: "Rei", handle: "@rei", lines: [[{ k: "tl", n: 2, text: "w" }]] }],
+                posts: [{ name: "Ren", handle: "@rei", lines: [[{ k: "tl", n: 2, text: "w" }]] }],
               },
             ],
           },
@@ -182,6 +189,128 @@ describe("parseChapter", () => {
       tlNotes: [...chapter.tlNotes, { n: 4, term: [t("x")], note: [t("y")] }],
     });
     expect(!unused.ok && unused.errors).toContain("translator's note 4 is never used");
+  });
+
+  it("counts translator's notes and footnote markers inside a Discord chat", () => {
+    const discord = {
+      t: "discord",
+      title: "#club-room",
+      items: [
+        { k: "msg", name: "Ren", lines: [[t("so much "), { k: "tl", n: 4, text: "kusa" }]] },
+        { k: "sys", c: [t("☎ Ren started a call."), { k: "fn", n: 1 }] },
+      ],
+      input: "Message #club-room",
+    };
+    const note = { n: 4, term: [t("kusa")], note: [t("Grass: laughter.")] };
+    const withChat = {
+      ...chapter,
+      schemaVersion: CHAPTER_VERSION,
+      body: [...chapter.body, discord],
+      tlNotes: [...chapter.tlNotes, note],
+    };
+    expect(parseChapter(withChat).ok).toBe(true);
+    const missing = parseChapter({ ...withChat, tlNotes: chapter.tlNotes });
+    expect(!missing.ok && missing.errors).toContain("translator's note 4 is used but missing");
+    const blankName = parseChapter({
+      ...withChat,
+      body: [...chapter.body, { ...discord, items: [{ k: "msg", name: "  ", lines: [[t("x")]] }] }],
+      tlNotes: chapter.tlNotes,
+    });
+    expect(blankName.ok).toBe(false);
+  });
+
+  it("accepts format 2 chapters, and keeps format 1 to the features readers before it know", () => {
+    const line = { t: "line", title: "Kouhai", items: [{ side: "out", lines: [[t("ok")]], read: "Read" }] };
+    const body = [...chapter.body, line];
+    expect(parseChapter({ ...chapter, schemaVersion: CHAPTER_VERSION, body }).ok).toBe(true);
+    const old = parseChapter({ ...chapter, body });
+    expect(!old.ok && old.errors.join()).toContain("uses chapter format 2 features");
+    // A format 2 file without any format 2 feature is still valid.
+    expect(parseChapter({ ...chapter, schemaVersion: CHAPTER_VERSION }).ok).toBe(true);
+    const newer = parseChapter({ ...chapter, schemaVersion: CHAPTER_VERSION + 1 });
+    expect(!newer.ok && newer.newer).toBe(true);
+    // Manifests and the library stay at format 1: 2 is newer for them.
+    const manifest2 = parseManifest({ ...manifest, schemaVersion: CHAPTER_VERSION });
+    expect(!manifest2.ok && manifest2.newer).toBe(true);
+  });
+
+  it("tells which blocks need chapter format 2", () => {
+    const post = { name: "Ren", lines: [] };
+    const thread = (extra: object, parts: object[] = []) =>
+      [
+        { t: "thread", title: [t("T")], posts: [{ no: "1", name: "A", id: "ID:x", ...extra, parts }] },
+      ] as Block[];
+    expect(usesChapterFormat2(chapter.body as Block[])).toBe(false);
+    expect(usesChapterFormat2([{ t: "discord", items: [{ k: "sys", c: [t("x")] }] }])).toBe(true);
+    expect(usesChapterFormat2([{ t: "line", items: [{ side: "in", lines: [[t("x")]] }] }])).toBe(true);
+    expect(usesChapterFormat2([{ t: "panel", bg: "#ffffff", lines: [[t("x")]] }])).toBe(false);
+    expect(
+      usesChapterFormat2([{ t: "panel", bg: "#ffffff", lines: [{ align: "right", c: [t("x")] }] }]),
+    ).toBe(true);
+    for (const extra of [
+      { attribution: "x" },
+      { context: "x" },
+      { button: "x" },
+      { tabs: ["x"] },
+      { card: { lines: [[t("x")]] } },
+      { chat: { items: [{ k: "sys", c: [t("x")] }] } },
+      { quote: { name: "Q", lines: [[t("x")]] } },
+    ]) {
+      expect(usesChapterFormat2([{ t: "social", posts: [{ ...post, ...extra }] }] as Block[])).toBe(true);
+      expect(usesChapterFormat2(thread({}, [{ k: "social", posts: [{ ...post, ...extra }] }]))).toBe(true);
+    }
+    expect(usesChapterFormat2(thread({ tail: "Over 1000Thread" }))).toBe(true);
+    expect(usesChapterFormat2(thread({ to: ["2"] }))).toBe(true);
+    expect(usesChapterFormat2(thread({}, [{ k: "aa", lines: ["  ／＼"] }]))).toBe(true);
+    expect(usesChapterFormat2(thread({}, [{ k: "discord", items: [{ k: "sys", c: [t("x")] }] }]))).toBe(true);
+    expect(usesChapterFormat2(thread({}, [{ k: "text", lines: [[t("x")]] }]))).toBe(false);
+  });
+
+  it("checks notes and footnote markers in every format 2 rich-text place, and keeps ASCII art as written", () => {
+    const n = (k: number) => [{ k: "tl", n: k, text: `w${String(k)}` }];
+    const body = [
+      { t: "panel", bg: "#ffffff", lines: [{ align: "center", c: n(1) }] },
+      { t: "line", items: [{ side: "in", lines: [n(2)] }] },
+      {
+        t: "social",
+        posts: [{ name: "Ren", lines: [], quote: { name: "Q", lines: [n(6)] }, card: { lines: [n(3)] } }],
+      },
+      {
+        t: "thread",
+        title: [t("T")],
+        posts: [
+          {
+            no: "1",
+            name: "A",
+            id: "",
+            tail: "Over 1000Thread",
+            to: ["2", "2"],
+            parts: [
+              { k: "aa", lines: ["", "　 ／＼  "] },
+              { k: "discord", items: [{ k: "msg", name: "B", lines: [n(4)] }] },
+              {
+                k: "social",
+                posts: [{ name: "C", lines: [], chat: { items: [{ k: "sys", c: n(5) }] } }],
+              },
+            ],
+          },
+        ],
+      },
+    ];
+    const tlNotes = [1, 2, 3, 4, 5, 6].map((k) => ({ n: k, term: [t("w")], note: [t("note")] }));
+    const ok = parseChapter({ schemaVersion: CHAPTER_VERSION, body, tlNotes });
+    expect(ok.ok).toBe(true);
+    const art = ok.ok && ok.value.body[3]?.t === "thread" ? ok.value.body[3].posts[0]?.parts[0] : undefined;
+    expect(art).toEqual({ k: "aa", lines: ["", "　 ／＼  "] });
+    const missing = parseChapter({ schemaVersion: CHAPTER_VERSION, body, tlNotes: tlNotes.slice(0, 4) });
+    expect(!missing.ok && missing.errors).toContain("translator's note 5 is used but missing");
+    expect(!missing.ok && missing.errors).toContain("translator's note 6 is used but missing");
+    const readOnIn = parseChapter({
+      schemaVersion: CHAPTER_VERSION,
+      body: [{ t: "line", items: [{ side: "in", lines: [[t("x")]], read: "Read" }] }],
+      tlNotes: [],
+    });
+    expect(readOnIn.ok).toBe(false);
   });
 
   it("rejects notes out of order", () => {
@@ -321,14 +450,11 @@ describe("review fixes", () => {
   });
 
   it.each([
-    ["chapter", parseChapter],
-    ["manifest", parseManifest],
-    ["library", parseLibrary],
-  ] as const)("reports a newer %s format even when the shape is incompatible", (_name, parse) => {
-    for (const data of [
-      { schemaVersion: SCHEMA_VERSION + 1 },
-      { schemaVersion: SCHEMA_VERSION + 1, body: "v2" },
-    ]) {
+    ["chapter", parseChapter, CHAPTER_VERSION],
+    ["manifest", parseManifest, SCHEMA_VERSION],
+    ["library", parseLibrary, SCHEMA_VERSION],
+  ] as const)("reports a newer %s format even when the shape is incompatible", (_name, parse, newest) => {
+    for (const data of [{ schemaVersion: newest + 1 }, { schemaVersion: newest + 1, body: "v2" }]) {
       const result = parse(data);
       expect(result.ok).toBe(false);
       expect(!result.ok && result.newer).toBe(true);
