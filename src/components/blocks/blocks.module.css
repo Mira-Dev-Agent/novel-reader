@@ -168,6 +168,9 @@
 .social .sp {
   position: relative;
   padding: 11px 14px 11px 56px;
+  /* Keeps a name-only card as tall as its avatar (12px above, 34px avatar, 12px below, plus the borders), which is
+     positioned absolutely and would otherwise spill over the card's bottom edge. */
+  min-height: 60px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -183,10 +186,19 @@
   height: 8px;
   border-left: 2px solid var(--line);
 }
+.social .ident {
+  position: relative;
+}
+/* The tab row reaches into the avatar's column, so when it follows the name row directly the name row is made as
+   tall as the avatar's extent (1px offset plus 34px), keeping the row's divider clear of the avatar. */
+.social .ident:has(+ .tabs) {
+  min-height: 35px;
+}
+/* Left of the name row, in the card's 56px padding column (12px from the card's edge). */
 .social .av {
   position: absolute;
-  left: 12px;
-  top: 12px;
+  left: -44px;
+  top: 1px;
   width: 34px;
   height: 34px;
   border-radius: 50%;
@@ -222,6 +234,104 @@
 .post .social {
   margin: 6px 0 2px;
   font-size: 0.95em;
+}
+/*
+ * Discord-style chat. It depicts the app, so it keeps Discord's dark colours in every theme. The theme
+ * tokens are redefined inside it, so translation-note and footnote markers, links and focus rings in the
+ * messages use colours that stay readable on the dark background (all at least 4.5:1). The pressed
+ * colours are set here too: the theme computes them once from its own accent, so they wouldn't follow
+ * the panel's.
+ */
+.discord {
+  --bg: #313338;
+  --surface: #2b2d31;
+  --text: #dbdee1;
+  --muted: #a3a9b2;
+  --line: #3f4147;
+  /* 4.9:1 on the tinted background of a targeted note, 5.4:1 on --press. */
+  --accent: #5cc6ff;
+  --accent-soft: #1e3a4d;
+  --on-accent: #111214;
+  --press: #24435a;
+  --press-ink: #8fd6ff;
+  margin: 1.4em 0;
+  padding: 4px 0 12px;
+  background: var(--bg);
+  color: var(--text);
+  border-radius: 10px;
+  font-family: var(--ui);
+  font-size: 0.84em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.dcHead {
+  padding: 10px 16px 9px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  font-weight: 700;
+}
+/* Avatar in the first column beside the name and text; a run of messages shares one avatar and name. */
+.dcMsg {
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  column-gap: 12px;
+  padding: 8px 16px 2px;
+}
+.dcAv {
+  grid-row: span 2;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--dc);
+  color: #1e1f22;
+  font-weight: 700;
+  font-size: 16px;
+}
+.dcName b {
+  color: var(--dc);
+  font-weight: 600;
+}
+.dcText {
+  white-space: pre-line;
+}
+.dcSys {
+  padding: 6px 16px 2px 68px;
+  color: var(--muted);
+  font-size: 0.92em;
+}
+/* The message bar is shown as static text, not a control. */
+.dcInput {
+  margin: 12px 16px 0;
+  padding: 10px 14px;
+  background: #383a40;
+  color: #b5bac1;
+  border-radius: 8px;
+}
+.dc0 {
+  --dc: #f5a3a3;
+}
+.dc1 {
+  --dc: #f0b232;
+}
+.dc2 {
+  --dc: #57f287;
+}
+.dc3 {
+  --dc: #7ab6ff;
+}
+.dc4 {
+  --dc: #e88ef0;
+}
+.dc5 {
+  --dc: #5ee0d0;
+}
+.dc6 {
+  --dc: #ffa36b;
+}
+.dc7 {
+  --dc: #c9a6ff;
 }
 /* Author footnotes: superscript markers in the text and a small list below. */
 sup.fn {
@@ -361,4 +471,199 @@ sup.fn {
   text-align: center;
   font-weight: 600;
   margin-bottom: 6px;
+}
+/* A card with an empty name: an embedded card quoted on its own, without avatar or name row. */
+.social .spBare {
+  padding: 8px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.social .sp + .spBare,
+.social .spBare + .sp,
+.social .spBare + .spBare {
+  margin-top: 8px;
+}
+/* Repost and follower lines sit above the name, outside the avatar's column. */
+.social .above {
+  margin: -2px 0 4px -42px;
+  color: var(--muted);
+  font-size: 0.9em;
+}
+.social .spBare .above {
+  margin-left: 0;
+}
+/* A profile's follow button, drawn as a label. */
+.social .follow {
+  margin-left: auto;
+  padding: 1px 10px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-style: normal;
+  font-weight: 600;
+  font-size: 0.88em;
+}
+/* A quoted post: an inset bordered box under the text. */
+.social .quote {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+/* An embedded card such as a channel's subscriber banner: centred lines on grey (white text at 5.3:1). */
+.social .card {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #6b6b6b;
+  color: #fff;
+  text-align: center;
+  white-space: pre-line;
+}
+.social .discord {
+  margin: 8px 0 0;
+}
+/* A profile page's tab row under the profile card. */
+.social .tabs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 10px 0 0 -42px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  font-weight: 600;
+  color: var(--muted);
+}
+.post .to {
+  color: var(--accent);
+  font-size: 0.9em;
+}
+.post .discord {
+  margin: 6px 0 2px;
+}
+.alCenter {
+  text-align: center;
+}
+.alRight {
+  text-align: right;
+}
+
+/* Font for ASCII art: the character widths of MS PGothic, which Japanese ASCII art is drawn for.
+   Saitamaar, under the SIL Open Font License 1.1; see OFL.txt in src/assets/fonts/saitamaar. */
+@font-face {
+  font-family: "Saitamaar";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("../../assets/fonts/saitamaar/Saitamaar-Regular.woff2") format("woff2");
+}
+/* The box takes the column's width; the art inside keeps its own width and scrolls sideways only when it
+   is still too wide at the smallest scale. */
+.aa {
+  margin: 6px 0 2px;
+  overflow-x: auto;
+}
+.aa pre {
+  margin: 0;
+  width: max-content;
+  font-family: "Saitamaar", "MS PGothic", "IPAMonaPGothic", monospace;
+  /* --aa-scale is set by the component to fit the widest line into the column. */
+  font-size: calc(16px * var(--aa-scale, 1));
+  line-height: 1.125;
+  letter-spacing: 0;
+  font-kerning: none;
+  font-variant-ligatures: none;
+  font-feature-settings:
+    "kern" 0,
+    "liga" 0;
+  white-space: pre;
+}
+
+/*
+ * LINE-style phone chat. It depicts the app, so it keeps the screen's colours in every theme. Theme tokens
+ * are redefined inside the bubbles, which are always light, so links and note markers in them stay readable
+ * (all at least 4.5:1 on white and on the green bubble).
+ */
+.line {
+  margin: 1.4em auto;
+  max-width: 26em;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #7494c4;
+  font-family: var(--ui);
+  font-size: 0.84em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.lnHead {
+  padding: 9px 14px;
+  background: #243444;
+  color: #fff;
+  font-weight: 700;
+}
+.lnBody {
+  padding: 10px 12px;
+}
+.lnRow {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  margin: 6px 0;
+}
+.lnOut {
+  justify-content: flex-end;
+}
+/* Read mark beside an outgoing bubble: dark on the blue-grey background (5.3:1). */
+.lnRead {
+  color: #132033;
+  font-size: 0.8em;
+}
+.lnBubble {
+  --text: #111;
+  --muted: #4a5563;
+  --line: #c9d2dc;
+  --accent: #084a8c;
+  --accent-soft: #d6e6f7;
+  --on-accent: #fff;
+  --press: #c9dcf2;
+  --press-ink: #063a6e;
+  max-width: 78%;
+  padding: 7px 11px;
+  border-radius: 16px;
+  background: #fff;
+  color: var(--text);
+  white-space: pre-line;
+}
+.lnOut .lnBubble {
+  background: #84e448;
+}
+.lnBar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: #fff;
+  color: #4a5563;
+  font-size: 1.2em;
+}
+.lnField {
+  flex: 1;
+  height: 1.6em;
+  border-radius: 999px;
+  background: #f2eaea;
+}
+
+/* Text for screen readers only. */
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }

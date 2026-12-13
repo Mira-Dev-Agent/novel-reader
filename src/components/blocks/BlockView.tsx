@@ -1,10 +1,13 @@
 import { useContext, type CSSProperties } from "react";
 import { FootnoteContext } from "@/src/components/blocks/anchors.tsx";
-import type { Block, Lang } from "@/shared/schema.ts";
+import type { AlignedLine, Block, Lang, PanelLine, Rich } from "@/shared/schema.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { cx } from "@/src/lib/cx.ts";
 import styles from "@/src/components/blocks/blocks.module.css";
+import { AsciiArt } from "@/src/components/blocks/AsciiArt.tsx";
 import { ChatMessage } from "@/src/components/blocks/Chat.tsx";
+import { Discord } from "@/src/components/blocks/Discord.tsx";
+import { LineChat } from "@/src/components/blocks/LineChat.tsx";
 import { Lines } from "@/src/components/blocks/Lines.tsx";
 import { RichText } from "@/src/components/blocks/RichText.tsx";
 import { Social } from "@/src/components/blocks/Social.tsx";
@@ -23,6 +26,36 @@ const POST_MARKS: Readonly<
   sister: styles.sister,
   fixed: styles.fixed,
 };
+
+/** Alignment classes for aligned panel lines, looked up so an unknown value renders no class. */
+const ALIGNS: Readonly<Record<AlignedLine["align"], string>> = {
+  center: styles.alCenter,
+  right: styles.alRight,
+};
+
+/**
+ * A panel's lines. Panels with only plain lines keep their lines in one text flow; a panel with aligned
+ * lines draws each line as its own row so it can be centred or right-aligned.
+ */
+function PanelLines({ lines }: { lines: readonly PanelLine[] }) {
+  const plain = lines.filter((line): line is Rich => Array.isArray(line));
+  if (plain.length === lines.length) return <Lines lines={plain} />;
+  return (
+    <>
+      {lines.map((line, index) =>
+        Array.isArray(line) ? (
+          <div key={index}>
+            <RichText runs={line} />
+          </div>
+        ) : (
+          <div className={ALIGNS[line.align]} key={index}>
+            <RichText runs={line.c} />
+          </div>
+        ),
+      )}
+    </>
+  );
+}
 
 /** One content block. Leaf pieces never render a BlockView, so the imports stay acyclic. */
 export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
@@ -97,23 +130,36 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
               <div className={styles.ph}>
                 <span className={styles.no}>{post.no}</span>
                 <span className={styles.nm}>{post.name}</span>
-                <span className={styles.id}>{post.id}</span>
+                {post.id && <span className={styles.id}>{post.id}</span>}
+                {post.tail && <span className={styles.id}>{post.tail}</span>}
+                {post.to && <span className={styles.to}>{post.to.map((n) => `>>${n}`).join(" ")}</span>}
               </div>
-              {post.parts.map((part, partIndex) =>
-                part.k === "text" ? (
-                  <div className={styles.body} key={partIndex}>
-                    <Lines lines={part.lines} />
-                  </div>
-                ) : (
-                  <Social key={partIndex} posts={part.posts} />
-                ),
-              )}
+              {post.parts.map((part, partIndex) => {
+                switch (part.k) {
+                  case "text":
+                    return (
+                      <div className={styles.body} key={partIndex}>
+                        <Lines lines={part.lines} />
+                      </div>
+                    );
+                  case "social":
+                    return <Social key={partIndex} posts={part.posts} />;
+                  case "aa":
+                    return <AsciiArt key={partIndex} lines={part.lines} />;
+                  case "discord":
+                    return <Discord key={partIndex} chat={part} />;
+                }
+              })}
             </div>
           ))}
         </div>
       );
     case "social":
       return <Social posts={block.posts} />;
+    case "discord":
+      return <Discord chat={block} />;
+    case "line":
+      return <LineChat block={block} lang={lang} />;
     case "notes":
       return (
         <div className={styles.notes}>
@@ -148,7 +194,7 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
           )}
           {block.lines.length > 0 && (
             <div>
-              <Lines lines={block.lines} />
+              <PanelLines lines={block.lines} />
             </div>
           )}
         </div>
