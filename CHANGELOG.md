@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.10.0 — 2026-12-13
+
+- **Sign-in follows the Access policy:** the Worker and the signer accept anyone the Cloudflare Access policy admits, plus the service tokens listed in `ACCESS_SERVICE_CLIENT_IDS` (Worker) and `serviceClientIds` (signer) for headless tests. A service token must be an app token naming exactly one subject.
+- **Reading state per account:** the owner keeps the existing reading state. Every other person, and each service token, gets reading state of their own. `/api/me` names the account in `x-sync-scope`.
+- **One account per browser:** a browser keeps one account's copy of the reading state, and every state request names that account; the Worker refuses a request for any other account. When a different account signs in, the local copy and its unsent changes are dropped and that account's state loads. A copy saved before accounts existed is the owner's.
+- **Outdated apps update themselves:** every state request sends the app's version. The Worker refuses versions below the `MIN_CLIENT_VERSION` dashboard variable (never above the deployed version), requests without a version, and the old `/api/sync`, with `426 update_required`. The app then switches to the current build and reloads, unless some changes exist only in the open page, and sends its queued changes again.
+- **Shared account code:** the sign-in check, the account mapping, the version check and the reading-state store come from the shared `arcanum-accounts` package (v0.2.0), the same code the HSR Story Reader uses.
+  - The Worker now checks sign-in tokens with the same code as the signer. When Access rotates its signing key, the first unknown key fetches the new keys at once, and repeats within a minute answer 503 instead of 401, so a key rotation is never mistaken for an expired sign-in.
+  - Past 100 unsent changes, changes made on the same day are combined (each novel's read marks into as few requests as possible), but only when the browser keeps the queue's one copy in local storage, so a copy of the queue in a duplicated tab never sends a change twice.
+
 ## 1.9.0 — 2026-12-13
 
 - **Chapter format 2:** chapters can now hold the story's on-screen layouts as they appear in the original, instead of flattening them into paragraphs or boxes:
