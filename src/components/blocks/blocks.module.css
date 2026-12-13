@@ -168,6 +168,9 @@
 .social .sp {
   position: relative;
   padding: 11px 14px 11px 56px;
+  /* Keeps a name-only card as tall as its avatar (12px above, 34px avatar, 12px below, plus the borders), which is
+     positioned absolutely and would otherwise spill over the card's bottom edge. */
+  min-height: 60px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 14px;
