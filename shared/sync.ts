@@ -77,10 +77,28 @@ export const SyncState = z
 export type SyncState = z.infer<typeof SyncState>;
 
 // ---------------------------------------------------------------------------------------------------------
-// API paths. `GET /api/sync` returns the whole `SyncState`; each change is a separate request whose body
+// API paths. `GET /api/state` returns the whole `SyncState`; each change is a separate request whose body
 // is the matching `*Body` schema. A repeated mutation id is accepted without applying the change again.
 
-export const SYNC_PATH = "/api/sync";
+/**
+ * The per-account state API. Every request must name the scope it is for (`SYNC_SCOPE_HEADER`). A Worker
+ * older than per-account state doesn't know this path and answers 404, so a change queued for one account can
+ * never be applied by a Worker that would ignore the scope.
+ */
+export const SYNC_PATH = "/api/state";
+
+/**
+ * The state API of app versions older than per-account state. The Worker refuses it with 426
+ * `update_required` (arcanum-accounts/version).
+ */
+export const LEGACY_SYNC_PATH = "/api/sync";
+
+/**
+ * Header naming whose reading state a request or response is about (arcanum-accounts/state-api). The Worker
+ * sends it on every state response and on `/api/me`; on `SYNC_PATH` the app sends the scope it expects, and the
+ * Worker answers a mismatch or a missing header with 409 `{ "error": "scope_mismatch" }`.
+ */
+export { SYNC_SCOPE_HEADER } from "arcanum-accounts/state-api";
 
 function novelPath(slug: string, leaf: string): string {
   if (slug.length > 64 || !SLUG_PATTERN.test(slug)) throw new Error("invalid slug");

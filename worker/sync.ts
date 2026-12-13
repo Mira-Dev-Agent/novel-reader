@@ -1,19 +1,25 @@
 /**
- * Sync API: `GET /api/sync` returns the whole reading state; PATCH/PUT/POST requests apply one change each
+ * Sync API: `GET /api/state` returns the whole reading state; PATCH/PUT/POST requests apply one change each
  * (bodies and paths are defined in shared/sync.ts). Requests are validated here and applied by the
  * `ReadingState` Durable Object (state.ts), which skips a change whose mutation id it has already applied.
  */
 import type { z } from "zod";
+import { version as DEPLOYED_VERSION } from "@/package.json";
 import { SLUG_PATTERN } from "@/shared/schema.ts";
 import {
   CoverBody,
   CurrentBody,
   ReadBatchBody,
+  LEGACY_SYNC_PATH,
   SYNC_PATH,
+  SYNC_SCOPE_HEADER,
   SettingsBody,
   type SyncState,
 } from "@/shared/sync.ts";
 import { json, noContent } from "@/worker/http.ts";
+import type { StateScope } from "arcanum-accounts/scope";
+import { stateRefusal, updateRequired } from "arcanum-accounts/state-api";
+import { effectiveMinimum } from "arcanum-accounts/version";
 import type { Change } from "@/worker/state.ts";
 
 /** Largest request body accepted; a full read-mark batch is well under this. */
@@ -86,8 +92,32 @@ async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | 
 
 const notAllowed = () => json(405, { error: "method_not_allowed" });
 
-/** Handles `/api/sync` and the paths under it; returns null for paths it doesn't own. */
-export async function handleSync(request: Request, path: string, state: StateApi): Promise<Response | null> {
+/**
+ * Handles the state API for the signed-in identity's scope on `/api/state` (app version and scope headers
+ * required), refusing the legacy `/api/sync`; returns null for paths it doesn't own. Every response carries
+ * the scope header.
+ */
+export async function handleSync(
+  request: Request,
+  path: string,
+  state: StateApi,
+  scope: StateScope,
+  minVersion?: string,
+): Promise<Response | null> {
+  const base = [SYNC_PATH, LEGACY_SYNC_PATH].find((b) => path === b || path.startsWith(`${b}/`));
+  if (!base) return null;
+  // Only app versions before per-account state use the legacy path; they are told to update. Every other request
+  // passes the shared account checks (arcanum-accounts/state-api): a current app version, then the signed-in
+  // scope. The minimum version is the configured one, capped at the version this Worker was deployed with.
+  const response =
+    (base === LEGACY_SYNC_PATH ? updateRequired() : null) ??
+    stateRefusal(request, { scopeId: scope.id, minimum: effectiveMinimum(minVersion, DEPLOYED_VERSION) }) ??
+    (await route(request, path, state));
+  response?.headers.set(SYNC_SCOPE_HEADER, scope.id);
+  return response;
+}
+
+async function route(request: Request, path: string, state: StateApi): Promise<Response | null> {
   if (path === SYNC_PATH) {
     if (request.method !== "GET") return notAllowed();
     return json(200, await state.getState());
@@ -101,7 +131,7 @@ export async function handleSync(request: Request, path: string, state: StateApi
     return noContent();
   }
 
-  const match = /^\/api\/sync\/novels\/([^/]+)\/(cover|current|read)$/.exec(path);
+  const match = /^\/api\/state\/novels\/([^/]+)\/(cover|current|read)$/.exec(path);
   if (!match) return null;
   const [, slug = "", kind] = match;
   if (slug.length > 64 || !SLUG_PATTERN.test(slug)) return json(404, { error: "not_found" });

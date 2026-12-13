@@ -26,7 +26,13 @@ export const SignerSettings = z.strictObject({
   teamOrigin: z.url({ protocol: /^https$/ }),
   /** Access application audience (AUD) tag. */
   accessAud: z.string().min(1),
-  ownerEmails: z.array(z.string().min(3)).min(1),
+  /**
+   * No longer read: who may sign in is the Access policy's decision. Still accepted so the settings
+   * document written for the previous signer loads unchanged (and a rollback can restore it).
+   */
+  ownerEmails: z.array(z.string().min(3)).optional(),
+  /** Client IDs of the Access service tokens accepted as a subject; absent or empty accepts none. */
+  serviceClientIds: z.array(z.string().min(1)).optional(),
   bucket: z.string().regex(/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/),
   /** Channel keys by key ID; two during a rotation. */
   channelKeys: z

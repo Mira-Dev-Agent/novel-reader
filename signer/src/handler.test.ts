@@ -1,5 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
+import { AccessJwtVerifier } from "arcanum-accounts/access";
 import { base64UrlEncode, importChannelKey, signRequest } from "@/shared/signerChannel.ts";
 import type { AssumeRole } from "@/signer/src/credentials.ts";
 import { BUDGET_MS, handle, type FunctionUrlEvent, type SignerDeps } from "@/signer/src/handler.ts";
@@ -66,6 +66,7 @@ const nowSeconds = () => Math.floor(clock / 1000);
 const goodClaims = (): Record<string, unknown> => ({
   iss: TEAM,
   aud: [AUD],
+  type: "app",
   email: OWNER,
   exp: nowSeconds() + 600,
   nbf: nowSeconds() - 10,
@@ -167,7 +168,16 @@ describe("issuing", () => {
       ],
     });
     expect(logs).toEqual([
-      { outcome: "issued", status: 200, ms: 0, settingsMs: 0, macMs: 0, accessMs: 0, stsMs: 0 },
+      {
+        outcome: "issued",
+        status: 200,
+        ms: 0,
+        kind: "person",
+        settingsMs: 0,
+        macMs: 0,
+        accessMs: 0,
+        stsMs: 0,
+      },
     ]);
   });
 
@@ -378,10 +388,24 @@ describe("assertion", () => {
       expect((await call(await event({ assertion }))).status).toBe(401);
   });
 
-  it("answers 403 for a valid token whose email isn't an owner", async () => {
-    const { status, body } = await withClaims({ ...goodClaims(), email: "someone@example.test" });
-    expect(status).toBe(403);
-    expect(body).toEqual({ error: "forbidden" });
+  it("issues credentials for any person the Access policy admitted", async () => {
+    const { status } = await withClaims({ ...goodClaims(), email: "someone@example.test" });
+    expect(status).toBe(200);
+  });
+
+  it("refuses service tokens until their client ID is configured, and tokens without one subject", async () => {
+    const service = { ...goodClaims(), email: "", common_name: "agent-tests.access" };
+    expect((await withClaims(service)).status).toBe(401);
+    expect((await withClaims({ ...goodClaims(), type: "org" })).status).toBe(401);
+    expect((await withClaims({ ...goodClaims(), common_name: "agent-tests.access" })).status).toBe(401);
+  });
+
+  it("issues credentials for a configured service token, and loads settings without the old owner list", async () => {
+    settings = { ...settings, serviceClientIds: ["agent-tests.access"] };
+    delete settings.ownerEmails;
+    const service = { ...goodClaims(), email: "", common_name: "agent-tests.access" };
+    expect((await withClaims(service)).status).toBe(200);
+    expect((await withClaims({ ...service, common_name: "unrelated.access" })).status).toBe(401);
   });
 
   it("answers 503 when the Access keys can't be fetched", async () => {
@@ -391,24 +415,27 @@ describe("assertion", () => {
     expect(body).toEqual({ error: "unavailable" });
   });
 
-  it("refreshes for an unknown key ID at most once a minute", async () => {
+  it("refreshes for an unknown key ID at most once a minute, answering unavailable in between", async () => {
     expect((await call(await event())).status).toBe(200);
     expect(certs).toHaveBeenCalledTimes(1);
     const unknown = await token(goodClaims(), "k9");
-    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
-    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
-    expect(certs).toHaveBeenCalledTimes(1);
-    clock += 60_000;
+    // The first unknown key ID refreshes at once; the team doesn't have it.
     expect((await call(await event({ assertion: unknown }))).status).toBe(401);
     expect(certs).toHaveBeenCalledTimes(2);
+    // Within the minute no further fetch: retried later, not refused as unauthenticated.
+    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(2);
+    clock += 60_000;
+    expect((await call(await event({ assertion: unknown }))).status).toBe(401);
+    expect(certs).toHaveBeenCalledTimes(3);
   });
 
-  it("picks up a rotated Access key after the rate limit", async () => {
+  it("picks up a key Access starts using right after the last fetch", async () => {
     expect((await call(await event())).status).toBe(200);
     certs.mockImplementation(() =>
       Promise.resolve(Response.json({ keys: [{ ...publicJwk, kid: "k2", alg: "RS256" }] })),
     );
-    clock += 60_000;
+    clock += 1000;
     expect((await call(await event({ assertion: await token(goodClaims(), "k2") }))).status).toBe(200);
   });
 
@@ -450,20 +477,29 @@ describe("assertion", () => {
     expect(certs).toHaveBeenCalledTimes(2);
   });
 
-  it("answers 503, not 401, when a refresh for an unknown key fails, backs off or finds no usable keys", async () => {
+  it("answers 503, not 401, when a refresh for an unknown key fails or finds no usable keys", async () => {
     expect((await call(await event())).status).toBe(200);
-    clock += 60_000;
     const unknown = await token(goodClaims(), "k9");
     certs.mockRejectedValueOnce(new Error("down"));
     expect((await call(await event({ assertion: unknown }))).status).toBe(503);
-    // Inside the 10-second backoff no fetch starts, and the answer is still "unavailable".
-    expect((await call(await event({ assertion: unknown }))).status).toBe(503);
     expect(certs).toHaveBeenCalledTimes(2);
-    clock += 10_000;
+    // After the unknown-key limit, the next refresh is made and reads a document without usable keys.
+    clock += 60_000;
     certs.mockResolvedValueOnce(Response.json({ keys: [] }));
     expect((await call(await event({ assertion: unknown }))).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(3);
     // Keys already cached keep working throughout.
     expect((await call(await event())).status).toBe(200);
+  });
+
+  it("starts no key fetch for 10 seconds after a failed one, answering 503 meanwhile", async () => {
+    certs.mockRejectedValueOnce(new Error("down"));
+    expect((await call(await event())).status).toBe(503);
+    expect((await call(await event())).status).toBe(503);
+    expect(certs).toHaveBeenCalledTimes(1);
+    clock += 10_000;
+    expect((await call(await event())).status).toBe(200);
+    expect(certs).toHaveBeenCalledTimes(2);
   });
 
   it("shares one key fetch between concurrent requests", async () => {
@@ -548,7 +584,7 @@ describe("SSM settings reader", () => {
       { ...good(), channelKeys: {} },
       { ...good(), channelKeys: { ka: "short" } },
       { ...good(), teamOrigin: "http://team.example.test" },
-      { ...good(), ownerEmails: [] },
+      { ...good(), serviceClientIds: [""] },
       { ...good(), bucket: "Bad.Bucket" },
       { ...good(), extra: true },
     ];
@@ -586,7 +622,16 @@ describe("phase timing in the log", () => {
     const e = await event();
     await call(e);
     expect(logs).toEqual([
-      { outcome: "issued", status: 200, ms: 365, settingsMs: 40, macMs: 0, accessMs: 25, stsMs: 300 },
+      {
+        outcome: "issued",
+        status: 200,
+        ms: 365,
+        kind: "person",
+        settingsMs: 40,
+        macMs: 0,
+        accessMs: 25,
+        stsMs: 300,
+      },
     ]);
   });
 
