@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.9.0 — 2026-12-13
+
+- **Chapter format 2:** chapters can now hold the story's on-screen layouts as they appear in the original, instead of flattening them into paragraphs or boxes:
+  - **Discord chats:** a channel name, author names in their colours, grouped messages, system lines and the input bar. A chat can also sit inside a forum post or a social post.
+  - **LINE-style phone chats:** incoming and outgoing bubbles, read marks and the input bar. Screen readers hear who sent each bubble.
+  - **ASCII art in forum posts:** every line kept exactly as written, drawn in a bundled ASCII-art font (Saitamaar, under the SIL Open Font License) with the character widths the art was drawn for, and scaled so the widest line fits the column without wrapping.
+  - **Forum post heads:** the number as written, the name, the ID, any text after it (such as a thread's closing notice) and reply anchors drawn as `>>N`.
+  - **Social posts:** repost and follower lines above the name, follow buttons, reply lines, quoted posts inside a post, subscriber banners and a profile's tab row.
+  - **Panels:** text and background colours, a title, and centred or right-aligned lines.
+- **Older readers:** only chapters that use one of these layouts are stored as format 2; all others stay in the format earlier readers know. A reader built before 1.9.0 that meets a format 2 chapter shows its "newer format" notice, and its Retry applies the waiting update.
+- **Name-only post cards:** a post card with a name and no text is as tall as its round avatar, which no longer spills over the card's edge or onto a profile's tab row.
+
 ## 1.8.0 — 2026-12-11
 
 - **Next chapter ready before you get there:** once a chapter's text (or its "not in this language" message) is on screen, the reader loads that chapter's other language and the next chapter in both languages in the background, reading language first, at most two files at a time. Going on to the next chapter, or switching language, then shows the text without waiting on the server. A file that fails to load in the background shows nothing and is tried again only when a chapter page asks for it: on the next chapter, a refresh, a return visit or a language switch.
