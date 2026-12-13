@@ -13,6 +13,9 @@
  *
  * While the app stays open (an installed app can run for days), the worker script is checked for updates
  * whenever the page becomes visible again, at most once an hour.
+ *
+ * When the Worker refuses this build as too old, `requireUpdate` checks for a newer build at once and switches
+ * to it as soon as it is ready, without waiting for the reader to press Reload.
  */
 import { useSyncExternalStore } from "react";
 import { SKIP_WAITING } from "@/src/sw/routing.ts";
@@ -20,16 +23,41 @@ import { SKIP_WAITING } from "@/src/sw/routing.ts";
 const UPDATE_CHECK_INTERVAL_MS = 60 * 60 * 1000;
 /** If the waiting worker hasn't taken over by then (it was replaced or failed), the page reloads anyway. */
 const TAKEOVER_TIMEOUT_MS = 5_000;
+/** Session key and spacing of the plain reloads `requireUpdate` falls back to, so they can't repeat in a loop. */
+const FORCED_RELOAD_KEY = "novel-reader:forced-reload";
+const FORCED_RELOAD_INTERVAL_MS = 10 * 60 * 1000;
 
 let ready = false;
 let waiting: ServiceWorker | null = null;
-let requested = false;
+/** A build switch in progress: the waiting worker was told to take over; `forced` when requireUpdate started it. */
+let takeover: { forced: boolean } | null = null;
+let forced = false;
+let checking = false;
+let registered: Promise<ServiceWorkerRegistration> | null = null;
 const listeners = new Set<() => void>();
 
 function setReady(): void {
   if (ready) return;
   ready = true;
   for (const listener of listeners) listener();
+  if (forced) startUpdate(true);
+}
+
+let unsaved: () => boolean = () => false;
+
+/**
+ * Registers the check for changes that exist only in this page. Reloads that `requireUpdate` starts wait while
+ * it returns true (the next refusal asks again); the reader's own Reload doesn't.
+ */
+export function holdForcedReloadWhile(check: () => boolean): void {
+  unsaved = check;
+}
+
+/** Reloads, unless a forced reload would lose unsaved changes; true when it reloaded. */
+function reload(forcedCall: boolean): boolean {
+  if (forcedCall && unsaved()) return false;
+  location.reload();
+  return true;
 }
 
 /** Starts the service worker. Safe to call once at startup; does nothing without service worker support. */
@@ -40,15 +68,19 @@ export function startServiceWorker(): void {
   let hadController = container.controller !== null;
 
   container.addEventListener("controllerchange", () => {
-    if (requested) {
-      location.reload();
+    if (takeover) {
+      const started = takeover;
+      takeover = null;
+      // The new worker controls the page now; if the reload is held, the page offers Reload like any other.
+      if (!reload(started.forced)) setReady();
       return;
     }
     if (hadController) setReady();
     hadController = true;
   });
 
-  void container.register("/sw.js", { scope: "/", updateViaCache: "none" }).then(
+  registered = container.register("/sw.js", { scope: "/", updateViaCache: "none" });
+  void registered.then(
     (registration) => {
       const watch = (worker: ServiceWorker | null) => {
         if (!worker) return;
@@ -78,6 +110,8 @@ export function startServiceWorker(): void {
       });
     },
     (error: unknown) => {
+      // requireUpdate falls back to a plain reload without a registration.
+      registered = null;
       console.warn("Service worker registration failed", error);
     },
   );
@@ -85,13 +119,68 @@ export function startServiceWorker(): void {
 
 /** Switches to the waiting build and reloads; with nothing waiting (another page already switched), reloads. */
 export function applyUpdate(): void {
+  startUpdate(false);
+}
+
+function startUpdate(forcedCall: boolean): void {
+  // One switch at a time: a second request while one is in progress would post again and arm another timer.
+  if (takeover) return;
   if (waiting && waiting.state === "installed") {
-    requested = true;
+    if (forcedCall && unsaved()) return;
+    const started = (takeover = { forced: forcedCall });
     waiting.postMessage({ type: SKIP_WAITING });
     setTimeout(() => {
-      location.reload();
+      if (takeover !== started) return;
+      takeover = null;
+      reload(started.forced);
     }, TAKEOVER_TIMEOUT_MS);
-  } else location.reload();
+  } else reload(forcedCall);
+}
+
+/**
+ * The server refused this build as too old: switches to a newer build as soon as one is ready, checking for
+ * it now. Without a service worker, or when the check finds none, the page reloads (at most once per
+ * FORCED_RELOAD_INTERVAL_MS per session, so an unchanged build can't reload in a loop). Callers ask again on
+ * each refusal, so a failed check or a reload held back by that spacing is retried by a later one.
+ */
+export function requireUpdate(): void {
+  forced = true;
+  if (ready) {
+    startUpdate(true);
+    return;
+  }
+  if (!registered) {
+    reloadOnce();
+    return;
+  }
+  if (checking) return;
+  checking = true;
+  registered
+    .then((registration) => registration.update().then(() => registration))
+    .then(
+      // A worker still installing calls setReady, which switches to it, once it is ready.
+      (registration) => {
+        if (!ready && !registration.installing && !registration.waiting) reloadOnce();
+      },
+      // Offline, signed out or not registered: the next refusal checks again.
+      () => undefined,
+    )
+    .finally(() => {
+      checking = false;
+    });
+}
+
+function reloadOnce(): void {
+  // Checked before the spacing is used up, so a held reload doesn't delay the next attempt.
+  if (unsaved()) return;
+  try {
+    const last = Number(sessionStorage.getItem(FORCED_RELOAD_KEY) ?? 0);
+    if (Date.now() - last < FORCED_RELOAD_INTERVAL_MS) return;
+    sessionStorage.setItem(FORCED_RELOAD_KEY, String(Date.now()));
+  } catch {
+    return;
+  }
+  location.reload();
 }
 
 /** True once a newer build is ready to use. */

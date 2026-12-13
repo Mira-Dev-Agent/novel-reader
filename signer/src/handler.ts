@@ -3,7 +3,8 @@
  *
  * Only the Worker can use it. Each POST carries a JSON credentials request (shared/signerChannel.ts) whose
  * HMAC, made with a channel key both sides hold, proves it came from the Worker. The signer then checks the
- * owner's Cloudflare Access assertion itself, so credentials are only ever issued for a signed-in owner, and
+ * Cloudflare Access assertion itself (the same rules as the Worker: a current application token for a person, or
+ * for a configured service token), so credentials are only ever issued for a signed-in session, and
  * assumes the origin-read role (credentials.ts) with a session policy limited to the reader's objects.
  *
  * Order of checks, cheapest first:
@@ -11,7 +12,7 @@
  * 2. the request's exact shape and timestamp window (`parseSignRequest`);
  * 3. settings, from the cache or SSM, and the role ARN (503 when either is missing);
  * 4. the channel key for the key ID and the MAC;
- * 5. the assertion (401 when invalid, 403 for a non-owner, 503 when the Access keys can't be fetched);
+ * 5. the assertion (401 when invalid, 503 when the Access keys can't be fetched);
  * then STS issues the credentials (503 when it fails or the time budget is spent).
  *
  * The whole call runs against `BUDGET_MS`, which stays below the Worker's own wait for the signer: SSM (two
@@ -26,7 +27,7 @@
  * a cold Access key fetch) and `stsMs` (the STS call, logged whether it succeeded or failed). A phase that
  * didn't run is left out, so a slow cold call shows which dependency it waited on.
  */
-import { AccessJwtVerifier } from "@/shared/accessJwt.ts";
+import { AccessJwtVerifier } from "arcanum-accounts/access";
 import {
   MAX_REQUEST_BYTES,
   importChannelKey,
@@ -120,8 +121,15 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
       phases[`${name}Ms`] = deps.now() - at;
     }
   };
-  const done = (outcome: string, result: FunctionUrlResult) => {
-    deps.log({ outcome, status: result.statusCode, ms: deps.now() - started, ...phases });
+  /** `kind` (person or service, never who) is logged on issuance, so a test can tell which kind was served. */
+  const done = (outcome: string, result: FunctionUrlResult, kind?: string) => {
+    deps.log({
+      outcome,
+      status: result.statusCode,
+      ms: deps.now() - started,
+      ...(kind ? { kind } : {}),
+      ...phases,
+    });
     return result;
   };
   if (event.requestContext?.http?.method !== "POST")
@@ -146,13 +154,12 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
     deps.verifier.verify(request.assertion, {
       teamOrigin: settings.teamOrigin,
       audience: settings.accessAud,
-      ownerEmails: settings.ownerEmails,
+      serviceClientIds: settings.serviceClientIds ?? [],
     }),
   );
   if (!access.ok) {
     if (access.reason === "unavailable")
       return done("access_unavailable", reply(503, { error: "unavailable" }));
-    if (access.reason === "not_owner") return done("not_owner", reply(403, { error: "forbidden" }));
     return done("unauthenticated", reply(401, { error: "unauthenticated" }));
   }
 
@@ -177,6 +184,7 @@ export async function handle(event: FunctionUrlEvent, deps: SignerDeps): Promise
         bucket: settings.bucket,
         region: aws.region,
       }),
+      access.identity.kind,
     );
   } catch {
     return done("sts_failed", reply(503, { error: "unavailable" }));
