@@ -9,7 +9,7 @@
  */
 import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "react";
 import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "@/shared/schema.ts";
-import { endRestore, saveScroll, scrollRoot } from "@/src/lib/scroll.ts";
+import { endRestore, saveScroll, markAppScroll, scrollRoot } from "@/src/lib/scroll.ts";
 
 export type Route =
   | { page: "library" }
@@ -104,6 +104,7 @@ export function Link({ href, onClick, ...rest }: ComponentProps<"a"> & { href: s
       return;
     event.preventDefault();
     navigate(href);
+    markAppScroll();
     scrollRoot().scrollTop = 0;
   };
   return <a href={href} onClick={handle} {...rest} />;

@@ -4,7 +4,7 @@ import { useRef } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { strings } from "@/src/lib/i18n.ts";
 import { navigate } from "@/src/lib/router.tsx";
-import { setPendingRestore } from "@/src/lib/scroll.ts";
+import { SCROLL_ROOT_ID, scrollToFraction, setPendingRestore } from "@/src/lib/scroll.ts";
 import { store } from "@/src/state/store.ts";
 import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { BackToTop, QUIET_MS, TOGGLE_DISTANCE } from "@/src/components/BackToTop/BackToTop.tsx";
@@ -25,26 +25,30 @@ function Harness() {
   const ref = useRef<HTMLDivElement>(null);
   return (
     <>
-      <div ref={ref} data-testid="scroller" tabIndex={-1} />
+      <div ref={ref} id={SCROLL_ROOT_ID} data-testid="scroller" tabIndex={-1} />
       <BackToTop scroller={ref} />
     </>
   );
 }
 
-/** Mounts the button over a scroller one SCREEN tall holding CONTENT pixels, scrolled to the top. */
-function mount() {
-  const view = render(<Harness />);
-  scroller = view.getByTestId("scroller") as HTMLDivElement;
-  // jsdom has no layout: give the scroller fixed dimensions and a scrollTop the tests set.
-  Object.defineProperty(scroller, "clientHeight", { configurable: true, get: () => SCREEN });
-  Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => CONTENT });
-  Object.defineProperty(scroller, "scrollTop", {
+/** Gives a scroller fixed dimensions and a scrollTop the tests set (jsdom has no layout). */
+function fake(el: HTMLElement) {
+  Object.defineProperty(el, "clientHeight", { configurable: true, get: () => SCREEN });
+  Object.defineProperty(el, "scrollHeight", { configurable: true, get: () => CONTENT });
+  Object.defineProperty(el, "scrollTop", {
     configurable: true,
     get: () => top,
     set: (v: number) => {
       top = v;
     },
   });
+}
+
+/** Mounts the button over a scroller one SCREEN tall holding CONTENT pixels, scrolled to the top. */
+function mount() {
+  const view = render(<Harness />);
+  scroller = view.getByTestId("scroller") as HTMLDivElement;
+  fake(scroller);
   scrollTo = vi.fn();
   scroller.scrollTo = scrollTo as unknown as typeof scroller.scrollTo;
   button = view.container.querySelector("button") as HTMLButtonElement;
@@ -183,6 +187,18 @@ describe("scrolling the app does itself", () => {
     expect(shown()).toBe(false);
   });
 
+  it("ignores a kept reading fraction after a language switch", () => {
+    mount();
+    glide(3000, 400);
+    // The new language's text is laid out and the same fraction lands a little higher up.
+    scrollToFraction(2700 / BOTTOM);
+    act(() => {
+      fireEvent.scroll(scroller);
+    });
+    expect(top).toBe(2700);
+    expect(shown()).toBe(false);
+  });
+
   it("hides on a new path in the same shell (the next chapter)", () => {
     mount();
     reveal();
@@ -238,16 +254,42 @@ describe("focus when hiding", () => {
 });
 
 describe("in the page shell", () => {
-  it("sits beside the scroll area, not inside the scrolled content", () => {
+  function shell() {
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
     const view = render(
       <PageShell bar={<div />}>
         <p>content</p>
       </PageShell>,
     );
-    const root = view.container.querySelector("#scroll-root");
-    const btn = view.getByLabelText(t.backToTop);
-    expect(root?.contains(btn)).toBe(false);
-    expect(btn.parentElement).toBe(root?.parentElement);
+    const root = view.container.querySelector(`#${SCROLL_ROOT_ID}`) as HTMLElement;
+    const btn = view.getByLabelText(t.backToTop) as HTMLButtonElement;
+    return { root, btn };
+  }
+
+  it("sits beside the scroll area, not inside the scrolled content", () => {
+    const { root, btn } = shell();
+    expect(root.contains(btn)).toBe(false);
+    expect(btn.parentElement).toBe(root.parentElement);
+  });
+
+  it("stays hidden when Back restores a position higher up on the same shell", () => {
+    const { root, btn } = shell();
+    fake(root);
+    now += QUIET_MS * 2;
+    scroller = root as HTMLDivElement;
+    button = btn;
+    glide(3000, 400);
+    // The entry arrived at was left 400 px higher up; the shell restores it and the scroll event follows.
+    history.replaceState({ scroll: 2600 }, "");
+    act(() => {
+      dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(top).toBe(2600);
+    to(2600);
+    expect(shown()).toBe(false);
+    // Afterwards the reader's own scrolling up still shows it.
+    now += QUIET_MS * 2;
+    glide(top - TOGGLE_DISTANCE - 1, 5);
+    expect(shown()).toBe(true);
   });
 });

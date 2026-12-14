@@ -2,7 +2,13 @@ import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { usePath } from "@/src/lib/router.tsx";
 import { Notices } from "@/src/components/Notices/Notices.tsx";
 import { BackToTop } from "@/src/components/BackToTop/BackToTop.tsx";
-import { SCROLL_ROOT_ID, saveScroll, savedScroll, setPendingRestore } from "@/src/lib/scroll.ts";
+import {
+  SCROLL_ROOT_ID,
+  markAppScroll,
+  saveScroll,
+  savedScroll,
+  setPendingRestore,
+} from "@/src/lib/scroll.ts";
 import styles from "@/src/components/PageShell/PageShell.module.css";
 
 /** How long a restored position keeps being re-applied while content (such as chapter text) loads. */
@@ -49,10 +55,12 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
       const el = area.current;
       const target = savedScroll() ?? (fromHistory ? 0 : null);
       if (!el || target === null) return;
+      markAppScroll();
       el.scrollTop = target;
       if (el.scrollTop >= target || typeof ResizeObserver === "undefined") return;
 
       const observer = new ResizeObserver(() => {
+        markAppScroll();
         el.scrollTop = target;
         if (el.scrollTop >= target) stop();
       });

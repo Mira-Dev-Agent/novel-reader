@@ -24,9 +24,25 @@ export function scrollFraction(): number {
   return max > 0 ? el.scrollTop / max : 0;
 }
 
+let appScrollAt = Number.NEGATIVE_INFINITY;
+
+/**
+ * Records that the app itself is about to set the content's scroll position (a restore, a kept reading fraction,
+ * the top of a new page), so the scroll event that follows can be told apart from the reader's scrolling.
+ */
+export function markAppScroll(): void {
+  appScrollAt = performance.now();
+}
+
+/** When the app last set the content's scroll position (performance.now() time), or -Infinity. */
+export function lastAppScroll(): number {
+  return appScrollAt;
+}
+
 /** Scrolls the content to a fraction of its scrollable height. */
 export function scrollToFraction(fraction: number): void {
   const el = scrollRoot();
+  markAppScroll();
   el.scrollTop = fraction * Math.max(0, el.scrollHeight - el.clientHeight);
 }
 

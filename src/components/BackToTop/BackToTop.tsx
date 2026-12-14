@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { usePath } from "@/src/lib/router.tsx";
-import { isRestoring } from "@/src/lib/scroll.ts";
+import { isRestoring, lastAppScroll } from "@/src/lib/scroll.ts";
 import { useView } from "@/src/state/store.ts";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
 import styles from "@/src/components/BackToTop/BackToTop.module.css";
@@ -27,8 +27,9 @@ const OPEN_MODAL = '[aria-modal="true"]:not([inert])';
  * new count. Positions are clamped to the scrollable range, so overscroll bounce doesn't count.
  *
  * Scrolling the app does itself never shows it: the page shell's position restore (`isRestoring`), any jump of
- * more than a screen in one event, and anything within QUIET_MS after a path change, Back/Forward (`popstate`)
- * or a hash jump (`hashchange`, footnote links). Each of those hides the button and restarts the count from the
+ * more than a screen in one event, and anything within QUIET_MS after the app sets the position itself
+ * (`markAppScroll`: restores, a language switch keeping the reading fraction, a link to a new page), a path
+ * change, Back/Forward (`popstate`) or a hash jump (`hashchange`, footnote links). Each of those hides the button and restarts the count from the
  * new position.
  *
  * While hidden the button is `inert`: it can't be focused, clicked or reached by screen readers. If it holds
@@ -90,7 +91,7 @@ export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null
     const onScroll = () => {
       const y = position();
       const jumped = Math.abs(y - s.last) > el.clientHeight;
-      if (jumped || isRestoring() || performance.now() < s.quietUntil) {
+      if (jumped || isRestoring() || performance.now() < Math.max(s.quietUntil, lastAppScroll() + QUIET_MS)) {
         restart();
         return;
       }
