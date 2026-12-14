@@ -60,6 +60,11 @@ export function setPendingRestore(target: number | null, stop: (() => void) | nu
   pendingStop = target === null ? null : stop;
 }
 
+/** True while a restore is still bringing the content to a saved position, so its scrolling is not the reader's. */
+export function isRestoring(): boolean {
+  return pendingTarget !== null;
+}
+
 /** Ends a restore still in progress, so it doesn't carry over to the page navigated to. */
 export function endRestore(): void {
   pendingStop?.();
