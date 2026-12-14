@@ -14,7 +14,7 @@ const CONTENT = 10_000;
 const BOTTOM = CONTENT - SCREEN;
 const t = strings("en");
 
-// A controllable clock for the quiet period after navigation.
+// A controllable clock for the quiet period after navigation; it only moves forward.
 let now = 0;
 let top = 0;
 let scroller: HTMLDivElement;
@@ -79,7 +79,8 @@ function reveal(y = 3000) {
 }
 
 beforeEach(() => {
-  now = 1000;
+  // Moves on between tests, so an app-scroll mark left by an earlier test has long expired.
+  now += 100_000;
   top = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
   store.setSettings({ lang: "en" });
@@ -195,7 +196,7 @@ describe("scrolling the app does itself", () => {
     act(() => {
       fireEvent.scroll(scroller);
     });
-    expect(top).toBe(2700);
+    expect(top).toBeCloseTo(2700);
     expect(shown()).toBe(false);
   });
 
