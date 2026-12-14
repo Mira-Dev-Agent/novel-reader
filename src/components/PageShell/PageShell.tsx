@@ -4,7 +4,7 @@ import { Notices } from "@/src/components/Notices/Notices.tsx";
 import { BackToTop } from "@/src/components/BackToTop/BackToTop.tsx";
 import {
   SCROLL_ROOT_ID,
-  markAppScroll,
+  setAppScroll,
   saveScroll,
   savedScroll,
   setPendingRestore,
@@ -55,13 +55,11 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
       const el = area.current;
       const target = savedScroll() ?? (fromHistory ? 0 : null);
       if (!el || target === null) return;
-      markAppScroll();
-      el.scrollTop = target;
+      setAppScroll(el, target);
       if (el.scrollTop >= target || typeof ResizeObserver === "undefined") return;
 
       const observer = new ResizeObserver(() => {
-        markAppScroll();
-        el.scrollTop = target;
+        setAppScroll(el, target);
         if (el.scrollTop >= target) stop();
       });
       const stop = () => {

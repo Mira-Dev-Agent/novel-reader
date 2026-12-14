@@ -24,26 +24,40 @@ export function scrollFraction(): number {
   return max > 0 ? el.scrollTop / max : 0;
 }
 
-let appScrollAt = Number.NEGATIVE_INFINITY;
-
-/**
- * Records that the app itself is about to set the content's scroll position (a restore, a kept reading fraction,
- * the top of a new page), so the scroll event that follows can be told apart from the reader's scrolling.
- */
-export function markAppScroll(): void {
-  appScrollAt = performance.now();
+/** The last scroll position the app set itself; see setAppScroll. */
+export interface AppScroll {
+  /** Counts up with each set, so a reader can tell a new set from one it has already seen. */
+  readonly id: number;
+  /** performance.now() time of the set. */
+  readonly at: number;
+  /** The position the element took (after the browser clamped it to its range). */
+  readonly top: number;
 }
 
-/** When the app last set the content's scroll position (performance.now() time), or -Infinity. */
-export function lastAppScroll(): number {
-  return appScrollAt;
+let appScroll: AppScroll = { id: 0, at: Number.NEGATIVE_INFINITY, top: Number.NaN };
+
+/**
+ * Sets an element's scroll position on the app's behalf (a restore, a kept reading fraction, the top of a new
+ * page) and records it, so the scroll event that follows can be told apart from the reader's scrolling.
+ *
+ * The record is made after the position is set: setting it, and reading the size it is computed from, can force
+ * a layout of newly rendered content that takes hundreds of milliseconds, and the scroll event only arrives after
+ * that. The recorded position identifies that event however long the layout took.
+ */
+export function setAppScroll(el: HTMLElement, top: number): void {
+  el.scrollTop = top;
+  appScroll = { id: appScroll.id + 1, at: performance.now(), top: el.scrollTop };
+}
+
+/** The last position the app set with setAppScroll. */
+export function lastAppScroll(): AppScroll {
+  return appScroll;
 }
 
 /** Scrolls the content to a fraction of its scrollable height. */
 export function scrollToFraction(fraction: number): void {
   const el = scrollRoot();
-  markAppScroll();
-  el.scrollTop = fraction * Math.max(0, el.scrollHeight - el.clientHeight);
+  setAppScroll(el, fraction * Math.max(0, el.scrollHeight - el.clientHeight));
 }
 
 /**

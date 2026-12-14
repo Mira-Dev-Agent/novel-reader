@@ -200,6 +200,21 @@ describe("scrolling the app does itself", () => {
     expect(shown()).toBe(false);
   });
 
+  it("ignores a kept reading fraction whose scroll event arrives long after a slow layout", () => {
+    mount();
+    glide(3000, 400);
+    scrollToFraction(2700 / BOTTOM);
+    // Laying out the new language's text took longer than the quiet period.
+    now += QUIET_MS * 4;
+    act(() => {
+      fireEvent.scroll(scroller);
+    });
+    expect(shown()).toBe(false);
+    // Only that one event counts as the app's: the reader's scrolling afterwards still shows it.
+    glide(top - TOGGLE_DISTANCE - 1, 5);
+    expect(shown()).toBe(true);
+  });
+
   it("hides on a new path in the same shell (the next chapter)", () => {
     mount();
     reveal();

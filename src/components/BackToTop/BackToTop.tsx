@@ -26,11 +26,14 @@ const OPEN_MODAL = '[aria-modal="true"]:not([inert])';
  * in the current direction, so slow scrolling in small steps still adds up and a change of direction starts a
  * new count. Positions are clamped to the scrollable range, so overscroll bounce doesn't count.
  *
- * Scrolling the app does itself never shows it: the page shell's position restore (`isRestoring`), any jump of
- * more than a screen in one event, and anything within QUIET_MS after the app sets the position itself
- * (`markAppScroll`: restores, a language switch keeping the reading fraction, a link to a new page), a path
- * change, Back/Forward (`popstate`) or a hash jump (`hashchange`, footnote links). Each of those hides the button and restarts the count from the
- * new position.
+ * Scrolling the app does itself never shows it. Each of these hides the button and restarts the count from the
+ * new position:
+ * - a position the app set with `setAppScroll` (restores, a language switch keeping the reading fraction, a link
+ *   to a new page): the first scroll event landing on it, however late it arrives, and any within QUIET_MS after;
+ * - the page shell's position restore while it is still running (`isRestoring`);
+ * - a jump of more than a screen in one event;
+ * - anything within QUIET_MS after a path change, Back/Forward (`popstate`) or a hash jump (`hashchange`,
+ *   footnote links).
  *
  * While hidden the button is `inert`: it can't be focused, clicked or reached by screen readers. If it holds
  * focus when it hides, focus first moves to the scroll area, so keyboard scrolling keeps working.
@@ -41,19 +44,22 @@ export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null
   const [shown, setShown] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   // Scroll tracking kept outside React state, so scroll events don't re-render the page.
-  // `turn`: the furthest position reached in the direction being watched; `quietUntil`: end of an app jump.
+  // `turn`: the furthest position reached in the direction being watched; `quietUntil`: end of an app jump;
+  // `appSeen`: the id of the last app-set position whose scroll event has arrived.
   // `quiet`: set while mounted; starts a quiet period from outside the scroll effect.
   const track = useRef<{
     shown: boolean;
     turn: number;
     last: number;
     quietUntil: number;
+    appSeen: number;
     quiet?: (() => void) | undefined;
   }>({
     shown: false,
     turn: 0,
     last: 0,
     quietUntil: 0,
+    appSeen: 0,
   });
 
   useEffect(() => {
@@ -91,7 +97,12 @@ export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null
     const onScroll = () => {
       const y = position();
       const jumped = Math.abs(y - s.last) > el.clientHeight;
-      if (jumped || isRestoring() || performance.now() < Math.max(s.quietUntil, lastAppScroll() + QUIET_MS)) {
+      // The first scroll event landing on a position the app set is that set's event, however late it arrives.
+      const app = lastAppScroll();
+      const appEvent = app.id !== s.appSeen && Math.abs(el.scrollTop - app.top) < 1;
+      if (appEvent) s.appSeen = app.id;
+      const quietUntil = Math.max(s.quietUntil, app.at + QUIET_MS);
+      if (appEvent || jumped || isRestoring() || performance.now() < quietUntil) {
         restart();
         return;
       }
