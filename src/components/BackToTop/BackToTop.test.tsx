@@ -79,7 +79,8 @@ function reveal(y = 3000) {
 }
 
 beforeEach(() => {
-  // Moves on between tests, so an app-scroll mark left by an earlier test has long expired.
+  // Moves on between tests, so the quiet period after an earlier test's app-set position has long expired. The
+  // position record itself persists; the first scroll event of the next test retires it.
   now += 100_000;
   top = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
@@ -212,6 +213,18 @@ describe("scrolling the app does itself", () => {
     expect(shown()).toBe(false);
     // Only that one event counts as the app's: the reader's scrolling afterwards still shows it.
     glide(top - TOGGLE_DISTANCE - 1, 5);
+    expect(shown()).toBe(true);
+  });
+
+  it("doesn't mistake the reader's return to a position the app set without moving", () => {
+    mount();
+    glide(2700, 300);
+    // The app sets the position it is already at: no scroll event follows.
+    scrollToFraction(2700 / BOTTOM);
+    now += QUIET_MS * 2;
+    glide(2800, 4);
+    // Coming back up to the very same position is the reader's own scrolling.
+    glide(2700, 4);
     expect(shown()).toBe(true);
   });
 

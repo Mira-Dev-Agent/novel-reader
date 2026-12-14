@@ -29,7 +29,8 @@ const OPEN_MODAL = '[aria-modal="true"]:not([inert])';
  * Scrolling the app does itself never shows it. Each of these hides the button and restarts the count from the
  * new position:
  * - a position the app set with `setAppScroll` (restores, a language switch keeping the reading fraction, a link
- *   to a new page): the first scroll event landing on it, however late it arrives, and any within QUIET_MS after;
+ *   to a new page): the first scroll event after the set when it lands on that position, however late it
+ *   arrives, and any within QUIET_MS after the set;
  * - the page shell's position restore while it is still running (`isRestoring`);
  * - a jump of more than a screen in one event;
  * - anything within QUIET_MS after a path change, Back/Forward (`popstate`) or a hash jump (`hashchange`,
@@ -97,10 +98,13 @@ export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null
     const onScroll = () => {
       const y = position();
       const jumped = Math.abs(y - s.last) > el.clientHeight;
-      // The first scroll event landing on a position the app set is that set's event, however late it arrives.
+      // The first scroll event after the app sets a position retires that record: it is the set's own event,
+      // however late it arrives, when it lands on the recorded position. A set that didn't move the content fires
+      // no event, so the reader's next scroll retires it without being mistaken for it.
       const app = lastAppScroll();
-      const appEvent = app.id !== s.appSeen && Math.abs(el.scrollTop - app.top) < 1;
-      if (appEvent) s.appSeen = app.id;
+      const fresh = app.id !== s.appSeen;
+      s.appSeen = app.id;
+      const appEvent = fresh && Math.abs(el.scrollTop - app.top) < 1;
       const quietUntil = Math.max(s.quietUntil, app.at + QUIET_MS);
       if (appEvent || jumped || isRestoring() || performance.now() < quietUntil) {
         restart();
