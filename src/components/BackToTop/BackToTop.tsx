@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { usePath } from "@/src/lib/router.tsx";
-import { isRestoring, lastAppScroll } from "@/src/lib/scroll.ts";
+import { isRestoring, lastAppScroll, noteReaderScroll } from "@/src/lib/scroll.ts";
 import { useView } from "@/src/state/store.ts";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
 import styles from "@/src/components/BackToTop/BackToTop.module.css";
@@ -162,6 +162,8 @@ export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null
     const el = scroller.current;
     if (!el) return;
     const reduce = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // The reader's own movement: a chapter's reading position follows it (useReadingPosition.ts).
+    noteReaderScroll();
     el.scrollTo({ top: 0, behavior: reduce ? "auto" : "smooth" });
     // The button hides once the top is near; the scroll area keeps keyboard scrolling working meanwhile.
     el.focus({ preventScroll: true });

@@ -8,6 +8,7 @@ import { cx } from "@/src/lib/cx.ts";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { useView } from "@/src/state/store.ts";
+import { useSavedChapter } from "@/src/state/useSavedChapter.ts";
 import styles from "@/src/pages/LibraryPage/Book.module.css";
 
 /** A library card for one novel. */
@@ -15,10 +16,14 @@ export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
   const t = strings(lang);
   const view = useView();
   const [expanded, setExpanded] = useState(false);
-  const currentId = view.current[entry.slug];
   // The manifest supplies the current chapter's title and the first chapter for the card's link.
   const manifest = useResource(entry.slug, () => loadManifest(entry.slug));
   const chapters = manifest.status === "ok" ? manifest.value.chapters : [];
+  // Continue opens the chapter of the novel's saved place while it holds one (a chapter the manifest still has),
+  // else the synced current chapter.
+  const saved = useSavedChapter(entry.slug);
+  const savedKnown = saved !== null && (manifest.status !== "ok" || chapters.some((c) => c.id === saved));
+  const currentId = savedKnown ? saved : view.current[entry.slug];
   const current = currentId ? chapters.find((c) => c.id === currentId) : undefined;
   const first = chapters[0];
   const synopsis = entry.synopsis?.[lang];

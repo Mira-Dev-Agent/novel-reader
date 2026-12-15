@@ -23,6 +23,7 @@ import { Link } from "@/src/lib/router.tsx";
 import { useNovelDownloads } from "@/src/offline/downloads.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { store, useView } from "@/src/state/store.ts";
+import { useSavedChapter } from "@/src/state/useSavedChapter.ts";
 import { ChapterList } from "@/src/pages/NovelPage/ChapterList.tsx";
 import { DownloadNotices, NovelDownloadMenu } from "@/src/pages/NovelPage/NovelDownloads.tsx";
 import { SectionHeading } from "@/src/pages/NovelPage/SectionHeading.tsx";
@@ -38,8 +39,10 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
   const downloads = useNovelDownloads(slug);
   const canDownload = downloadsEnabled();
   const marks = view.read[slug] ?? {};
-  const currentId = view.current[slug];
-  const current = novel.chapters.find((c) => c.id === currentId);
+  // Continue opens the chapter of the novel's saved place while it holds one, else the synced current chapter.
+  const saved = useSavedChapter(slug);
+  const current =
+    novel.chapters.find((c) => c.id === saved) ?? novel.chapters.find((c) => c.id === view.current[slug]);
   const start = current ?? novel.chapters[0];
   const done = novel.chapters.filter((c) => c.langs.includes("en")).length;
   const coverVolumes = novel.volumes.filter((v) => v.cover);
@@ -148,7 +151,7 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
           novel={novel}
           lang={lang}
           marks={marks}
-          currentId={currentId}
+          currentId={view.current[slug]}
           downloads={canDownload ? downloads : null}
         />
       </section>
