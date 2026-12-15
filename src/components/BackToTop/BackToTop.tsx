@@ -28,7 +28,7 @@ const OPEN_MODAL = '[aria-modal="true"]:not([inert])';
  *
  * Scrolling the app does itself never shows it. Each of these hides the button and restarts the count from the
  * new position:
- * - a position the app set with `setAppScroll` (restores, a language switch keeping the reading fraction, a link
+ * - a position the app set with `setAppScroll` (restores, a language switch keeping the reading place, a link
  *   to a new page): the first scroll event after the set when it lands on that position, however late it
  *   arrives, and any within QUIET_MS after the set;
  * - the page shell's position restore while it is still running (`isRestoring`);

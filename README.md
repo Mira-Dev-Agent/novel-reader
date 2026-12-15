@@ -168,7 +168,9 @@ app keeps its saved copy per identity. The state API is `/api/state`, and every 
 (`x-sync-scope`, which `/api/me` also returns); the Worker refuses a missing or different scope with 409. Every
 request also names the app version (`x-client-version`). Versions below the `MIN_CLIENT_VERSION`
 Worker variable, requests without a version and the legacy `/api/sync` get 426, and the app reloads into the
-current build and sends its queued changes again. A person removed from the
+current build and sends its queued changes again. Each novel's saved reading place is a separate API,
+`/api/positions/<slug>` (`GET` the slot, `PUT` one event), with the same scope and version checks; the Worker
+keeps the newest event per novel and account in the reading-state Durable Object. A person removed from the
 Access group loses online access at once, but chapters already downloaded on their device stay readable offline.
 
 `/access-denied` is the page Access sends refused sign-ins

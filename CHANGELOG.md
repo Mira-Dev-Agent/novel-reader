@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.11.0 — 2026-12-15
+
+- **Your place in a chapter is kept:** each novel keeps one saved place, the paragraph at the top of the view in the chapter last scrolled in. Reopening or refreshing that chapter returns to it, on any device signed in to the same account. Opening another chapter changes nothing until you scroll in it; it then takes over. Only your own scrolling counts (wheel, touch, keys, the scrollbar, the back-to-top button), never the app's own scrolling, layout changes or note jumps. The place is saved a second after scrolling stops, and at once when you leave the chapter, hide the page or switch language; it is sent to the account when you leave or hide the page, and at most every 30 seconds otherwise.
+- **Finishing a chapter:** the Next link at the bottom of a chapter records it as finished, so it reopens at the top. Other ways of leaving keep the saved place.
+- **Continue follows the saved place:** on the Library card and the novel page, Continue opens the chapter of the novel's saved place while it holds one, otherwise the current chapter as before. The chapter list still highlights the current chapter.
+- **Language switch keeps the paragraph:** switching between English and Japanese keeps the paragraph at the top in view, matched by paragraph ids where the chapter carries them, instead of the scroll fraction. Switching back without scrolling returns to the same paragraph. Chapters without paragraph ids open the other language at the top.
+- **Chapter format 3:** chapters can carry paragraph ids for their reading units (`ids`): a Japanese file names each unit, an English file lists the Japanese ids each unit translates. Only chapters with ids are stored as format 3; a reader built before 1.11.0 shows its "newer format" notice for them.
+- **Positions API:** `GET`/`PUT /api/positions/<slug>`, scoped and version-checked like the state API, keeps each novel's newest event (a newer save wins; a finish beats an older save; saves more than five minutes ahead of the server's clock are refused). Positions are kept in their own IndexedDB store (`novel-reader-positions`) until the account has them.
+- **Back to top:** a button at the top of every page appears when you scroll back up from more than a screen down, and returns to the top.
+- **Back from a note:** after following a footnote or translator's note link, Back returns to where you were reading, in the same language.
+
 ## 1.10.0 — 2026-12-13
 
 - **Sign-in follows the Access policy:** the Worker and the signer accept anyone the Cloudflare Access policy admits, plus the service tokens listed in `ACCESS_SERVICE_CLIENT_IDS` (Worker) and `serviceClientIds` (signer) for headless tests. A service token must be an app token naming exactly one subject.
