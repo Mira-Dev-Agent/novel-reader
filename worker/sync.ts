@@ -72,7 +72,11 @@ async function readLimited(request: Request): Promise<string | null> {
   return new TextDecoder().decode(all);
 }
 
-async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | Response> {
+/**
+ * Reads and validates a JSON change body: same-origin JSON only (`crossSite`), at most `MAX_BODY` bytes, parsed by
+ * `schema`. Answers the refusal as a Response instead of the body.
+ */
+export async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | Response> {
   const refused = crossSite(request);
   if (refused) return refused;
   const declared = Number(request.headers.get("content-length") ?? "0");
@@ -90,7 +94,7 @@ async function readBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | 
   return parsed.data;
 }
 
-const notAllowed = () => json(405, { error: "method_not_allowed" });
+export const notAllowed = () => json(405, { error: "method_not_allowed" });
 
 /**
  * Handles the state API for the signed-in identity's scope on `/api/state` (app version and scope headers

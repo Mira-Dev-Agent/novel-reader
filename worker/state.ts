@@ -7,8 +7,20 @@
  * which makes client retries harmless: a retry can never overwrite a newer change made since. Applied ids
  * are kept permanently (a few kilobytes a year for one reader), so this holds however late a retry comes. Writes are
  * stamped with the server's clock, and the newest write wins.
+ *
+ * Reading positions (shared/positions.ts) are kept apart in the `positions` table, one row per novel holding the
+ * slot's winning event. They don't use the mutation-id record: an event id identifies itself, a repeat of the stored
+ * winner is recognised by its id, and any other repeat simply loses the order comparison again. Device time orders
+ * events, bounded by the clock check in `putPosition`.
  */
 import { DurableObject } from "cloudflare:workers";
+import {
+  CLOCK_ALLOWANCE_MS,
+  Position,
+  compareEvents,
+  type PositionAnswer,
+  type PositionEvent,
+} from "@/shared/positions.ts";
 import { DEFAULT_SETTINGS, Settings, type SettingsPatch, type SyncState } from "@/shared/sync.ts";
 
 const SCHEMA = `
@@ -39,6 +51,13 @@ CREATE TABLE IF NOT EXISTS mutations (
   applied_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS mutations_applied_at ON mutations (applied_at);
+CREATE TABLE IF NOT EXISTS positions (
+  slug TEXT PRIMARY KEY,
+  chapter TEXT NOT NULL,
+  position TEXT,
+  saved_at INTEGER NOT NULL,
+  event_id TEXT NOT NULL
+);
 `;
 
 export type Change =
@@ -113,6 +132,58 @@ export class StateStore {
     });
   }
 
+  /** The novel's slot: its winning event, or null when none was saved. */
+  getPosition(slug: string): PositionEvent | null {
+    const row = this.storage.sql
+      .exec<{ chapter: string; position: string | null; saved_at: number; event_id: string }>(
+        "SELECT chapter, position, saved_at, event_id FROM positions WHERE slug = ?",
+        slug,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    let position: PositionEvent["position"] = null;
+    if (row.position !== null) {
+      // Only validated events are stored; a value that no longer parses (a later schema change) reads as no slot,
+      // so the next save replaces it.
+      try {
+        const parsed = Position.safeParse(JSON.parse(row.position));
+        if (!parsed.success) return null;
+        position = parsed.data;
+      } catch {
+        return null;
+      }
+    }
+    return { chapter: row.chapter, position, savedAt: row.saved_at, eventId: row.event_id };
+  }
+
+  /**
+   * Offers an event to the novel's slot (one transaction): a repeat of the stored winner's id is `duplicate`; an
+   * event dated more than `CLOCK_ALLOWANCE_MS` after `now` is refused (`clock`) without changing the slot; a higher
+   * event than the stored one (or the first one) replaces it (`accepted`); a lower one is `superseded`.
+   */
+  putPosition(slug: string, event: PositionEvent, now = Date.now()): PositionAnswer {
+    return this.storage.transactionSync((): PositionAnswer => {
+      const stored = this.getPosition(slug);
+      const eventId = event.eventId;
+      if (stored?.eventId === eventId) return { eventId, result: "duplicate", winner: stored };
+      if (event.savedAt > now + CLOCK_ALLOWANCE_MS)
+        return { eventId, result: "clock", serverTime: now, winner: stored };
+      if (stored && compareEvents(event, stored) <= 0)
+        return { eventId, result: "superseded", winner: stored };
+      this.storage.sql.exec(
+        `INSERT INTO positions (slug, chapter, position, saved_at, event_id) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (slug) DO UPDATE SET chapter = excluded.chapter, position = excluded.position,
+           saved_at = excluded.saved_at, event_id = excluded.event_id`,
+        slug,
+        event.chapter,
+        event.position === null ? null : JSON.stringify(event.position),
+        event.savedAt,
+        eventId,
+      );
+      return { eventId, result: "accepted", winner: event };
+    });
+  }
+
   getState(): SyncState {
     const sql = this.storage.sql;
     const settingsRow = sql
@@ -165,5 +236,13 @@ export class ReadingState extends DurableObject<object> {
 
   getState(): SyncState {
     return this.store.getState();
+  }
+
+  getPosition(slug: string): PositionEvent | null {
+    return this.store.getPosition(slug);
+  }
+
+  putPosition(slug: string, event: PositionEvent): PositionAnswer {
+    return this.store.putPosition(slug, event);
   }
 }

@@ -31,6 +31,7 @@ import { serveRenew } from "@/worker/renew.ts";
 import { stateScope } from "arcanum-accounts/scope";
 import type { ReadingState } from "@/worker/state.ts";
 import { handleSync, type StateApi } from "@/worker/sync.ts";
+import { handlePositions, type PositionsApi } from "@/worker/positions.ts";
 import { Timing } from "@/worker/timing.ts";
 
 export { ReadingState } from "@/worker/state.ts";
@@ -157,9 +158,11 @@ async function handleApi(request: Request, url: URL, env: Env): Promise<Response
 
   // Each identity has its own state object; the owner's emails share the original one (arcanum-accounts/scope).
   const scope = await stateScope(access.identity, env.OWNER_EMAILS);
-  const state = env.SYNC.get(env.SYNC.idFromName(scope.name)) as unknown as StateApi;
-  const sync = await handleSync(request, path, state, scope, env.MIN_CLIENT_VERSION);
-  return sync ?? json(404, { error: "not_found" });
+  const state = env.SYNC.get(env.SYNC.idFromName(scope.name)) as unknown as StateApi & PositionsApi;
+  const answer =
+    (await handlePositions(request, path, state, scope, env.MIN_CLIENT_VERSION)) ??
+    (await handleSync(request, path, state, scope, env.MIN_CLIENT_VERSION));
+  return answer ?? json(404, { error: "not_found" });
 }
 
 export default {
