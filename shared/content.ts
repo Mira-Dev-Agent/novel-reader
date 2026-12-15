@@ -11,7 +11,7 @@ import {
   LANGS,
   ChapterFile,
   Library,
-  CHAPTER_VERSION,
+  NEWEST_CHAPTER_VERSION,
   NovelManifest,
   SCHEMA_VERSION,
   SLUG_PATTERN,
@@ -22,6 +22,7 @@ import {
   type Rich,
   type SocialPost,
 } from "@/shared/schema.ts";
+import { SECTIONS, ownsIds, unitIds, unitsOf } from "@/shared/units.ts";
 
 export type ParseResult<T> = { ok: true; value: T } | { ok: false; newer: boolean; errors: string[] };
 
@@ -79,7 +80,7 @@ export function isContentKey(key: string): boolean {
 
 /**
  * A "newer format" error when a file's `schemaVersion` is above `newest`, the newest version of that kind of
- * file this build reads (chapters have their own, see `CHAPTER_VERSION`).
+ * file this build reads (chapters have their own, see `NEWEST_CHAPTER_VERSION`).
  */
 function versionError(data: unknown, newest: number): ParseResult<never> | null {
   if (typeof data !== "object" || data === null)
@@ -220,10 +221,11 @@ const runsOf = (lines: readonly Rich[], kind: "tl" | "fn") =>
  * Checks a chapter file. Beyond the shape:
  * - translator's notes are numbered 1..N in order, and the note numbers used by `tl` runs are exactly
  *   1..N, so every anchor has a note and every note is reachable from the text;
- * - every footnote marker has exactly one numbered footnote to point at.
+ * - every footnote marker has exactly one numbered footnote to point at;
+ * - paragraph ids, when present, have one entry per reading unit of each section (see `idErrors`).
  */
 export function parseChapter(data: unknown): ParseResult<ChapterFile> {
-  return parseWith(ChapterFile, CHAPTER_VERSION, data, (chapter) => {
+  return parseWith(ChapterFile, NEWEST_CHAPTER_VERSION, data, (chapter) => {
     const errors: string[] = [];
     chapter.tlNotes.forEach((note, index) => {
       if (note.n !== index + 1) errors.push(`tlNotes.${String(index)}: expected n=${String(index + 1)}`);
@@ -243,8 +245,50 @@ export function parseChapter(data: unknown): ParseResult<ChapterFile> {
     for (const n of duplicates(targets.map(String))) errors.push(`footnote ${n} is defined twice`);
     for (const n of new Set(runsOf([...text, ...footnotes.map((f) => f.c)], "fn")))
       if (!targets.includes(n)) errors.push(`footnote marker ${String(n)} has no footnote`);
+    for (const error of idErrors(chapter)) errors.push(error);
     return errors;
   });
+}
+
+/**
+ * Checks a chapter's paragraph ids against its text. Each section has an `ids` list exactly when the chapter
+ * has that section, with one entry per reading unit, so entry `i` describes unit `i`. A Japanese file's own ids
+ * are unique across the chapter, since a reading position found by id must name one place; an English unit
+ * lists each Japanese id at most once. Whether the English lists name ids of the Japanese file can only be
+ * checked by the upload tool, which builds both. At most `MAX_ID_ERRORS` messages are returned: the lists may
+ * hold tens of thousands of entries, and a file this broken needs no more detail.
+ */
+const MAX_ID_ERRORS = 20;
+
+function idErrors(chapter: ChapterFile): string[] {
+  const { ids } = chapter;
+  if (ids === undefined) return [];
+  const errors: string[] = [];
+  for (const section of SECTIONS) {
+    const blocks = chapter[section];
+    const list = unitIds(ids, section);
+    if (blocks === undefined) {
+      if (list !== undefined) errors.push(`ids.${section}: the chapter has no ${section}`);
+      continue;
+    }
+    if (list === undefined) {
+      errors.push(`ids.${section}: missing`);
+      continue;
+    }
+    const units = unitsOf(blocks).length;
+    if (list.length !== units)
+      errors.push(`ids.${section}: ${String(list.length)} entries for ${String(units)} reading units`);
+    if (!ownsIds(ids))
+      list.forEach((entry, index) => {
+        if (errors.length < MAX_ID_ERRORS && duplicates(entry).length)
+          errors.push(`ids.${section}.${String(index)}: lists an id twice`);
+      });
+  }
+  if (ownsIds(ids)) {
+    const all = SECTIONS.flatMap((section) => unitIds(ids, section) ?? []).flat();
+    for (const id of duplicates(all)) errors.push(`paragraph id ${id} is used twice`);
+  }
+  return errors.slice(0, MAX_ID_ERRORS);
 }
 
 /**
