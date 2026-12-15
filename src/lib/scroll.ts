@@ -24,10 +24,40 @@ export function scrollFraction(): number {
   return max > 0 ? el.scrollTop / max : 0;
 }
 
+/** The last scroll position the app set itself; see setAppScroll. */
+export interface AppScroll {
+  /** Counts up with each set, so a reader can tell a new set from one it has already seen. */
+  readonly id: number;
+  /** performance.now() time of the set. */
+  readonly at: number;
+  /** The position the element took (after the browser clamped it to its range). */
+  readonly top: number;
+}
+
+let appScroll: AppScroll = { id: 0, at: Number.NEGATIVE_INFINITY, top: Number.NaN };
+
+/**
+ * Sets an element's scroll position on the app's behalf (a restore, a kept reading fraction, the top of a new
+ * page) and records it, so the scroll event that follows can be told apart from the reader's scrolling.
+ *
+ * The record is made after the position is set: setting it, and reading the size it is computed from, can force
+ * a layout of newly rendered content that takes hundreds of milliseconds, and the scroll event only arrives after
+ * that. The recorded position identifies that event however long the layout took.
+ */
+export function setAppScroll(el: HTMLElement, top: number): void {
+  el.scrollTop = top;
+  appScroll = { id: appScroll.id + 1, at: performance.now(), top: el.scrollTop };
+}
+
+/** The last position the app set with setAppScroll. */
+export function lastAppScroll(): AppScroll {
+  return appScroll;
+}
+
 /** Scrolls the content to a fraction of its scrollable height. */
 export function scrollToFraction(fraction: number): void {
   const el = scrollRoot();
-  el.scrollTop = fraction * Math.max(0, el.scrollHeight - el.clientHeight);
+  setAppScroll(el, fraction * Math.max(0, el.scrollHeight - el.clientHeight));
 }
 
 /**
@@ -58,6 +88,11 @@ let pendingStop: (() => void) | null = null;
 export function setPendingRestore(target: number | null, stop: (() => void) | null = null): void {
   pendingTarget = target;
   pendingStop = target === null ? null : stop;
+}
+
+/** True while a restore is still bringing the content to a saved position, so its scrolling is not the reader's. */
+export function isRestoring(): boolean {
+  return pendingTarget !== null;
 }
 
 /** Ends a restore still in progress, so it doesn't carry over to the page navigated to. */

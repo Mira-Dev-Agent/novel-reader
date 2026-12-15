@@ -1,7 +1,14 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { usePath } from "@/src/lib/router.tsx";
 import { Notices } from "@/src/components/Notices/Notices.tsx";
-import { SCROLL_ROOT_ID, saveScroll, savedScroll, setPendingRestore } from "@/src/lib/scroll.ts";
+import { BackToTop } from "@/src/components/BackToTop/BackToTop.tsx";
+import {
+  SCROLL_ROOT_ID,
+  setAppScroll,
+  saveScroll,
+  savedScroll,
+  setPendingRestore,
+} from "@/src/lib/scroll.ts";
 import styles from "@/src/components/PageShell/PageShell.module.css";
 
 /** How long a restored position keeps being re-applied while content (such as chapter text) loads. */
@@ -14,7 +21,8 @@ const INPUT_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 /**
  * Layout of every page: the top bar fills the top of the window and the page content scrolls in its own area
  * below it, so the bar is never part of the scrolled region and the scrollbar starts under it. App-wide notices
- * (offline, sign-in expired, update ready) sit between the two.
+ * (offline, sign-in expired, update ready) sit between the two. A back-to-top button floats at the top centre of
+ * the content area (BackToTop).
  *
  * Browsers only remember the document's own scroll position for Back/Forward and reload, so this area keeps
  * its position itself:
@@ -47,11 +55,11 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
       const el = area.current;
       const target = savedScroll() ?? (fromHistory ? 0 : null);
       if (!el || target === null) return;
-      el.scrollTop = target;
+      setAppScroll(el, target);
       if (el.scrollTop >= target || typeof ResizeObserver === "undefined") return;
 
       const observer = new ResizeObserver(() => {
-        el.scrollTop = target;
+        setAppScroll(el, target);
         if (el.scrollTop >= target) stop();
       });
       const stop = () => {
@@ -142,9 +150,13 @@ export function PageShell({ bar, children }: { bar: ReactNode; children: ReactNo
     <div className={styles.shell}>
       {bar}
       <Notices />
-      {/* tabIndex -1: focusable by script and by clicking inside, so it receives keyboard scrolling. */}
-      <div id={SCROLL_ROOT_ID} ref={area} className={styles.scroll} tabIndex={-1}>
-        {children}
+      {/* The scroll area's box, so the back-to-top button can sit over the top of the content without scrolling. */}
+      <div className={styles.area}>
+        {/* tabIndex -1: focusable by script and by clicking inside, so it receives keyboard scrolling. */}
+        <div id={SCROLL_ROOT_ID} ref={area} className={styles.scroll} tabIndex={-1}>
+          {children}
+        </div>
+        <BackToTop scroller={area} />
       </div>
     </div>
   );
