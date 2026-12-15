@@ -28,4 +28,16 @@ describe("scroll", () => {
     expect(savedScroll()).toBeNull();
     history.back();
   });
+
+  it("returns a keyed position only for the same key", () => {
+    const area = document.createElement("div");
+    area.id = SCROLL_ROOT_ID;
+    document.body.append(area);
+    area.scrollTop = 80;
+    saveScroll("001/en");
+    expect(savedScroll("001/en")).toBe(area.scrollTop);
+    expect(savedScroll("001/ja")).toBeNull();
+    saveScroll();
+    expect(savedScroll("001/en")).toBeNull();
+  });
 });

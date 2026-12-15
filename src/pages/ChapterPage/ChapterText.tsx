@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { richOf } from "@/shared/content.ts";
 import type { ChapterEntry, ChapterFile, Lang, NovelManifest } from "@/shared/schema.ts";
 import { AnchorScope, firstAnchors, footnoteIndex } from "@/src/components/blocks/anchors.tsx";
@@ -11,26 +11,26 @@ import { loadChapter } from "@/src/lib/content.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { prefetchChapters } from "@/src/lib/prefetch.ts";
 import { chapterTitle, strings } from "@/src/lib/i18n.ts";
-import { scrollToFraction } from "@/src/lib/scroll.ts";
+import { fileUnits } from "@/src/lib/readingUnits.ts";
 import { store } from "@/src/state/store.ts";
 import { Missing } from "@/src/pages/ChapterPage/Missing.tsx";
 import styles from "@/src/pages/ChapterPage/ChapterText.module.css";
+import {
+  useReadingPosition,
+  type SwitchAnchor,
+  type VisitControls,
+} from "@/src/pages/ChapterPage/useReadingPosition.ts";
 
 /** The article's per-language typography classes. */
 const LANG_CLASS: Readonly<Record<Lang, string>> = { en: styles.en, ja: styles.ja };
-
-/** Scroll position as a fraction of the page, tagged with the chapter and language it belongs to. */
-export interface KeptScroll {
-  key: string;
-  fraction: number;
-}
 
 /** How long a chapter's load may take before its loading spinner shows. */
 export const SPINNER_DELAY_MS = 150;
 
 /**
  * One chapter's heading and text in the reading language, or a placeholder when it has no text. Once either is
- * on screen, the chapter's other language and the next chapter are loaded in the background (prefetch.ts).
+ * on screen, the chapter's other language and the next chapter are loaded in the background (prefetch.ts). Where
+ * the text opens and the saving of the reader's place are the visit's reading position (useReadingPosition.ts).
  */
 export function ChapterText({
   novel,
@@ -39,7 +39,8 @@ export function ChapterText({
   index,
   total,
   lang,
-  keepFractionRef,
+  anchorRef,
+  controlsRef,
   onSwitch,
 }: {
   novel: NovelManifest;
@@ -49,7 +50,10 @@ export function ChapterText({
   index: number;
   total: number;
   lang: Lang;
-  keepFractionRef: { current: KeptScroll | null };
+  /** The language switch's anchor, kept by the chapter page across the remount a switch causes. */
+  anchorRef: { current: SwitchAnchor | null };
+  /** Filled with this visit's controls while it is mounted. */
+  controlsRef: { current: VisitControls | null };
   onSwitch: (lang: Lang) => void;
 }) {
   const t = strings(lang);
@@ -88,14 +92,21 @@ export function ChapterText({
     startPrefetch();
   }, [settled, versions, lang]);
 
-  // Restores the scroll fraction kept by a language switch once the new text (or placeholder) is laid out.
-  useLayoutEffect(() => {
-    const kept = keepFractionRef.current;
-    if (kept?.key !== `${novel.slug}/${chapter.id}/${lang}` || (!ready && !missing)) return;
-    const fraction = kept.fraction;
-    keepFractionRef.current = null;
-    scrollToFraction(fraction);
-  }, [ready, missing, keepFractionRef, novel.slug, chapter.id, lang]);
+  const articleRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLDivElement>(null);
+  const text = ready ? file.value : null;
+  const units = useMemo(() => (text ? fileUnits(text) : null), [text]);
+  useReadingPosition({
+    slug: novel.slug,
+    chapter: chapter.id,
+    lang,
+    units,
+    settled,
+    article: articleRef,
+    heading: headingRef,
+    anchorRef,
+    controlsRef,
+  });
 
   const kicker = `${chapter.no ? (lang === "ja" ? `${chapter.no}話 · ` : `Chapter ${chapter.no} · `) : ""}${String(index + 1)} / ${String(total)}`;
   const other: Lang = lang === "en" ? "ja" : "en";
@@ -124,8 +135,8 @@ export function ChapterText({
   else body = <Loading lang={lang} />;
 
   return (
-    <article className={LANG_CLASS[lang]} lang={lang}>
-      <div className={styles.chHead}>
+    <article ref={articleRef} className={LANG_CLASS[lang]} lang={lang}>
+      <div ref={headingRef} className={styles.chHead}>
         <div className={styles.num}>{kicker}</div>
         <h1>{chapterTitle(chapter, lang)}</h1>
         {lang === "en" && (
@@ -194,15 +205,15 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
         {file.foreword && (
           <details className={cx(styles.afterword, styles.foreword)}>
             <summary>{t.foreword}</summary>
-            <Blocks blocks={file.foreword} lang={lang} />
+            <Blocks blocks={file.foreword} lang={lang} section="foreword" />
           </details>
         )}
-        <Blocks blocks={file.body} lang={lang} />
+        <Blocks blocks={file.body} lang={lang} section="body" />
         <div ref={end} className={styles.textEnd} aria-hidden="true" />
         {file.afterword && (
           <details className={styles.afterword}>
             <summary>{t.afterword}</summary>
-            <Blocks blocks={file.afterword} lang={lang} />
+            <Blocks blocks={file.afterword} lang={lang} section="afterword" />
           </details>
         )}
         <TlNotes notes={file.tlNotes} lang={lang} />

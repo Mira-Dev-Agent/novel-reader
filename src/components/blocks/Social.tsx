@@ -1,3 +1,4 @@
+import type { UnitAttrs } from "@/src/components/blocks/unitAttrs.ts";
 import type { SocialPost } from "@/shared/schema.ts";
 import { Discord } from "@/src/components/blocks/Discord.tsx";
 import { Lines } from "@/src/components/blocks/Lines.tsx";
@@ -9,13 +10,13 @@ import styles from "@/src/components/blocks/blocks.module.css";
  * a quoted post, an embedded card or chat, and a profile's tab row. A card with an empty name (an embedded card quoted on
  * its own) has no avatar or name row.
  */
-export function Social({ posts }: { posts: readonly SocialPost[] }) {
+export function Social({ posts, attrs }: { posts: readonly SocialPost[]; attrs?: UnitAttrs }) {
   return (
-    <div className={styles.social}>
+    <div className={styles.social} {...attrs}>
       {posts.map((post, index) => {
         const named = post.name.trim() !== "";
         return (
-          <div className={named ? styles.sp : styles.spBare} key={index}>
+          <div className={named ? styles.sp : styles.spBare} key={index} data-p={index}>
             {post.attribution && <div className={styles.above}>{post.attribution}</div>}
             {post.context && <div className={styles.above}>{post.context}</div>}
             {named && (

@@ -9,7 +9,7 @@
  */
 import { useSyncExternalStore, type ComponentProps, type MouseEvent } from "react";
 import { CHAPTER_ID_PATTERN, SLUG_PATTERN } from "@/shared/schema.ts";
-import { endRestore, saveScroll, scrollRoot } from "@/src/lib/scroll.ts";
+import { endRestore, saveScroll, scrollRoot, setAppScroll } from "@/src/lib/scroll.ts";
 
 export type Route =
   | { page: "library" }
@@ -58,13 +58,43 @@ export function routePath(route: Route): string {
 }
 
 const listeners = new Set<() => void>();
+const leaveListeners = new Set<() => void>();
+/** The path the app last rendered, so a Back/Forward can tell a new page from a hash change on the same one. */
+let shownPath = location.pathname;
 const notify = () => {
+  shownPath = location.pathname;
   for (const listener of listeners) listener();
 };
-addEventListener("popstate", notify);
+const leave = () => {
+  for (const listener of leaveListeners) listener();
+};
+let popChangedPath = false;
+// Registered when the module loads, so it runs before any component's popstate listener.
+addEventListener("popstate", () => {
+  popChangedPath = location.pathname !== shownPath;
+  // The page left is still rendered and scrolled where the reader left it until the listeners re-render.
+  if (popChangedPath) leave();
+  notify();
+});
+
+/** Whether the latest Back/Forward moved to another path, rather than to another hash on the same page. */
+export function lastPopChangedPath(): boolean {
+  return popChangedPath;
+}
+
+/**
+ * Runs `listener` just before the app moves to another path, while the page being left is still rendered and
+ * scrolled where the reader left it: before an in-app navigation changes the address, and before a Back/Forward to
+ * another path re-renders. Hash changes within a page don't count. Returns the unsubscribe.
+ */
+export function onLeavePage(listener: () => void): () => void {
+  leaveListeners.add(listener);
+  return () => leaveListeners.delete(listener);
+}
 
 export function navigate(path: string, replace = false): void {
   if (path === location.pathname) return;
+  leave();
   // A position restore still running belongs to the page being left (saveScroll keeps its target).
   if (replace) {
     endRestore();
@@ -89,8 +119,25 @@ export function usePath(): string {
   );
 }
 
-/** An anchor that navigates in-app on a plain click; modified clicks keep the browser's behaviour. */
-export function Link({ href, onClick, ...rest }: ComponentProps<"a"> & { href: string }) {
+/**
+ * An anchor that navigates in-app on a plain click; modified clicks keep the browser's behaviour.
+ *
+ * `onNavigate` runs on a plain click the link handles itself (after `onClick`, the modifier checks and
+ * cancellation). The link navigates once it answers true, and only if the app is still on the path the click was
+ * made on; false cancels the navigation.
+ */
+export function Link({
+  href,
+  onClick,
+  onNavigate,
+  ...rest
+}: ComponentProps<"a"> & { href: string; onNavigate?: () => boolean | Promise<boolean> }) {
+  // A link to the page already shown does nothing.
+  const go = () => {
+    if (href === location.pathname) return;
+    navigate(href);
+    setAppScroll(scrollRoot(), 0);
+  };
   const handle = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);
     if (
@@ -103,8 +150,14 @@ export function Link({ href, onClick, ...rest }: ComponentProps<"a"> & { href: s
     )
       return;
     event.preventDefault();
-    navigate(href);
-    scrollRoot().scrollTop = 0;
+    if (!onNavigate) {
+      go();
+      return;
+    }
+    const from = location.pathname;
+    void Promise.resolve(onNavigate()).then((proceed) => {
+      if (proceed && location.pathname === from) go();
+    });
   };
   return <a href={href} onClick={handle} {...rest} />;
 }

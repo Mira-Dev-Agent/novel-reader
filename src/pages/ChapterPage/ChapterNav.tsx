@@ -15,17 +15,25 @@ export function ChapterNav({
   next,
   lang,
   top,
+  onNext,
 }: {
   slug: string;
   prev: ChapterEntry | null;
   next: ChapterEntry | null;
   lang: Lang;
   top?: boolean;
+  /** Runs before the Next link navigates; see Link's onNavigate. */
+  onNext?: () => boolean | Promise<boolean>;
 }) {
   const t = strings(lang);
-  const link = (chapter: ChapterEntry | null, cls: string | undefined, word: string) =>
+  const link = (
+    chapter: ChapterEntry | null,
+    cls: string | undefined,
+    word: string,
+    onNavigate?: () => boolean | Promise<boolean>,
+  ) =>
     chapter ? (
-      <Link className={cls} href={`/${slug}/chapters/${chapter.id}`}>
+      <Link className={cls} href={`/${slug}/chapters/${chapter.id}`} {...(onNavigate ? { onNavigate } : {})}>
         <small>{word}</small>
         {chapterLabel(chapter, lang)}
       </Link>
@@ -51,7 +59,7 @@ export function ChapterNav({
         </svg>
         <span className={styles.label}>{t.contents}</span>
       </Link>
-      {link(next, styles.next, t.next)}
+      {link(next, styles.next, t.next, onNext)}
     </nav>
   );
 }

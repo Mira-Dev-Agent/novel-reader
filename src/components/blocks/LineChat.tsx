@@ -1,3 +1,4 @@
+import type { UnitAttrs } from "@/src/components/blocks/unitAttrs.ts";
 import type { Block, Lang } from "@/shared/schema.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { Lines } from "@/src/components/blocks/Lines.tsx";
@@ -10,14 +11,22 @@ import styles from "@/src/components/blocks/blocks.module.css";
  * shows one. Bubble lines go through `Lines`, so inline marks, translation notes and footnote markers work
  * as in any other block.
  */
-export function LineChat({ block, lang }: { block: Extract<Block, { t: "line" }>; lang: Lang }) {
+export function LineChat({
+  block,
+  lang,
+  attrs,
+}: {
+  block: Extract<Block, { t: "line" }>;
+  lang: Lang;
+  attrs?: UnitAttrs;
+}) {
   const t = strings(lang);
   return (
-    <div className={styles.line}>
+    <div className={styles.line} {...attrs}>
       {block.title && <div className={styles.lnHead}>{block.title}</div>}
       <div className={styles.lnBody}>
         {block.items.map((item, index) => (
-          <div className={cx(styles.lnRow, item.side === "out" && styles.lnOut)} key={index}>
+          <div className={cx(styles.lnRow, item.side === "out" && styles.lnOut)} key={index} data-p={index}>
             {item.side === "out" && item.read && <span className={styles.lnRead}>{item.read}</span>}
             <div className={styles.lnBubble}>
               {/* Names the sender for screen readers, which can't see which side a bubble sits on. */}

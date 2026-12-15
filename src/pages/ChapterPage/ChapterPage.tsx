@@ -5,7 +5,9 @@
  * Reading state:
  * - the chapter becomes the novel's current chapter once its text has loaded;
  * - it is marked read when the end of the text is on screen while the page is visible, unless it was
- *   marked unread by hand during this session. Placeholder pages (no text in this language) never mark.
+ *   marked unread by hand during this session. Placeholder pages (no text in this language) never mark;
+ * - the reading position (useReadingPosition.ts): a language switch keeps the unit at the top of the view, and
+ *   the bottom Next link records the chapter as finished.
  */
 import { useEffect, useRef } from "react";
 import { chapterNav } from "@/shared/content.ts";
@@ -14,36 +16,39 @@ import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
-import { scrollFraction } from "@/src/lib/scroll.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { ChapterNav } from "@/src/pages/ChapterPage/ChapterNav.tsx";
-import { ChapterText, type KeptScroll } from "@/src/pages/ChapterPage/ChapterText.tsx";
+import { ChapterText } from "@/src/pages/ChapterPage/ChapterText.tsx";
 import { Missing } from "@/src/pages/ChapterPage/Missing.tsx";
 import styles from "@/src/pages/ChapterPage/ChapterPage.module.css";
 import { Progress } from "@/src/pages/ChapterPage/Progress.tsx";
 import { Toc } from "@/src/pages/ChapterPage/Toc.tsx";
+import type { SwitchAnchor, VisitControls } from "@/src/pages/ChapterPage/useReadingPosition.ts";
 
 export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string }) {
   const view = useView();
   const lang = view.settings.lang;
   const t = strings(lang);
   const nav = chapterNav(novel, id);
-  // Scroll position as a fraction of the page, kept across a language switch. It is tagged with the
-  // chapter and target language so only that chapter's text in that language restores it.
-  const keepFractionRef = useRef<KeptScroll | null>(null);
+  // The unit a language switch keeps in view, carried across the text's remount in the other language and
+  // reused by further switches until the reader moves (useReadingPosition.ts).
+  const anchorRef = useRef<SwitchAnchor | null>(null);
+  const controlsRef = useRef<VisitControls | null>(null);
 
-  // A kept position belongs to one chapter in one language: once the page shows anything else (another
-  // chapter, or the language switched back), it is dropped so a later visit doesn't jump to it. Re-running
-  // this for the same view (as Strict Mode does) keeps it.
+  // An anchor belongs to one chapter: another chapter drops it, so a later visit doesn't jump to it.
   useEffect(() => {
-    if (keepFractionRef.current && keepFractionRef.current.key !== `${novel.slug}/${id}/${lang}`)
-      keepFractionRef.current = null;
-  }, [novel.slug, id, lang]);
+    if (anchorRef.current && anchorRef.current.chapter !== `${novel.slug}/${id}`) anchorRef.current = null;
+  }, [novel.slug, id]);
 
   const switchLang = (next: Lang) => {
-    keepFractionRef.current = { key: `${novel.slug}/${id}/${next}`, fraction: scrollFraction() };
+    const visit = controlsRef.current;
+    visit?.capture();
+    anchorRef.current = visit?.anchor() ?? null;
     store.setSettings({ lang: next });
   };
+
+  // The bottom Next link finishes the chapter before it navigates.
+  const finish = () => controlsRef.current?.finish() ?? true;
 
   useEffect(() => {
     const label = nav ? chapterLabel(nav.chapter, lang) : t.notFound;
@@ -52,6 +57,8 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
 
   return (
     <PageShell
+      ownsScroll
+      scrollKey={`${id}/${lang}`}
       bar={
         <TopBar
           title={nav ? chapterLabel(nav.chapter, lang) : t.contents}
@@ -74,10 +81,11 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
               index={nav.index}
               total={nav.total}
               lang={lang}
-              keepFractionRef={keepFractionRef}
+              anchorRef={anchorRef}
+              controlsRef={controlsRef}
               onSwitch={switchLang}
             />
-            <ChapterNav slug={novel.slug} prev={nav.prev} next={nav.next} lang={lang} />
+            <ChapterNav slug={novel.slug} prev={nav.prev} next={nav.next} lang={lang} onNext={finish} />
           </>
         ) : (
           <Missing>

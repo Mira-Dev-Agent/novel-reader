@@ -10,6 +10,7 @@ export const ICONS = {
   plus: "M12 5v14M5 12h14",
   minus: "M5 12h14",
   download: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14",
+  toTop: "M5 4h14M12 20V9M7 13l5-5 5 5",
 };
 
 export const Icon = ({ d }: { d: string }) => (

@@ -1,3 +1,4 @@
+import type { UnitAttrs } from "@/src/components/blocks/unitAttrs.ts";
 import type { DiscordChat } from "@/shared/schema.ts";
 import { Lines } from "@/src/components/blocks/Lines.tsx";
 import { cx } from "@/src/lib/cx.ts";
@@ -29,14 +30,14 @@ function colourOf(name: string): string | undefined {
  * system lines go through `Lines`/`RichText`, so inline marks, translation notes and footnote markers work
  * as in any other block. Used for the `discord` block and for chats inside forum posts and social posts.
  */
-export function Discord({ chat }: { chat: DiscordChat }) {
+export function Discord({ chat, attrs }: { chat: DiscordChat; attrs?: UnitAttrs }) {
   return (
-    <div className={styles.discord}>
+    <div className={styles.discord} {...attrs}>
       {chat.title && <div className={styles.dcHead}>{chat.title}</div>}
       {chat.items.map((item, index) =>
         item.k === "msg" ? (
           // The colour class sets the colour the avatar and the name both use.
-          <div className={cx(styles.dcMsg, colourOf(item.name))} key={index}>
+          <div className={cx(styles.dcMsg, colourOf(item.name))} key={index} data-p={index}>
             <div className={styles.dcAv} aria-hidden="true">
               {Array.from(item.name.trim())[0] ?? "?"}
             </div>
@@ -48,7 +49,7 @@ export function Discord({ chat }: { chat: DiscordChat }) {
             </div>
           </div>
         ) : (
-          <div className={styles.dcSys} key={index}>
+          <div className={styles.dcSys} key={index} data-p={index}>
             <RichText runs={item.c} />
           </div>
         ),

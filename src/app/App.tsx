@@ -30,6 +30,7 @@ import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { getDenial, useDenied } from "@/src/state/denial.ts";
 import { LibraryContext } from "@/src/state/library.ts";
 import { getSession } from "@/src/state/session.ts";
+import { positions } from "@/src/state/readingPositions.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { Denied } from "@/src/app/Denied.tsx";
 import { Frame } from "@/src/app/Frame.tsx";
@@ -41,11 +42,13 @@ export function App() {
   const view = useView();
   useApplySettings(view.settings);
   useEffect(() => store.start(), []);
+  useEffect(() => positions.start(), []);
   useEffect(() => {
     const session = getSession();
     const stop = session.start();
     const unsubscribe = session.onRenewed(() => {
       void store.wake();
+      void positions.wake();
       // Download jobs only ever run inside the Android app.
       if (downloadsEnabled()) downloads.resumeSessionStops();
     });
