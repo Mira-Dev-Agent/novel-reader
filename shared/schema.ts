@@ -19,11 +19,21 @@ import { z } from "zod";
 export const SCHEMA_VERSION = 1;
 
 /**
- * Newest chapter format this reader understands. Chapter files say 1 unless they use a feature of format 2
- * (see `usesChapterFormat2`), so readers built before format 2 keep reading every chapter that doesn't
- * need it, and report the others as newer content rather than as broken files.
+ * Chapter format 2. Chapter files without paragraph ids (see `CHAPTER_IDS_VERSION`) say 1 unless they use a
+ * feature of format 2 (see `usesChapterFormat2`), so
+ * readers built before format 2 keep reading every chapter that doesn't need it, and report the others as
+ * newer content rather than as broken files.
  */
 export const CHAPTER_VERSION = 2;
+
+/**
+ * Chapter format 3: format 2 plus `ids`, the paragraph identifiers of the chapter's reading units (see
+ * `ChapterIds`). Only a file carrying `ids` needs to say 3.
+ */
+export const CHAPTER_IDS_VERSION = 3;
+
+/** Newest chapter format this reader reads. Files with a higher `schemaVersion` are reported as newer content. */
+export const NEWEST_CHAPTER_VERSION = CHAPTER_IDS_VERSION;
 
 export const LANGS = ["en", "ja"] as const;
 export const Lang = z.enum(LANGS);
@@ -60,6 +70,23 @@ const Text = z.string().min(1).max(20_000);
 const Label = z.string().min(1).max(500);
 /** A paragraph of plain text, such as one paragraph of a synopsis. */
 const Paragraph = z.string().min(1).max(5_000);
+
+/**
+ * Most entries in each block that holds several reading units (see `shared/units.ts`), and most blocks in each
+ * chapter section. Kept as constants so unit addresses can be bounded by the same numbers as the content.
+ */
+export const LIMITS = {
+  chatMsgs: 1_000,
+  discordItems: 1_000,
+  lineItems: 1_000,
+  socialPosts: 50,
+  threadPosts: 2_000,
+  panelLines: 2_000,
+  notes: 200,
+  forewordBlocks: 500,
+  bodyBlocks: 20_000,
+  afterwordBlocks: 500,
+} as const;
 const Localized = z.object({ en: Label, ja: Label }).strict();
 /** A colour as `#rrggbb`. */
 export const Hex = z.string().regex(/^#[0-9a-f]{6}$/i);
@@ -133,7 +160,7 @@ export type DiscordItem = z.infer<typeof DiscordItem>;
  */
 const discordChat = {
   title: Label.optional(),
-  items: z.array(DiscordItem).min(1).max(1_000),
+  items: z.array(DiscordItem).min(1).max(LIMITS.discordItems),
   input: Label.optional(),
 };
 export const DiscordChat = z.object(discordChat).strict();
@@ -271,7 +298,7 @@ export const Block = z.discriminatedUnion("t", [
   /** Scene break. */
   z.object({ t: z.literal("break") }).strict(),
   /** Live-chat messages shown in a chat panel. */
-  z.object({ t: z.literal("chat"), msgs: z.array(ChatMsg).min(1).max(1_000) }).strict(),
+  z.object({ t: z.literal("chat"), msgs: z.array(ChatMsg).min(1).max(LIMITS.chatMsgs) }).strict(),
   /** Stream summary card: title plus label/value statistics (views, likes, dislikes, ...). */
   z
     .object({
@@ -286,7 +313,13 @@ export const Block = z.discriminatedUnion("t", [
   /** Standalone statistics lines, e.g. a subscriber count. */
   z.object({ t: z.literal("stats"), lines: z.array(Rich).min(1).max(20) }).strict(),
   /** Forum thread with numbered posts. */
-  z.object({ t: z.literal("thread"), title: Rich, posts: z.array(ThreadPost).min(1).max(2_000) }).strict(),
+  z
+    .object({
+      t: z.literal("thread"),
+      title: Rich,
+      posts: z.array(ThreadPost).min(1).max(LIMITS.threadPosts),
+    })
+    .strict(),
   /**
    * A Discord-style channel or direct-message chat: an optional channel header as written, the messages
    * and system lines, and an optional input-bar placeholder.
@@ -300,12 +333,12 @@ export const Block = z.discriminatedUnion("t", [
     .object({
       t: z.literal("line"),
       title: Label.optional(),
-      items: z.array(LineItem).min(1).max(1_000),
+      items: z.array(LineItem).min(1).max(LIMITS.lineItems),
       bar: z.literal(true).optional(),
     })
     .strict(),
   /** Social-media posts outside a forum thread. */
-  z.object({ t: z.literal("social"), posts: z.array(SocialPost).min(1).max(50) }).strict(),
+  z.object({ t: z.literal("social"), posts: z.array(SocialPost).min(1).max(LIMITS.socialPosts) }).strict(),
   /** The author's footnotes; `n` matches the `fn` markers in the text. */
   z
     .object({
@@ -313,7 +346,7 @@ export const Block = z.discriminatedUnion("t", [
       items: z
         .array(z.object({ n: z.int().min(1).max(999).optional(), c: Rich }).strict())
         .min(1)
-        .max(200),
+        .max(LIMITS.notes),
     })
     .strict(),
   /**
@@ -326,7 +359,7 @@ export const Block = z.discriminatedUnion("t", [
       bg: Hex,
       fg: Hex.optional(),
       title: Rich.optional(),
-      lines: z.array(PanelLine).max(2_000),
+      lines: z.array(PanelLine).max(LIMITS.panelLines),
     })
     .strict(),
   /** The author's reader poll. */
@@ -394,22 +427,65 @@ export const TlNote = z
 export type TlNote = z.infer<typeof TlNote>;
 
 // ---------------------------------------------------------------------------------------------------------
+// Paragraph identifiers
+
+/**
+ * A paragraph identifier. The upload tool assigns them; readers only compare them for equality, so any short
+ * lower-case alphanumeric string is accepted.
+ */
+export const ParaId = z.string().regex(/^[0-9a-z]{1,32}$/);
+
+/** Most reading units one section's `ids` list may describe. Far above any real chapter; bounds the work. */
+export const MAX_SECTION_UNITS = 50_000;
+/** Most Japanese identifiers one English unit may list. */
+export const MAX_UNIT_REFS = 1_000;
+
+const OwnIds = z.array(ParaId).max(MAX_SECTION_UNITS);
+const RefIds = z.array(z.array(ParaId).max(MAX_UNIT_REFS)).max(MAX_SECTION_UNITS);
+
+/**
+ * Paragraph identifiers of a chapter's reading units, one entry per unit of each section in the order
+ * `unitsOf` (`shared/units.ts`) lists them.
+ * - A Japanese file gives each unit its own identifier.
+ * - An English file gives each unit the identifiers of the Japanese units it translates, in reading order: one
+ *   for a 1:1 match, several when it merges Japanese paragraphs, the same one on each unit a Japanese paragraph
+ *   was split into, and none for a unit without a counterpart.
+ * The two shapes are told apart by their entries (strings or lists); every section of one file uses the same shape.
+ */
+export const ChapterIds = z.union([
+  z.object({ foreword: OwnIds.optional(), body: OwnIds, afterword: OwnIds.optional() }).strict(),
+  z.object({ foreword: RefIds.optional(), body: RefIds, afterword: RefIds.optional() }).strict(),
+]);
+export type ChapterIds = z.infer<typeof ChapterIds>;
+
+// ---------------------------------------------------------------------------------------------------------
 // Files
 
 /**
  * One chapter in one language. The heading and navigation come from the manifest, so the file holds only
  * the text: the author's optional foreword, the story, the optional afterword (which may hold a poll),
- * and the translator's notes referenced by `tl` runs.
+ * the translator's notes referenced by `tl` runs, and optionally the paragraph identifiers of its units.
  */
 export const ChapterFile = z
   .object({
-    schemaVersion: z.union([z.literal(SCHEMA_VERSION), z.literal(CHAPTER_VERSION)]),
-    foreword: z.array(Block).max(500).optional(),
-    body: z.array(Block).max(20_000),
-    afterword: z.array(Block).max(500).optional(),
+    schemaVersion: z.union([
+      z.literal(SCHEMA_VERSION),
+      z.literal(CHAPTER_VERSION),
+      z.literal(CHAPTER_IDS_VERSION),
+    ]),
+    foreword: z.array(Block).max(LIMITS.forewordBlocks).optional(),
+    body: z.array(Block).max(LIMITS.bodyBlocks),
+    afterword: z.array(Block).max(LIMITS.afterwordBlocks).optional(),
     tlNotes: z.array(TlNote).max(999),
+    ids: ChapterIds.optional(),
   })
   .strict()
+  // Readers built before format 3 refuse the `ids` key, so a file carrying it must say 3 to be reported to them as
+  // newer content rather than as a broken file.
+  .refine((chapter) => chapter.ids === undefined || chapter.schemaVersion === CHAPTER_IDS_VERSION, {
+    message: "has paragraph ids but says a schemaVersion below 3",
+    path: ["schemaVersion"],
+  })
   // A format-1 file must stay readable by readers built before format 2, so it may not use its features.
   .refine(
     (chapter) =>

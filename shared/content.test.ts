@@ -12,7 +12,10 @@ import {
   parseManifest,
 } from "@/shared/content.ts";
 import {
+  CHAPTER_IDS_VERSION,
   CHAPTER_VERSION,
+  MAX_SECTION_UNITS,
+  NEWEST_CHAPTER_VERSION,
   SCHEMA_VERSION,
   usesChapterFormat2,
   type Block,
@@ -227,11 +230,87 @@ describe("parseChapter", () => {
     expect(!old.ok && old.errors.join()).toContain("uses chapter format 2 features");
     // A format 2 file without any format 2 feature is still valid.
     expect(parseChapter({ ...chapter, schemaVersion: CHAPTER_VERSION }).ok).toBe(true);
-    const newer = parseChapter({ ...chapter, schemaVersion: CHAPTER_VERSION + 1 });
+    const newer = parseChapter({ ...chapter, schemaVersion: NEWEST_CHAPTER_VERSION + 1 });
     expect(!newer.ok && newer.newer).toBe(true);
     // Manifests and the library stay at format 1: 2 is newer for them.
     const manifest2 = parseManifest({ ...manifest, schemaVersion: CHAPTER_VERSION });
     expect(!manifest2.ok && manifest2.newer).toBe(true);
+  });
+
+  describe("paragraph ids (format 3)", () => {
+    // The sample's body has 7 reading units (date, paragraph, one post, one footnote, two chat messages, one
+    // panel line; the break is none) and its afterword 1 (the poll).
+    const own = { body: ["a1", "a2", "a3", "a4", "a5", "a6", "a7"], afterword: ["b1"] };
+    const refs = { body: [["a1"], ["a2", "a3"], ["a3"], [], ["a5"], ["a6"], ["a7"]], afterword: [["b1"]] };
+    const v3 = { ...chapter, schemaVersion: CHAPTER_IDS_VERSION };
+
+    it("accepts a Japanese file's own ids and an English file's lists", () => {
+      expect(parseChapter({ ...v3, ids: own }).ok).toBe(true);
+      expect(parseChapter({ ...v3, ids: refs }).ok).toBe(true);
+      // Format 3 without ids is valid too; a section with no units has an empty list.
+      expect(parseChapter(v3).ok).toBe(true);
+      const emptyForeword = { ...v3, foreword: [{ t: "break" }], ids: { ...own, foreword: [] } };
+      expect(parseChapter(emptyForeword).ok).toBe(true);
+    });
+
+    it("requires format 3 for a file with ids", () => {
+      for (const schemaVersion of [SCHEMA_VERSION, CHAPTER_VERSION]) {
+        const result = parseChapter({ ...chapter, schemaVersion, ids: own });
+        expect(!result.ok && result.errors.join()).toContain(
+          "has paragraph ids but says a schemaVersion below 3",
+        );
+      }
+    });
+
+    it("needs one entry per reading unit, and a list exactly for each section the chapter has", () => {
+      const short = parseChapter({ ...v3, ids: { ...own, body: own.body.slice(0, 6) } });
+      expect(!short.ok && short.errors).toContain("ids.body: 6 entries for 7 reading units");
+      const noAfterword = parseChapter({ ...v3, ids: { body: own.body } });
+      expect(!noAfterword.ok && noAfterword.errors).toContain("ids.afterword: missing");
+      const extra = parseChapter({ ...v3, ids: { ...own, foreword: ["c1"] } });
+      expect(!extra.ok && extra.errors).toContain("ids.foreword: the chapter has no foreword");
+    });
+
+    it("rejects a repeated own id, and an English unit listing an id twice", () => {
+      const repeated = parseChapter({ ...v3, ids: { ...own, afterword: ["a1"] } });
+      expect(!repeated.ok && repeated.errors).toContain("paragraph id a1 is used twice");
+      const twice = parseChapter({ ...v3, ids: { ...refs, afterword: [["b1", "b1"]] } });
+      expect(!twice.ok && twice.errors).toContain("ids.afterword.0: lists an id twice");
+      // The same Japanese id on several English units is a split paragraph, not an error.
+      expect(parseChapter({ ...v3, ids: { ...refs, afterword: [["a3"]] } }).ok).toBe(true);
+    });
+
+    it("reports very long broken id lists without throwing, in at most 20 messages", () => {
+      const twice = Array.from({ length: MAX_SECTION_UNITS }, () => ["a", "a"]);
+      const broken = {
+        ...v3,
+        foreword: [],
+        body: [],
+        afterword: [],
+        tlNotes: [],
+        ids: { foreword: twice, body: twice, afterword: twice },
+      };
+      const first = `ids.foreword: ${String(MAX_SECTION_UNITS)} entries for 0 reading units`;
+      const result = parseChapter(broken);
+      expect(result.ok).toBe(false);
+      expect(!result.ok && result.errors.length).toBeLessThanOrEqual(20);
+      expect(!result.ok && result.errors[0]).toBe(first);
+      const repeated = Array.from({ length: MAX_SECTION_UNITS }, (_, index) => `x${String(index % 1_000)}`);
+      const many = parseChapter({
+        ...broken,
+        ids: { foreword: repeated, body: repeated, afterword: repeated },
+      });
+      expect(!many.ok && many.errors.length).toBeLessThanOrEqual(20);
+      expect(!many.ok && many.errors[0]).toBe(first);
+    });
+
+    it("rejects mixed shapes and malformed ids", () => {
+      const mixed = { body: own.body, afterword: [["b1"]] };
+      expect(parseChapter({ ...v3, ids: mixed }).ok).toBe(false);
+      for (const bad of ["A1", "a-1", "", "a".repeat(33)])
+        expect(parseChapter({ ...v3, ids: { ...own, afterword: [bad] } }).ok).toBe(false);
+      expect(parseChapter({ ...v3, ids: { ...own, extra: [] } }).ok).toBe(false);
+    });
   });
 
   it("rejects blank post names and a bare post's handle or button", () => {
@@ -461,7 +540,7 @@ describe("review fixes", () => {
   });
 
   it.each([
-    ["chapter", parseChapter, CHAPTER_VERSION],
+    ["chapter", parseChapter, NEWEST_CHAPTER_VERSION],
     ["manifest", parseManifest, SCHEMA_VERSION],
     ["library", parseLibrary, SCHEMA_VERSION],
   ] as const)("reports a newer %s format even when the shape is incompatible", (_name, parse, newest) => {
