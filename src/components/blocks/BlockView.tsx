@@ -4,6 +4,8 @@ import type { AlignedLine, Block, Lang, PanelLine, Rich } from "@/shared/schema.
 import { strings } from "@/src/lib/i18n.ts";
 import { cx } from "@/src/lib/cx.ts";
 import styles from "@/src/components/blocks/blocks.module.css";
+import { unitAttrs, type UnitAttrs } from "@/src/components/blocks/unitAttrs.ts";
+import type { Section } from "@/shared/units.ts";
 import { AsciiArt } from "@/src/components/blocks/AsciiArt.tsx";
 import { ChatMessage } from "@/src/components/blocks/Chat.tsx";
 import { Discord } from "@/src/components/blocks/Discord.tsx";
@@ -39,16 +41,17 @@ const ALIGNS: Readonly<Record<AlignedLine["align"], string>> = {
  */
 function PanelLines({ lines }: { lines: readonly PanelLine[] }) {
   const plain = lines.filter((line): line is Rich => Array.isArray(line));
+  // One text flow: its lines have no elements of their own, so a position in it is found at the panel.
   if (plain.length === lines.length) return <Lines lines={plain} />;
   return (
     <>
       {lines.map((line, index) =>
         Array.isArray(line) ? (
-          <div key={index}>
+          <div key={index} data-p={index}>
             <RichText runs={line} />
           </div>
         ) : (
-          <div className={ALIGNS[line.align]} key={index}>
+          <div className={ALIGNS[line.align]} key={index} data-p={index}>
             <RichText runs={line.c} />
           </div>
         ),
@@ -57,20 +60,33 @@ function PanelLines({ lines }: { lines: readonly PanelLine[] }) {
   );
 }
 
-/** One content block. Leaf pieces never render a BlockView, so the imports stay acyclic. */
-export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
+/**
+ * One content block. Leaf pieces never render a BlockView, so the imports stay acyclic. With `unit`, the block's
+ * root element carries its section and index (`data-s`, `data-b`) and each entry that is a reading unit of its own
+ * carries its index (`data-p`); scene breaks, which are no unit, carry nothing.
+ */
+export function BlockView({
+  block,
+  lang,
+  unit,
+}: {
+  block: Block;
+  lang: Lang;
+  unit?: { section: Section; block: number };
+}) {
   const t = strings(lang);
   const footnotes = useContext(FootnoteContext);
+  const a: UnitAttrs = unitAttrs(unit);
   switch (block.t) {
     case "p":
       return (
-        <p className={block.style && PARAGRAPH_STYLES[block.style]}>
+        <p className={block.style && PARAGRAPH_STYLES[block.style]} {...a}>
           <RichText runs={block.c} />
         </p>
       );
     case "date":
       return (
-        <p className={styles.date}>
+        <p className={styles.date} {...a}>
           <RichText runs={block.c} />
         </p>
       );
@@ -82,17 +98,17 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
       );
     case "chat":
       return (
-        <div className={styles.chat}>
+        <div className={styles.chat} {...a}>
           <div className={styles.label}>{t.liveChat}</div>
           {block.msgs.map((msg, index) => (
-            <ChatMessage key={index} msg={msg} />
+            <ChatMessage key={index} msg={msg} part={index} />
           ))}
         </div>
       );
     case "stream": {
       const total = (block.likes ?? 0) + (block.dislikes ?? 0);
       return (
-        <div className={styles.stream}>
+        <div className={styles.stream} {...a}>
           <div className={styles.thumb}>
             <RichText runs={block.title} />
           </div>
@@ -115,18 +131,18 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
     }
     case "stats":
       return (
-        <div className={styles.statline}>
+        <div className={styles.statline} {...a}>
           <Lines lines={block.lines} />
         </div>
       );
     case "thread":
       return (
-        <div className={styles.thread}>
+        <div className={styles.thread} {...a}>
           <h3>
             <RichText runs={block.title} />
           </h3>
           {block.posts.map((post, index) => (
-            <div className={cx(styles.post, post.mark && POST_MARKS[post.mark])} key={index}>
+            <div className={cx(styles.post, post.mark && POST_MARKS[post.mark])} key={index} data-p={index}>
               <div className={styles.ph}>
                 <span className={styles.no}>{post.no}</span>
                 <span className={styles.nm}>{post.name}</span>
@@ -155,20 +171,20 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
         </div>
       );
     case "social":
-      return <Social posts={block.posts} />;
+      return <Social posts={block.posts} attrs={a} />;
     case "discord":
-      return <Discord chat={block} />;
+      return <Discord chat={block} attrs={a} />;
     case "line":
-      return <LineChat block={block} lang={lang} />;
+      return <LineChat block={block} lang={lang} attrs={a} />;
     case "notes":
       return (
-        <div className={styles.notes}>
+        <div className={styles.notes} {...a}>
           {block.items.map((item, index) => {
             const n = item.n;
             // The first entry for a number is the target of its markers, and links back to the first one.
             const first = n !== undefined && footnotes.first.has(item);
             return (
-              <div key={index} id={first ? `fn-${String(n)}` : undefined}>
+              <div key={index} id={first ? `fn-${String(n)}` : undefined} data-p={index}>
                 {n !== undefined && <b>{n}</b>}
                 <span>
                   <RichText runs={item.c} />
@@ -186,7 +202,7 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
     case "panel": {
       const style = { "--panel-bg": block.bg, "--panel-fg": block.fg } as CSSProperties;
       return (
-        <div className={styles.panel} style={style}>
+        <div className={styles.panel} style={style} {...a}>
           {block.title && (
             <div className={styles.panelTitle}>
               <RichText runs={block.title} />
@@ -202,7 +218,7 @@ export function BlockView({ block, lang }: { block: Block; lang: Lang }) {
     }
     case "poll":
       return (
-        <div className={styles.poll}>
+        <div className={styles.poll} {...a}>
           <h4>
             <RichText runs={block.title} />
           </h4>

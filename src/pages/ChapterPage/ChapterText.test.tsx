@@ -39,7 +39,8 @@ const view = (chapter: ChapterEntry) => (
     index={0}
     total={1}
     lang="en"
-    keepFractionRef={{ current: null }}
+    anchorRef={{ current: null }}
+    controlsRef={{ current: null }}
     onSwitch={() => undefined}
   />
 );
@@ -76,7 +77,8 @@ const withNext = (chapter: ChapterEntry, after: ChapterEntry | null, lang: "en" 
     index={0}
     total={2}
     lang={lang}
-    keepFractionRef={{ current: null }}
+    anchorRef={{ current: null }}
+    controlsRef={{ current: null }}
     onSwitch={() => undefined}
   />
 );
