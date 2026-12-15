@@ -844,3 +844,130 @@ describe("per-person reading state", () => {
     expect((await call("/api/state", { version: "0.0.1" })).status).toBe(200);
   });
 });
+
+describe("positions API", () => {
+  const SCOPE = "x-sync-scope";
+  const event = (over: Record<string, unknown> = {}) => ({
+    chapter: "011-8",
+    position: { lang: "en", contentRev: "r1", section: "body", block: 3, key: "k3x9a01mq2" },
+    savedAt: Date.now() - 1000,
+    eventId: "event-0001",
+    ...over,
+  });
+  const put = (body: unknown, init: Parameters<typeof call>[1] = {}) =>
+    call("/api/positions/some-novel", {
+      method: "PUT",
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+      ...init,
+    });
+  const slot = async (init: Parameters<typeof call>[1] = {}) => {
+    const res = await call("/api/positions/some-novel", init);
+    expect(res.status).toBe(200);
+    return (await res.json<{ winner: unknown }>()).winner;
+  };
+
+  it("answers an empty slot with a null winner", async () => {
+    const res = await call("/api/positions/some-novel");
+    expect(res.status).toBe(200);
+    expect(res.headers.get(SCOPE)).toBe("owner");
+    expect(await res.json()).toEqual({ winner: null });
+  });
+
+  it("keeps one slot per novel: the higher event wins whatever its chapter", async () => {
+    const first = event();
+    expect(await (await put(first)).json()).toEqual({
+      eventId: "event-0001",
+      result: "accepted",
+      winner: first,
+    });
+    const later = event({
+      chapter: "012-9",
+      position: { top: true },
+      savedAt: first.savedAt + 10,
+      eventId: "event-0002",
+    });
+    expect(await (await put(later)).json()).toMatchObject({ result: "accepted", winner: later });
+    const older = event({ savedAt: first.savedAt - 10, eventId: "event-0003" });
+    expect(await (await put(older)).json()).toEqual({
+      eventId: "event-0003",
+      result: "superseded",
+      winner: later,
+    });
+    expect(await slot()).toEqual(later);
+    // Another novel's slot is separate.
+    expect(await (await call("/api/positions/other-novel")).json()).toEqual({ winner: null });
+  });
+
+  it("lets a finish win a tie on time, and recognises a retry of the winner", async () => {
+    const save = event();
+    await put(save);
+    const finish = event({ position: null, eventId: "event-0000" });
+    expect(await (await put(finish)).json()).toMatchObject({ result: "accepted", winner: finish });
+    expect(await (await put(finish)).json()).toMatchObject({ result: "duplicate", winner: finish });
+    // A retry of the replaced save loses again instead of coming back.
+    expect(await (await put(save)).json()).toMatchObject({ result: "superseded", winner: finish });
+    expect(await slot()).toEqual(finish);
+  });
+
+  it("refuses an event dated more than five minutes ahead, with the server time", async () => {
+    const stored = event();
+    await put(stored);
+    const before = Date.now();
+    const ahead = event({ savedAt: before + 6 * 60 * 1000, eventId: "event-0009" });
+    const answer = await (await put(ahead)).json<{ result: string; serverTime: number; winner: unknown }>();
+    expect(answer).toMatchObject({ eventId: "event-0009", result: "clock", winner: stored });
+    expect(answer.serverTime).toBeGreaterThanOrEqual(before);
+    expect(await slot()).toEqual(stored);
+    // Within the allowance it is accepted.
+    const near = event({ savedAt: Date.now() + 60 * 1000, eventId: "event-0010" });
+    expect(await (await put(near)).json()).toMatchObject({ result: "accepted" });
+  });
+
+  it("validates events and requests like the state API", async () => {
+    expect((await put(event({ eventId: "short" }))).status).toBe(422);
+    expect((await put(event({ position: { lang: "en", section: "body", block: -1 } }))).status).toBe(422);
+    expect((await put({ ...event(), extra: 1 })).status).toBe(422);
+    // The largest event the field limits allow fits the size bound.
+    const largest = event({
+      chapter: "a".repeat(64),
+      position: {
+        lang: "en",
+        contentRev: "r".repeat(128),
+        section: "afterword",
+        block: 1999,
+        part: 1999,
+        key: "k".repeat(32),
+      },
+      eventId: "e".repeat(64),
+    });
+    expect((await put(largest)).status).toBe(200);
+    expect((await put(event(), { headers: { "content-type": "text/plain" } })).status).toBe(415);
+    expect((await call("/api/positions/some-novel", { method: "POST", body: "{}" })).status).toBe(405);
+    expect((await call("/api/positions/Bad_Slug")).status).toBe(404);
+    expect((await call("/api/positions")).status).toBe(404);
+    expect((await call("/api/positions/some-novel/extra")).status).toBe(404);
+  });
+
+  it("applies the account checks: scope and app version", async () => {
+    const wrong = await call("/api/positions/some-novel", { scope: "p-0123" });
+    expect(wrong.status).toBe(409);
+    expect(wrong.headers.get(SCOPE)).toBe("owner");
+    expect((await put(event(), { scope: null })).status).toBe(409);
+    expect((await call("/api/positions/some-novel", { version: "1.8" })).status).toBe(426);
+    expect((await call("/api/positions/some-novel", { claims: null })).status).toBe(401);
+  });
+
+  it("keeps each account's slots apart and leaves the reading state untouched", async () => {
+    await call("/api/state/novels/some-novel/current", {
+      method: "PUT",
+      body: JSON.stringify({ mutationId: "mutation-cur1", chapter: "001-prologue" }),
+    });
+    await put(event());
+    const mira = { ...goodClaims(), email: "mira@example.test" };
+    const miraScope = (await call("/api/me", { claims: mira })).headers.get(SCOPE) ?? "";
+    expect(await slot({ claims: mira, scope: miraScope })).toBeNull();
+    const state = await (await call("/api/state")).json<{ current: unknown[] }>();
+    expect(state.current).toMatchObject([{ slug: "some-novel", chapter: "001-prologue" }]);
+  });
+});

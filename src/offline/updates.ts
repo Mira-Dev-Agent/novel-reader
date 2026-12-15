@@ -43,14 +43,17 @@ function setReady(): void {
   if (forced) startUpdate(true);
 }
 
-let unsaved: () => boolean = () => false;
+/** Checks for changes that exist only in this page, by the name of the store that registered each. */
+const unsavedChecks = new Map<string, () => boolean>();
+const unsaved = () => [...unsavedChecks.values()].some((check) => check());
 
 /**
- * Registers the check for changes that exist only in this page. Reloads that `requireUpdate` starts wait while
- * it returns true (the next refusal asks again); the reader's own Reload doesn't.
+ * Registers a store's check for changes that exist only in this page. Reloads that `requireUpdate` starts wait while
+ * any registered check returns true (the next refusal asks again); the reader's own Reload doesn't. A later call with
+ * the same `name` replaces that store's check; other stores' checks stay.
  */
-export function holdForcedReloadWhile(check: () => boolean): void {
-  unsaved = check;
+export function holdForcedReloadWhile(check: () => boolean, name = "sync"): void {
+  unsavedChecks.set(name, check);
 }
 
 /** Reloads, unless a forced reload would lose unsaved changes; true when it reloaded. */
