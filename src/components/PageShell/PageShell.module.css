@@ -5,14 +5,9 @@
   height: 100vh;
   height: 100dvh;
 }
-/* The content area's box: takes the rest of the column and positions the back-to-top button. */
-.area {
+.scroll {
   flex: 1;
   min-height: 0;
-  position: relative;
-}
-.scroll {
-  height: 100%;
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }

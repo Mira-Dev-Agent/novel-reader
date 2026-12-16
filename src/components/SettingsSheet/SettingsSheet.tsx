@@ -6,6 +6,7 @@ import { APP_VERSION } from "@/src/lib/version.ts";
 import { claimSettingsSheetOpen } from "@/src/state/settingsSheet.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { Segmented } from "@/src/components/Segmented/Segmented.tsx";
+import { Diagnostics } from "@/src/components/SettingsSheet/Diagnostics.tsx";
 import { AppRow } from "@/src/components/SettingsSheet/AppRow.tsx";
 import styles from "@/src/components/SettingsSheet/SettingsSheet.module.css";
 
@@ -116,6 +117,7 @@ export function SettingsSheet({
         />
       </div>
       <AppRow open={open} t={t} />
+      {open && <Diagnostics t={t} />}
       <p className={styles.version}>{t.version(APP_VERSION)}</p>
     </div>
   );

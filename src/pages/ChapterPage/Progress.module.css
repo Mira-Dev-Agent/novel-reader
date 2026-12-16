@@ -8,6 +8,7 @@
 .progress span {
   display: block;
   height: 100%;
-  width: 0;
+  transform-origin: left;
+  transform: scaleX(0);
   background: var(--accent);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { usePath } from "@/src/lib/router.tsx";
@@ -157,6 +157,23 @@ export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null
   useEffect(() => {
     track.current.quiet?.();
   }, [path]);
+
+  // Follow the content edge as notices or the bar resize. Only measure while visible.
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    const control = button.current;
+    if (!shown || !el || !control) return;
+    const place = () => {
+      control.style.top = String(el.getBoundingClientRect().top + 12) + "px";
+    };
+    place();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(place);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+    };
+  }, [shown, scroller]);
 
   const toTop = () => {
     const el = scroller.current;
