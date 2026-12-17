@@ -1,70 +1,230 @@
-/** Local timing and layout evidence. Never collect URLs, account data or article contents. */
+/** Device-local events. Only callers' fixed labels and validated metadata enter storage. */
 import { z } from "zod";
 
 const KEY = "reader-diagnostics";
-const LIMIT = 500;
-const LIFETIME = 15 * 60_000;
-const entry = z.object({ at: z.number(), message: z.string().max(512) });
+const LIMIT = 1500;
+const MAX_BYTES = 256 * 1024;
+const entry = z.object({
+  at: z.number().int().min(0).max(8640000000000000),
+  level: z.enum(["info", "warn", "error"]),
+  area: z.enum([
+    "download",
+    "content",
+    "offline-db",
+    "positions",
+    "session",
+    "router",
+    "updates",
+    "render",
+    "app",
+  ]),
+  message: z.string().max(512),
+});
 type Entry = z.infer<typeof entry>;
+type Line = { value: Entry; json: string; bytes: number };
+const encoder = new TextEncoder();
+let entries: Line[] | undefined;
+let bytes = 2;
+let pending: ReturnType<typeof setTimeout> | undefined;
+let urgent = false;
 
-function restore(): Entry[] {
-  try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) return z.array(entry).max(LIMIT).parse(JSON.parse(raw));
-  } catch {
-    // Storage can be blocked or contain an incompatible log.
+// Count encoded bytes once per line, including the separator between neighbours.
+function append(lines: Line[], value: Entry) {
+  const json = JSON.stringify(value);
+  const size = encoder.encode(json).length;
+  bytes += size + Number(lines.length > 0);
+  lines.push({ value, json, bytes: size });
+  while (lines.length > LIMIT || bytes > MAX_BYTES) {
+    const oldest = lines.shift();
+    if (!oldest) break;
+    bytes -= oldest.bytes + Number(lines.length > 0);
   }
-  return [];
 }
 
-let entries: Entry[] | undefined;
-let pending: ReturnType<typeof setTimeout> | undefined;
-
 function recent() {
-  entries ??= restore();
-  const cutoff = Date.now() - LIFETIME;
-  while (entries[0] && entries[0].at < cutoff) entries.shift();
+  if (entries) return entries;
+  entries = [];
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (raw && raw.length <= MAX_BYTES)
+      for (const item of z.array(entry).max(LIMIT).parse(JSON.parse(raw))) append(entries, item);
+  } catch {
+    // Storage may be unavailable or contain a previous format.
+  }
   return entries;
 }
 
-// Batch serialization and synchronous storage writes outside scroll handlers.
-function flush() {
+export function flush() {
   clearTimeout(pending);
   pending = undefined;
+  urgent = false;
   try {
-    const log = recent();
-    if (log.length) localStorage.setItem(KEY, JSON.stringify(log));
+    const lines = recent();
+    if (lines.length) localStorage.setItem(KEY, "[" + lines.map((line) => line.json).join(",") + "]");
     else localStorage.removeItem(KEY);
   } catch {
-    // Keep the in-memory copy usable even without storage space.
+    // Keep the memory copy usable even at quota.
   }
 }
 
+// Exceptions can contain response bodies and console arguments may include credentials.
+// Keep only conventional exception classes, never arbitrary messages, stacks or objects.
+export function errorName(error: unknown) {
+  try {
+    if (error instanceof Error || error instanceof DOMException) {
+      const name = error.name;
+      if (/^[A-Za-z]{0,48}Error$/.test(name)) return name;
+    }
+  } catch {
+    // A rejection can even be a revoked proxy.
+  }
+  return "unknown";
+}
+
+type Details = Partial<
+  Record<
+    | "slug"
+    | "id"
+    | "lang"
+    | "rev"
+    | "status"
+    | "ms"
+    | "size"
+    | "requested"
+    | "wanted"
+    | "busy"
+    | "scope"
+    | "epoch"
+    | "current"
+    | "total"
+    | "done"
+    | "failed"
+    | "updated"
+    | "concurrency"
+    | "reason"
+    | "error"
+    | "source"
+    | "key"
+    | "kind"
+    | "path"
+    | "reader"
+    | "android"
+    | "document"
+    | "count"
+    | "version"
+    | "line"
+    | "column",
+    string | number | undefined
+  >
+>;
+
+export function safeDetail(value: string | number) {
+  return typeof value === "number"
+    ? String(value)
+    : /^[a-zA-Z0-9_./-]{1,180}$/.test(value)
+      ? value
+      : "[redacted]";
+}
+
+/** Event labels are fixed strings. Pass dynamic identifiers only in details. */
+export function log(
+  area: Entry["area"],
+  event: string,
+  details: Details = {},
+  level: Entry["level"] = "info",
+  terminal = false,
+) {
+  const fields = Object.entries(details).flatMap(([key, value]) =>
+    value === undefined ? [] : [key + "=" + safeDetail(value)],
+  );
+  const message = [event, ...fields].join(" ").slice(0, 512);
+  append(recent(), { at: Date.now(), area, level, message });
+  // Non-document callers have no page storage to persist to. Keep their in-memory log timer-free.
+  if (typeof window === "undefined") return;
+  // Coalesce simultaneous failures outside the transaction or event handler.
+  if ((terminal || level !== "info") && !urgent) {
+    clearTimeout(pending);
+    urgent = true;
+    pending = setTimeout(flush, 0);
+  } else pending ??= setTimeout(flush, 2000);
+}
+
 function record(message: string) {
-  const log = recent();
-  if (log.length >= LIMIT) log.shift();
-  log.push({ at: Date.now(), message });
-  pending ??= setTimeout(flush, 2000);
+  log("render", message);
 }
 
 export function clearDiagnostics() {
   entries = [];
+  bytes = 2;
   flush();
 }
 
+export function snapshot() {
+  const lines = recent().slice().reverse();
+  const format = (line: Line) => {
+    const { at, level, area, message } = line.value;
+    return new Date(at).toISOString() + " [" + level + "] [" + area + "] " + message;
+  };
+  return {
+    count: lines.length,
+    bytes,
+    all: lines.map(format).join("\n"),
+    problems: lines
+      .filter((line) => line.value.level !== "info")
+      .map(format)
+      .join("\n"),
+  };
+}
 export function diagnosticLog() {
-  const clock = new Intl.DateTimeFormat(undefined, {
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    fractionalSecondDigits: 3,
-    hourCycle: "h23",
-  });
-  return recent()
-    .slice()
-    .reverse()
-    .map(({ at, message }) => clock.format(at) + " " + message)
-    .join("\n");
+  return snapshot().all;
+}
+
+// The startup entry can roll off during a large download. Keep its metadata outside the ring too.
+let header = "";
+export function exportLog(text = diagnosticLog()) {
+  return header + " exported=" + new Date().toISOString() + " newest-first\n" + text;
+}
+
+/** Installed once by the document entry point, independent of page mounts. */
+export function installDiagnostics(reader: string, android?: string) {
+  const id = Math.random().toString(36).slice(2, 12);
+  header =
+    "reader=" + safeDetail(reader) + " android=" + safeDetail(android ?? "unknown") + " document=" + id;
+  log("app", "startup", { reader, android, document: id });
+  const onError = (event: ErrorEvent) => {
+    log(
+      "app",
+      "uncaught",
+      { error: errorName(event.error), line: event.lineno, column: event.colno },
+      "error",
+    );
+  };
+  const rejection = (event: PromiseRejectionEvent) => {
+    log("app", "unhandled rejection", { error: errorName(event.reason) }, "error");
+  };
+  const hidden = () => {
+    if (document.hidden) flush();
+  };
+  const { warn, error } = console;
+  for (const level of ["warn", "error"] as const) {
+    const original = console[level].bind(console);
+    console[level] = (...args: unknown[]) => {
+      original(...args);
+      log("app", "console." + level, { error: errorName(args[1] ?? args[0]) }, level);
+    };
+  }
+  window.addEventListener("error", onError);
+  window.addEventListener("unhandledrejection", rejection);
+  window.addEventListener("pagehide", flush);
+  document.addEventListener("visibilitychange", hidden);
+  return () => {
+    console.warn = warn;
+    console.error = error;
+    window.removeEventListener("error", onError);
+    window.removeEventListener("unhandledrejection", rejection);
+    window.removeEventListener("pagehide", flush);
+    document.removeEventListener("visibilitychange", hidden);
+  };
 }
 
 export function recordFinder(ms: number) {

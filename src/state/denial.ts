@@ -1,3 +1,4 @@
+import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
  * The sticky "this account is refused" flag. When the Worker refuses the signed-in account (its owner denial:
  * a 403 whose body is `{ "error": "forbidden" }`), the app stops showing anything, downloaded copies
@@ -211,6 +212,7 @@ export class Denial {
    * must not wait on the database don't await it.
    */
   reportDenied(observation: string = this.nextObservation()): Promise<void> {
+    log("session", "denied", {}, "warn");
     const done = this.heard(observation);
     this.post(observation);
     return done;
@@ -282,6 +284,7 @@ export class Denial {
         return isConfirmation(await response.json()) ? "ok" : "failed";
       });
     } catch (error) {
+      log("session", "probe failure", { error: errorName(error) }, "warn");
       if (isNetworkFailure(error) || error instanceof DeadlineError) {
         reportConnection("offline");
         return "offline";
@@ -290,6 +293,7 @@ export class Denial {
       reportConnection("online");
       return "failed";
     }
+    log("session", "probe", { status: answer }, answer === "ok" ? "info" : "warn");
     if (answer === "denied") {
       // Latched synchronously; the database write is not waited for.
       void this.reportDenied();

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.2 — 2026-12-18
+
+- The reader keeps a size-limited diagnostics log on this device. Open Settings → Diagnostics to check for problems, copy the full log or clear it.
+- The contents page now tells you when a download finishes or stops. You can copy diagnostics directly from an error or stop notice.
+
 ## 1.11.1 — 2026-12-17
 
 - Changes how the reading area and back-to-top button are drawn to try to prevent chapters from going blank mid-chapter in the Android app. The button now has a solid background and appears and hides without fading or sliding.

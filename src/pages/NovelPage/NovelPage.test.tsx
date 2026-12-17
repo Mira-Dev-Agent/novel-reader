@@ -170,3 +170,12 @@ describe("contents page outside the Android app", () => {
     expect(subscribe).not.toHaveBeenCalled();
   });
 });
+
+it("shows the completed count and offers diagnostics on an empty stop", () => {
+  const state = { loaded: true, stored: new Map(), size: 0, wholeNovel: false, wholeParts: [], job: null };
+  const { rerender } = render(<DownloadNotices novel={novel} state={{ ...state, notice: 2 }} />);
+  expect(screen.getByText("Downloaded 2 chapters")).toBeTruthy();
+  rerender(<DownloadNotices novel={novel} state={{ ...state, notice: 0 }} />);
+  expect(screen.getByText(/Download stopped/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy diagnostics" })).toBeTruthy();
+});

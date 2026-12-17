@@ -1,3 +1,4 @@
+import { log } from "@/src/lib/diagnostics.ts";
 /**
  * Quiet renewal of the Cloudflare Access sign-in.
  *
@@ -184,7 +185,11 @@ export class SessionRenewal {
     // and the attempt's retry after an interruption reads it.
     this.expired = true;
     if (this.running) return this.running;
-    if (!this.mayStart()) return Promise.resolve("skipped");
+    if (!this.mayStart()) {
+      log("session", "renewal skipped");
+      return Promise.resolve("skipped");
+    }
+    log("session", "renewal start");
     const flags: AttemptFlags = { interrupted: false };
     this.current = flags;
     const running = this.attempt(flags)
@@ -201,6 +206,7 @@ export class SessionRenewal {
       .then((outcome) => {
         this.running = null;
         this.current = null;
+        log("session", "renewal result", { status: outcome }, outcome === "renewed" ? "info" : "warn");
         this.settle(outcome);
         // The connection dropped during this attempt, so its failure says nothing about the sign-in and left no
         // cooldown. Requests that reconnected meanwhile joined it; one fresh attempt now replaces it. If the
@@ -601,6 +607,7 @@ export function setSession(next: SessionRenewal | null): void {
 /** "Sign in again": ends the expiry episode, then reloads the page through the Access sign-in. */
 export function signInAgain(): void {
   getSession().endEpisode();
+  log("session", "sign-in reload", {}, "info", true);
   location.reload();
 }
 

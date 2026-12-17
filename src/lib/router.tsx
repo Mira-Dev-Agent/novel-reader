@@ -1,3 +1,4 @@
+import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
  * A small history-based router for the page kinds:
  *   /                       library
@@ -40,6 +41,7 @@ function safeDecode(part: string): string {
   try {
     return decodeURIComponent(part);
   } catch {
+    log("router", "invalid path", {}, "warn");
     return "";
   }
 }
@@ -63,6 +65,7 @@ const leaveListeners = new Set<() => void>();
 let shownPath = location.pathname;
 const notify = () => {
   shownPath = location.pathname;
+  log("router", "navigate", { path: routePath(parseRoute(shownPath)) });
   for (const listener of listeners) listener();
 };
 const leave = () => {
@@ -73,8 +76,13 @@ let popChangedPath = false;
 addEventListener("popstate", () => {
   popChangedPath = location.pathname !== shownPath;
   // The page left is still rendered and scrolled where the reader left it until the listeners re-render.
-  if (popChangedPath) leave();
-  notify();
+  try {
+    if (popChangedPath) leave();
+    notify();
+  } catch (error) {
+    log("router", "navigation failed", { error: errorName(error) }, "error");
+    throw error;
+  }
 });
 
 /** Whether the latest Back/Forward moved to another path, rather than to another hash on the same page. */
@@ -94,18 +102,23 @@ export function onLeavePage(listener: () => void): () => void {
 
 export function navigate(path: string, replace = false): void {
   if (path === location.pathname) return;
-  leave();
-  // A position restore still running belongs to the page being left (saveScroll keeps its target).
-  if (replace) {
-    endRestore();
-    history.replaceState(null, "", path);
-  } else {
-    // Keeps the position of the page being left, for Back to return to.
-    saveScroll();
-    endRestore();
-    history.pushState(null, "", path);
+  try {
+    leave();
+    // A position restore still running belongs to the page being left (saveScroll keeps its target).
+    if (replace) {
+      endRestore();
+      history.replaceState(null, "", path);
+    } else {
+      // Keeps the position of the page being left, for Back to return to.
+      saveScroll();
+      endRestore();
+      history.pushState(null, "", path);
+    }
+    notify();
+  } catch (error) {
+    log("router", "navigation failed", { error: errorName(error) }, "error");
+    throw error;
   }
-  notify();
 }
 
 /** The current path, re-rendering on navigation. */

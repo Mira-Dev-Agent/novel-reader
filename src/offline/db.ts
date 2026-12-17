@@ -490,8 +490,10 @@ export function openDatabase(
   return new Promise((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let gaveUp = false;
+    reportDb?.("open");
     const req = factory.open(name, migrations.length);
     req.onupgradeneeded = (event) => {
+      reportDb?.("upgrade", { version: event.oldVersion });
       const db = req.result;
       const tx = req.transaction;
       if (!tx) return;
@@ -500,6 +502,7 @@ export function openDatabase(
     };
     req.onsuccess = () => {
       clearTimeout(timer);
+      reportDb?.(gaveUp ? "late open closed" : "opened", { version: req.result.version });
       if (gaveUp) req.result.close();
       else resolve(req.result);
     };
@@ -508,6 +511,7 @@ export function openDatabase(
       reject(req.error ?? new Error("Couldn't open the downloads database"));
     };
     req.onblocked = () => {
+      reportDb?.("blocked", {}, "warn");
       timer ??= setTimeout(() => {
         gaveUp = true;
         reject(new Error("The downloads database is held at an older version by another tab"));
@@ -529,16 +533,19 @@ export class OfflineDb {
     this.connection ??= this.open().then(
       (db) => {
         db.onversionchange = () => {
+          reportDb?.("versionchange close", {}, "warn");
           db.close();
           this.connection = null;
         };
         db.onclose = () => {
+          reportDb?.("unexpected close", {}, "warn");
           this.connection = null;
         };
         return db;
       },
       (error: unknown) => {
         this.connection = null;
+        reportDb?.("open failed", { error }, "error");
         throw new StorageUnavailableError(error);
       },
     );
@@ -1075,3 +1082,15 @@ export const offlineDb = new OfflineDb(() =>
     ? Promise.reject(new Error("IndexedDB is unavailable"))
     : openDatabase(indexedDB),
 );
+
+// This module also runs in the service worker, which has no document or localStorage.
+// The page supplies the sink before it starts any database work.
+type DatabaseReporter = (
+  event: string,
+  details?: { version?: number; error?: unknown },
+  level?: "warn" | "error",
+) => void;
+let reportDb: DatabaseReporter | undefined;
+export function setDatabaseReporter(report: DatabaseReporter) {
+  reportDb = report;
+}

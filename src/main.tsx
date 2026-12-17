@@ -7,7 +7,10 @@ import "@/src/styles/tokens.css";
 import "@/src/styles/base.css";
 import "@/src/styles/utilities.css";
 import { App } from "@/src/app/App.tsx";
-import { initAppHint } from "@/src/appUpdate/hint.ts";
+import { setDatabaseReporter } from "@/src/offline/db.ts";
+import { log, errorName, installDiagnostics } from "@/src/lib/diagnostics.ts";
+import { APP_VERSION } from "@/src/lib/version.ts";
+import { getAppHint, initAppHint } from "@/src/appUpdate/hint.ts";
 import { startServiceWorker } from "@/src/offline/updates.ts";
 import { getDenial, watchServiceWorker } from "@/src/state/denial.ts";
 
@@ -17,6 +20,16 @@ document.addEventListener("touchstart", () => undefined, { passive: true });
 
 // The Android app's launch hint is read, and its query parameter removed, before the router reads the address.
 initAppHint();
+setDatabaseReporter((event, details, level) => {
+  log(
+    "offline-db",
+    event,
+    { version: details?.version, error: details?.error === undefined ? undefined : errorName(details.error) },
+    level,
+  );
+});
+const removeDiagnostics = installDiagnostics(APP_VERSION, getAppHint()?.version);
+if (import.meta.hot) import.meta.hot.dispose(removeDiagnostics);
 
 const root = document.getElementById("root");
 if (!root) throw new Error("Missing #root element");

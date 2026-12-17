@@ -1,3 +1,4 @@
+import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
  * Reading positions on this device (shared/positions.ts): one slot per account and novel, kept in IndexedDB and synced
  * with the Worker's positions API. Separate from the reading-state store (store.ts): its own database, queue and
@@ -233,6 +234,11 @@ export class PositionStore {
         ? undefined
         : { ...backoffOf(current), ...event, scope, slug, pending: true },
     );
+    log("positions", "commit", {
+      slug,
+      id: event.chapter,
+      source: this.storage.durable ? "database" : "memory",
+    });
     // A newer event held meanwhile stays held for the next commit.
     if (this.held.get(slug) === event && this.heldScope === scope) this.held.delete(slug);
     if (!this.isCurrent(scope)) return;
@@ -247,7 +253,13 @@ export class PositionStore {
   async flush(slug?: string, keepalive = false): Promise<void> {
     const slugs = slug === undefined ? [...this.held.keys()] : [slug];
     for (const s of slugs) await this.commit(s);
-    await this.drain({ throttle: false, keepalive, only: slug });
+    try {
+      await this.drain({ throttle: false, keepalive, only: slug });
+      log("positions", "flush settled", { slug, count: slugs.length });
+    } catch (error) {
+      log("positions", "flush failed", { slug, error: errorName(error) }, "warn");
+      throw error;
+    }
   }
 
   /**
@@ -256,11 +268,21 @@ export class PositionStore {
    */
   async pull(slug: string): Promise<PositionEvent | null> {
     const scope = this.scopeNow();
-    if (scope === null || !(await this.mayRequest())) return null;
+    if (scope === null || !(await this.mayRequest())) {
+      log("positions", "pull skipped", { slug });
+      return null;
+    }
     const answer = await this.request(scope, positionPath(slug), { method: "GET" });
-    if (isFailure(answer) || !this.isCurrent(scope)) return null;
+    if (isFailure(answer) || !this.isCurrent(scope)) {
+      log("positions", "pull stopped", { slug, reason: isFailure(answer) ? answer : "account" }, "warn");
+      return null;
+    }
     const parsed = PositionSlot.safeParse(answer.body);
-    if (!parsed.success) return null;
+    if (!parsed.success) {
+      log("positions", "invalid pull", { slug }, "warn");
+      return null;
+    }
+    log("positions", "pull", { slug, id: parsed.data.winner?.chapter });
     if (parsed.data.winner) await this.adopt(scope, slug, parsed.data.winner);
     if (!this.isCurrent(scope)) return null;
     return this.winner(slug);
@@ -370,6 +392,7 @@ export class PositionStore {
   private async checkScope(): Promise<void> {
     const scope = this.scopeNow();
     if (scope === this.lastScope) return;
+    log("positions", "account changed");
     const previous = this.lastScope;
     this.lastScope = scope;
     if (scope === null) return;
@@ -404,6 +427,7 @@ export class PositionStore {
     try {
       return await this.storage.update(scope, slug, change);
     } catch (error) {
+      log("positions", "write failed", { slug, error: errorName(error) }, "warn");
       if (!this.storage.durable) throw error;
       console.warn("Reading positions can't be stored; keeping them in this page", error);
       this.fallBackToMemory();
@@ -633,6 +657,12 @@ export class PositionStore {
             keepalive: init.keepalive ?? false,
             signal,
           });
+          log(
+            "positions",
+            "http",
+            { source: init.method, status: response.status },
+            response.ok ? "info" : "warn",
+          );
           const refusal = await this.options.refusalOf(response);
           const body: unknown = refusal === null && response.ok ? await response.json() : undefined;
           return {
@@ -645,6 +675,7 @@ export class PositionStore {
         },
       );
     } catch (error) {
+      log("positions", "request failed", { source: init.method, error: errorName(error) }, "warn");
       if (this.options.connection.isNetworkFailure(error) || error instanceof DeadlineError)
         this.options.connection.report("offline");
       return "retry";
@@ -751,6 +782,7 @@ export class PositionStore {
   // Notifications
 
   private notify(slug: string, change: SlotChange, correction?: Correction): void {
+    if (change === "corrected") log("positions", "corrected", { slug }, "warn");
     for (const listener of this.listeners) listener(slug, change, correction);
   }
 

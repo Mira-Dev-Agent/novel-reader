@@ -1,3 +1,4 @@
+import { CopyDiagnostics } from "@/src/components/SettingsSheet/Diagnostics.tsx";
 import type { ReactNode } from "react";
 import type { Lang } from "@/shared/schema.ts";
 import type { ContentError } from "@/src/lib/content.ts";
@@ -76,6 +77,7 @@ export function Status({
           </button>
         )
       )}
+      <CopyDiagnostics t={t} />
       {children}
     </div>
   );
