@@ -2,7 +2,8 @@
    top bar (20), reading progress (30), menus and translator's-note tips (35-40), the edit bar (45) and the
    settings sheet and image viewer (50). */
 .toTop {
-  position: absolute;
+  position: fixed;
+  margin-left: -20px;
   top: 12px;
   left: 50%;
   z-index: 10;
@@ -13,26 +14,19 @@
   display: grid;
   place-items: center;
   cursor: pointer;
-  /* Partly see-through surface with a blur, so the text behind stays faintly visible. */
-  background: color-mix(in srgb, var(--surface) 82%, transparent);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: var(--surface);
   border: 1px solid var(--line);
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.14);
   color: var(--muted);
-  /* Hidden: faded out a little above its place. translateX(-50%) centres it in every state. */
-  opacity: 0;
-  transform: translate(-50%, -10px) scale(0.96);
+  /* Hidden buttons need no transformed layer or backdrop sampling. */
+  visibility: hidden;
   pointer-events: none;
   transition:
-    opacity 0.2s ease,
-    transform 0.2s ease,
     color 0.15s ease,
     border-color 0.15s ease;
 }
 .shown {
-  opacity: 1;
-  transform: translate(-50%, 0);
+  visibility: visible;
   pointer-events: auto;
 }
 /* Hover highlight only on devices with a real pointer; on touch screens :hover would stay stuck after a tap. */
@@ -44,7 +38,7 @@
 }
 .shown:active {
   color: var(--accent);
-  transform: translate(-50%, 0) scale(0.94);
+  transform: scale(0.94);
 }
 .toTop:focus-visible {
   color: var(--accent);
@@ -61,11 +55,8 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-/* Fade only, without the slide or press scaling; it stays centred. */
 @media (prefers-reduced-motion: reduce) {
-  .toTop,
-  .shown,
   .shown:active {
-    transform: translate(-50%, 0);
+    transform: none;
   }
 }

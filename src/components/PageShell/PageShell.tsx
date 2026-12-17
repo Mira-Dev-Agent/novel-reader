@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
+import { monitorReader } from "@/src/lib/diagnostics.ts";
 import { lastPopChangedPath, usePath } from "@/src/lib/router.tsx";
 import { Notices } from "@/src/components/Notices/Notices.tsx";
 import { BackToTop } from "@/src/components/BackToTop/BackToTop.tsx";
@@ -61,6 +62,10 @@ export function PageShell({
   const area = useRef<HTMLDivElement>(null);
   const restoring = useRef<(() => void) | null>(null);
   const path = usePath();
+
+  useEffect(() => {
+    if (area.current) return monitorReader(area.current);
+  }, []);
 
   // On mount: restore (Back/Forward into a newly mounted page, or a reload), and keep the position saved.
   useLayoutEffect(() => {
@@ -181,14 +186,12 @@ export function PageShell({
     <div className={styles.shell}>
       {bar}
       <Notices />
-      {/* The scroll area's box, so the back-to-top button can sit over the top of the content without scrolling. */}
-      <div className={styles.area}>
-        {/* tabIndex -1: focusable by script and by clicking inside, so it receives keyboard scrolling. */}
-        <div id={SCROLL_ROOT_ID} ref={area} className={styles.scroll} tabIndex={-1}>
-          {children}
-        </div>
-        <BackToTop scroller={area} />
+
+      {/* tabIndex -1: focusable by script and by clicking inside, so it receives keyboard scrolling. */}
+      <div id={SCROLL_ROOT_ID} ref={area} className={styles.scroll} tabIndex={-1}>
+        {children}
       </div>
+      <BackToTop scroller={area} />
     </div>
   );
 }
