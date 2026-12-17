@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.1 — 2026-12-17
+
+- Changes how the reading area and back-to-top button are drawn to try to prevent chapters from going blank mid-chapter in the Android app. The button now has a solid background and appears and hides without fading or sliding.
+- Adds a temporary diagnostics log in Settings. You can copy it or clear it on your device.
+
 ## 1.11.0 — 2026-12-15
 
 - **Your place in a chapter is kept:** each novel keeps one saved place, the paragraph at the top of the view in the chapter last scrolled in. Reopening or refreshing that chapter returns to it, on any device signed in to the same account. Opening another chapter changes nothing until you scroll in it; it then takes over. Only your own scrolling counts (wheel, touch, keys, the scrollbar, the back-to-top button), never the app's own scrolling, layout changes or note jumps. The place is saved a second after scrolling stops, and at once when you leave the chapter, hide the page or switch language; while you keep reading it is sent to the account at most every 30 seconds, and unsent places are also sent when you leave a chapter or switch language, hide or reopen the page, come back online, or the app starts or renews its sign-in.

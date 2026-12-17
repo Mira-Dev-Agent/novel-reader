@@ -28,6 +28,7 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { Position, PositionEvent, UnitPosition } from "@/shared/positions.ts";
 import type { Lang } from "@/shared/schema.ts";
+import { recordFinder } from "@/src/lib/diagnostics.ts";
 import {
   locate,
   positionOf,
@@ -224,7 +225,9 @@ export function useReadingPosition({
       if (anchorRef.current?.chapter === key) anchorRef.current = null;
       const fileUnits = unitsRef.current;
       if (finishing || !fileUnits || !finder) return;
+      const start = performance.now();
       const ref = finder.find(heading.current, scroller);
+      recordFinder(performance.now() - start);
       unsaved = {
         position: ref ? positionOf(fileUnits, lang, ref) : { top: true },
         at: Date.now(),
@@ -351,7 +354,9 @@ export function useReadingPosition({
         if (target.kind === "anchor" && !displaced) return { chapter: key, position: target.position };
         const fileUnits = unitsRef.current;
         if (!fileUnits || !finder) return null;
+        const start = performance.now();
         const ref = finder.find(heading.current, scroller);
+        recordFinder(performance.now() - start);
         return { chapter: key, position: ref ? positionOf(fileUnits, lang, ref) : null };
       },
       finish: () => {

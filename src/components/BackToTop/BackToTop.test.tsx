@@ -101,6 +101,10 @@ describe("showing and hiding", () => {
   it("starts hidden and inert, labelled Back to top", () => {
     mount();
     expect(shown()).toBe(false);
+    expect(button.style.top).toBe("");
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 56, 360, 800));
+    reveal();
+    expect(button.style.top).toBe("68px");
     expect(button.getAttribute("aria-label")).toBe(t.backToTop);
   });
 
@@ -286,17 +290,18 @@ describe("in the page shell", () => {
   function shell() {
     vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
     const view = render(
-      <PageShell bar={<div />}>
+      <PageShell bar={<div data-testid="bar" />}>
         <p>content</p>
       </PageShell>,
     );
     const root = view.container.querySelector(`#${SCROLL_ROOT_ID}`) as HTMLElement;
     const btn = view.getByLabelText(t.backToTop) as HTMLButtonElement;
-    return { root, btn };
+    return { root, btn, bar: view.getByTestId("bar") };
   }
 
   it("sits beside the scroll area, not inside the scrolled content", () => {
-    const { root, btn } = shell();
+    const { root, btn, bar } = shell();
+    expect(root.parentElement).toBe(bar.parentElement);
     expect(root.contains(btn)).toBe(false);
     expect(btn.parentElement).toBe(root.parentElement);
   });
