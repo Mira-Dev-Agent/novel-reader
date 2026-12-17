@@ -6,6 +6,7 @@
  *   download's error (with Try again), chapters updated since they were downloaded (Update), chapters added to
  *   parts downloaded as a whole (Download), and stored files the contents no longer list (Remove).
  */
+import { CopyDiagnostics } from "@/src/components/SettingsSheet/Diagnostics.tsx";
 import type { NovelManifest } from "@/shared/schema.ts";
 import { ActionMenu, type MenuAction } from "@/src/components/ActionMenu/ActionMenu.tsx";
 import { DownloadGlyph } from "@/src/components/DownloadButton/DownloadButton.tsx";
@@ -105,7 +106,7 @@ export function DownloadNotices({ novel, state }: { novel: NovelManifest; state:
         <button
           type="button"
           onClick={() => {
-            downloads.cancel(novel.slug);
+            downloads.cancel(novel.slug, "notice");
           }}
         >
           {t.cancelDownload}
@@ -117,6 +118,7 @@ export function DownloadNotices({ novel, state }: { novel: NovelManifest; state:
       <div className={styles.notice} role="alert" key="error">
         <span>{t.downloadErrors[job.error]}</span>
         <span className={styles.actions}>
+          <CopyDiagnostics t={t} />
           {job.error === "session" ? (
             <button type="button" onClick={signInAgain}>
               {t.signInAgain}
@@ -139,6 +141,24 @@ export function DownloadNotices({ novel, state }: { novel: NovelManifest; state:
       </div>,
     );
   // While a download runs, the update and new-chapter offers would only repeat what it is doing.
+  else if (state.notice !== undefined)
+    notices.push(
+      <div className={styles.notice} role="status" key="finished">
+        <span>{state.notice ? t.downloadFinished(state.notice) : t.downloadStopped}</span>
+        <span className={styles.actions}>
+          {!state.notice && <CopyDiagnostics t={t} />}
+          <button
+            type="button"
+            className={styles.quiet}
+            onClick={() => {
+              downloads.dismiss(novel.slug);
+            }}
+          >
+            {t.dismiss}
+          </button>
+        </span>
+      </div>,
+    );
   if (!job?.running) {
     if (summary.updated.length)
       notices.push(

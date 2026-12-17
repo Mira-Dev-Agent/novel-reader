@@ -28,7 +28,7 @@
 import { useLayoutEffect, useRef, type RefObject } from "react";
 import type { Position, PositionEvent, UnitPosition } from "@/shared/positions.ts";
 import type { Lang } from "@/shared/schema.ts";
-import { recordFinder } from "@/src/lib/diagnostics.ts";
+import { log, recordFinder } from "@/src/lib/diagnostics.ts";
 import {
   locate,
   positionOf,
@@ -311,6 +311,7 @@ export function useReadingPosition({
       apply();
     };
     const pull = () => {
+      log("positions", "restore", { slug, id: chapter });
       void positions.pull(slug).then(() => refreshWinner());
     };
 
@@ -368,6 +369,7 @@ export function useReadingPosition({
         stopPlacing();
         clearTimeout(settleTimer);
         unsaved = null;
+        log("positions", "finish", { slug, id: chapter });
         positions.hold(slug, positions.newEvent(chapter, null));
         const stored = positions.commit(slug).catch(() => undefined);
         const waited = new Promise<void>((done) => setTimeout(done, FINISH_WAIT_MS));

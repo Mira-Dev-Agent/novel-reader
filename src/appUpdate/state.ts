@@ -1,3 +1,4 @@
+import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
  * App update state shared by the update notice (under the top bar) and the Android app row in Settings.
  *
@@ -74,6 +75,16 @@ const listeners = new Set<() => void>();
 let save: (blob: Blob, name: string) => void = saveFile;
 
 function set(patch: Partial<AppUpdateView>): void {
+  if (patch.phase === "checking" || patch.latest?.status === "loading") log("updates", "app check");
+  if (patch.latest?.status === "ok") log("updates", "latest", { version: patch.latest.manifest?.version });
+  if (patch.offer) log("updates", "available", { version: patch.offer.manifest.version });
+  if (patch.message)
+    log(
+      "updates",
+      "app result",
+      { kind: patch.message.kind },
+      patch.message.kind === "error" ? "warn" : "info",
+    );
   view = { ...view, ...patch };
   for (const listener of listeners) listener();
 }
@@ -191,8 +202,10 @@ export async function checkDaily(clock: () => number = Date.now): Promise<void> 
     if (!claimed) return;
     let manifest: AppManifest;
     try {
+      log("updates", "daily check");
       manifest = await fetchLatest();
-    } catch {
+    } catch (error) {
+      log("updates", "daily check failed", { error: errorName(error) }, "warn");
       // The claim already counts as the day's check.
       return;
     }
@@ -240,7 +253,8 @@ export async function loadLatest(): Promise<void> {
   set({ latest: { status: "loading", manifest: null } });
   try {
     set({ latest: { status: "ok", manifest: await fetchLatest() } });
-  } catch {
+  } catch (error) {
+    log("updates", "latest failed", { error: errorName(error) }, "warn");
     set({ latest: { status: "error", manifest: null } });
   }
 }

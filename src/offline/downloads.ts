@@ -65,6 +65,7 @@
  * saves store chapter files only; the novel's contents are kept by the reader as it loads them, and its covers
  * are saved by a manual download.
  */
+import { log, errorName } from "@/src/lib/diagnostics.ts";
 import { useSyncExternalStore } from "react";
 import { chapterGroups, manifestKey } from "@/shared/content.ts";
 import { LANGS, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
@@ -89,7 +90,7 @@ import {
 } from "@/src/offline/db.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { coverLockName, downloadLockName, webLocks, type LockManagerLike } from "@/src/offline/locks.ts";
-import { needsDownload, partKey, type StoredLangs } from "@/src/offline/status.ts";
+import { chapterStatus, needsDownload, partKey, type StoredLangs } from "@/src/offline/status.ts";
 
 export type DownloadError = "quota" | "storage" | "offline" | "session" | "denied" | "failed";
 
@@ -119,6 +120,8 @@ export interface NovelDownloads {
   wholeNovel: boolean;
   wholeParts: readonly string[];
   job: JobView | null;
+  /** A completed count, or zero for a stop without an error. */
+  notice?: number | undefined;
 }
 
 export interface NovelUsage {
@@ -228,6 +231,7 @@ interface NovelState {
   wholeNovel: boolean;
   wholeParts: string[];
   job: Job | null;
+  notice?: number | undefined;
   savings: Set<Saving>;
   view: NovelDownloads;
   /** Moves on every change this tab makes to `files`, `coverSize` or the flags; see `reload`. */
@@ -284,8 +288,10 @@ export class DownloadManager {
     this.concurrency = options.concurrency ?? 3;
     this.locks = options.locks ?? webLocks();
     options.channel?.listen((message) => {
-      if (message.type === "stop") void this.stopLocal(message.slug);
-      else void this.reload(message.slug);
+      if (message.type === "stop") {
+        log("download", "cross-tab stop", { slug: message.slug }, "warn");
+        void this.stopLocal(message.slug);
+      } else void this.reload(message.slug);
     });
   }
 
@@ -359,6 +365,7 @@ export class DownloadManager {
           state.wholeParts = stored.wholeParts;
         } while (state.reloadAgain);
       } catch (error) {
+        log("download", "reload failed", { slug, error: errorName(error) }, "warn");
         console.warn("Couldn't re-read the downloads", error);
       } finally {
         state.reloading = null;
@@ -449,12 +456,18 @@ export class DownloadManager {
    */
   async download(novel: NovelManifest, ids: readonly string[], scope: DownloadScope = null): Promise<void> {
     const slug = novel.slug;
+    log("download", "request", {
+      slug,
+      requested: ids.length,
+      scope: scope ? ("novel" in scope ? "novel" : "part") : "chapters",
+    });
     const token = this.addToken(slug);
     try {
       let epoch: number | null = null;
       try {
         epoch = await this.options.db.getEpoch(slug);
-      } catch {
+      } catch (error) {
+        log("download", "epoch unavailable", { slug, error: errorName(error) }, "error");
         // Reported below as unavailable storage.
       }
       let state = await this.load(slug);
@@ -464,7 +477,17 @@ export class DownloadManager {
         state = await this.load(slug);
       }
       if (state.unavailable || epoch === null) {
-        if (isCancelled(token)) return;
+        if (isCancelled(token)) {
+          this.quietStop(slug, "cancel-storage");
+          return;
+        }
+        log(
+          "download",
+          "setup stopped",
+          { slug, reason: state.unavailable ? "unavailable" : "epoch-null" },
+          "error",
+        );
+        state.notice = undefined;
         state.job = stoppedJob(ids, "storage");
         this.emit(slug);
         return;
@@ -472,6 +495,7 @@ export class DownloadManager {
       const captured = epoch;
       await this.withDownloadLock(slug, () => this.setup(novel, ids, scope, token, captured));
     } catch (error) {
+      this.quietStop(slug, "setup-exception", error);
       console.warn("Couldn't start the download", error);
     } finally {
       this.removeToken(slug, token);
@@ -483,7 +507,7 @@ export class DownloadManager {
    * re-reads what is stored, writes the whole-download flag through a DB method that checks `epoch` in the
    * same transaction, then checks the token and the epoch once more right before starting the job or adding
    * to the running one. Nothing is awaited after that last check, so the job starts only for a request no
-   * delete has overtaken. A request dropped on the way leaves no trace.
+   * delete has overtaken. Dropped requests keep their reason in the diagnostics log.
    */
   private async setup(
     novel: NovelManifest,
@@ -493,12 +517,18 @@ export class DownloadManager {
     epoch: number,
   ): Promise<void> {
     const slug = novel.slug;
-    if (isCancelled(token)) return;
+    if (isCancelled(token)) {
+      this.quietStop(slug, "cancel-lock");
+      return;
+    }
     const state = await this.load(slug);
     // Another tab may have stored chapters while this request waited for the lock; with no job of this tab
     // running, what is stored is read again so those chapters aren't fetched a second time.
     if (!state.job?.running) await this.reload(slug);
-    if (isCancelled(token)) return;
+    if (isCancelled(token)) {
+      this.quietStop(slug, "cancel-reload");
+      return;
+    }
     if (scope) {
       try {
         const record =
@@ -508,26 +538,49 @@ export class DownloadManager {
         this.applyRecord(slug, state, record);
       } catch (error) {
         // Deleted since the request was made: the request is dropped with the rest of the novel's downloads.
-        if (error instanceof EpochChangedError) return;
+        if (error instanceof EpochChangedError) {
+          this.quietStop(slug, "record-epoch", error);
+          return;
+        }
+        log("download", "record failed", { slug, error: errorName(error) }, "warn");
         console.warn("Couldn't save the download record", error);
       }
     }
-    if (isCancelled(token)) return;
+    if (isCancelled(token)) {
+      this.quietStop(slug, "cancel-record");
+      return;
+    }
     let current: number;
     try {
       current = await this.options.db.getEpoch(slug);
-    } catch {
+    } catch (error) {
+      log(
+        "download",
+        "setup stopped",
+        { slug, reason: isCancelled(token) ? "cancel-epoch" : "epoch-read", error: errorName(error) },
+        "error",
+      );
       if (!isCancelled(token)) {
         state.job = stoppedJob(ids, "storage");
         this.emit(slug);
       }
       return;
     }
-    if (isCancelled(token) || current !== epoch) return;
+    if (isCancelled(token)) {
+      this.quietStop(slug, "cancel-epoch");
+      return;
+    }
+    if (current !== epoch) {
+      this.quietStop(slug, "epoch-mismatch");
+      return;
+    }
     const byId = new Map(novel.chapters.map((c) => [c.id, c]));
     let job = state.job;
     // A running job started before a delete is being stopped; this request doesn't join it.
-    if (job?.running && job.epoch !== epoch) return;
+    if (job?.running && job.epoch !== epoch) {
+      this.quietStop(slug, "running-epoch");
+      return;
+    }
     const busy = new Set(job?.running ? [...job.queue, ...job.active.keys()] : []);
     const wanted = ids.filter((id) => {
       const chapter = byId.get(id);
@@ -535,10 +588,18 @@ export class DownloadManager {
         chapter !== undefined && !busy.has(id) && needsDownload(chapter, storedLangs(state.files.get(id)))
       );
     });
+    log("download", "selection", {
+      slug,
+      requested: ids.length,
+      wanted: wanted.length,
+      busy: busy.size,
+      epoch,
+    });
     if (!wanted.length) {
-      this.emit(slug);
+      this.quietStop(slug, job?.running ? "already-running" : "nothing-to-do");
       return;
     }
+    state.notice = undefined;
     if (job?.running) {
       for (const id of wanted) {
         const chapter = byId.get(id);
@@ -546,6 +607,7 @@ export class DownloadManager {
         // A chapter that failed earlier in this job counts again only if it fails again.
         job.failed.delete(id);
       }
+      log("download", "extend job", { slug, count: wanted.length });
       job.queue.push(...wanted);
       job.requested.push(...wanted);
       job.total += wanted.length;
@@ -567,6 +629,7 @@ export class DownloadManager {
       novel,
       sessionRenewals: this.sessionRenewals,
     };
+    log("download", "job start", { slug, total: job.total, epoch, concurrency: this.concurrency });
     state.job = job;
     this.emit(slug);
     this.track(this.runs, slug, this.run(novel, state, job));
@@ -580,6 +643,7 @@ export class DownloadManager {
    * jobs for the novel is still running (a stopped job counts until its workers have finished).
    */
   private withDownloadLock(slug: string, task: () => Promise<void>): Promise<void> {
+    log("download", "lock wait", { slug });
     let session = this.sessions.get(slug);
     if (!session) {
       let grant: () => void = () => undefined;
@@ -610,7 +674,10 @@ export class DownloadManager {
         });
       session = created;
     }
-    const running = session.acquired.then(task);
+    const running = session.acquired.then(() => {
+      log("download", "lock acquired", { slug });
+      return task();
+    });
     this.track(session.tasks, null, running);
     return running;
   }
@@ -638,6 +705,24 @@ export class DownloadManager {
     promise.then(remove, remove);
   }
 
+  /** A stale request must not cover a newer job's progress or an actionable error. */
+  private quietStop(slug: string, reason: string, error?: unknown) {
+    const expected =
+      reason.startsWith("cancel-") || reason === "nothing-to-do" || reason === "already-running";
+    log(
+      "download",
+      "setup stopped",
+      { slug, reason, error: error === undefined ? undefined : errorName(error) },
+      expected ? "info" : "warn",
+      true,
+    );
+    const state = this.novels.get(slug);
+    if (state && !state.job && !expected) {
+      state.notice = 0;
+      this.emit(slug);
+    }
+  }
+
   private addToken(slug: string): Token {
     const token: Token = { cancelled: false };
     let set = this.tokens.get(slug);
@@ -662,6 +747,7 @@ export class DownloadManager {
     const known = this.novels.get(slug);
     if (!known) return Promise.resolve();
     if (known.job) {
+      known.notice = undefined;
       this.stopJob(known);
       this.emit(slug);
     }
@@ -702,14 +788,34 @@ export class DownloadManager {
           // A chapter skipped while its files were being written already left the total.
           if (!isAborted(own.signal)) job.done = Math.min(job.done + 1, job.total);
         } catch (error) {
+          log(
+            "download",
+            "chapter failed",
+            {
+              slug,
+              id,
+              error: errorName(error),
+              reason: isAborted(signal)
+                ? "aborted"
+                : isAborted(own.signal)
+                  ? "skipped"
+                  : error instanceof EpochChangedError
+                    ? "epoch"
+                    : (stopReason(error) ?? "failed"),
+            },
+            "warn",
+          );
           if (isAborted(signal)) break;
           // Skipped: skip() already took it out of the total.
           if (isAborted(own.signal)) continue;
           if (error instanceof EpochChangedError) {
             // The novel's downloads were deleted (here or in another tab) after this job started: it stops
-            // quietly, and the chapter wasn't written.
+            // before the chapter is written. Keep the stop visible even after the job is removed.
             job.controller.abort();
-            if (state.job === job) state.job = null;
+            if (state.job === job) {
+              state.job = null;
+              state.notice = 0;
+            }
             break;
           }
           const stop = stopReason(error);
@@ -735,10 +841,32 @@ export class DownloadManager {
     await Promise.all(Array.from({ length: this.concurrency }, worker));
     job.running = false;
     job.queue = [];
+    const updated = novel.chapters.filter(
+      (chapter) => chapterStatus(chapter, storedLangs(state.files.get(chapter.id))) === "updated",
+    ).length;
+    log(
+      "download",
+      "job end",
+      {
+        slug,
+        done: job.done,
+        failed: job.failed.size,
+        total: job.total,
+        updated,
+        reason:
+          job.error ??
+          (signal.aborted ? "stopped" : job.failed.size ? "failed" : job.done ? "complete" : "empty"),
+      },
+      job.error || job.failed.size || !job.done ? "warn" : "info",
+      true,
+    );
     if (state.job === job) {
       if (job.error === null && job.failed.size > 0) job.error = "failed";
-      // A finished job leaves nothing to show; a cancelled one was already removed by cancel().
-      if (job.error === null) state.job = null;
+      if (job.error === null) {
+        state.job = null;
+        // Skipping every chapter is deliberate. Only a nonempty job can stop unexpectedly.
+        state.notice = job.total ? job.done : undefined;
+      }
       // Stopped by an expired session that was renewed while a sibling worker was still finishing (a write
       // still open), so `resumeSessionStops` passed it over as running. It is resumed now. A job cancelled or
       // deleted meanwhile is no longer `state.job` and never gets here, and `download` re-checks the epoch.
@@ -753,6 +881,7 @@ export class DownloadManager {
 
   /** After a job ends or is cancelled with no chapter of the novel stored, deletes its cover and download records. */
   private async tidyAfterJob(slug: string, state: NovelState): Promise<void> {
+    log("download", "tidy", { slug });
     await this.settle(slug);
     if (state.files.size > 0 || state.job?.running) return;
     await this.cleanUpIfEmpty(slug, state);
@@ -772,7 +901,9 @@ export class DownloadManager {
     const saving: Saving = { controller, done: Promise.resolve() };
     saving.done = this.options
       .saveNovel(novel, controller.signal, epoch)
-      .catch(() => undefined)
+      .catch((error: unknown) => {
+        log("download", "snapshot or cover failed", { slug: novel.slug, error: errorName(error) }, "warn");
+      })
       .then(() => (isAborted(controller.signal) ? undefined : this.refreshCovers(novel.slug, state)))
       .finally(() => {
         jobSignal.removeEventListener("abort", forward);
@@ -797,12 +928,48 @@ export class DownloadManager {
   ): Promise<void> {
     const files = await Promise.all(
       chapter.langs.map(async (lang) => {
-        const fetched = await this.options.fetchChapter(slug, chapter.id, lang, signal, chapter.rev?.[lang]);
-        return { lang, data: fetched.value, size: fetched.size, rev: chapter.rev?.[lang] ?? null };
+        const detail = { slug, id: chapter.id, lang, rev: chapter.rev?.[lang] };
+        const start = Date.now();
+        log("download", "fetch start", detail);
+        try {
+          const fetched = await this.options.fetchChapter(
+            slug,
+            chapter.id,
+            lang,
+            signal,
+            chapter.rev?.[lang],
+          );
+          log("download", "fetch end", {
+            ...detail,
+            size: fetched.size,
+            ms: Date.now() - start,
+            status: fetched.status ?? "ok",
+          });
+          return { lang, data: fetched.value, size: fetched.size, rev: chapter.rev?.[lang] ?? null };
+        } catch (error) {
+          log(
+            "download",
+            "fetch end",
+            {
+              ...detail,
+              ms: Date.now() - start,
+              error: errorName(error),
+              status: error instanceof ContentError ? (error.status ?? error.kind) : "failed",
+            },
+            "warn",
+          );
+          throw error;
+        }
       }),
     );
     if (signal.aborted) throw new DOMException("Download cancelled", "AbortError");
-    await this.options.db.putChapter(slug, chapter.id, files, epoch);
+    try {
+      await this.options.db.putChapter(slug, chapter.id, files, epoch);
+      log("download", "putChapter saved", { slug, id: chapter.id, epoch });
+    } catch (error) {
+      log("download", "putChapter failed", { slug, id: chapter.id, epoch, error: errorName(error) }, "error");
+      throw error;
+    }
     for (const file of files) this.options.forget?.(slug, chapter.id, file.lang);
     const state = this.novels.get(slug);
     if (!state) return;
@@ -825,10 +992,12 @@ export class DownloadManager {
   }
 
   /** Stops a novel's download; chapters already stored stay. */
-  cancel(slug: string): void {
+  cancel(slug: string, source: "menu" | "notice" = "menu"): void {
+    log("download", "cancel", { slug, source }, "info", true);
     const state = this.novels.get(slug);
     if (!state?.job) return;
     this.stopJob(state);
+    state.notice = undefined;
     this.emit(slug);
     void this.tidyAfterJob(slug, state);
   }
@@ -839,7 +1008,8 @@ export class DownloadManager {
   }
 
   /** Takes one chapter out of a running download: drops it from the queue, or stops it if in flight. */
-  skip(slug: string, id: string): void {
+  skip(slug: string, id: string, source: "skip" | "delete" = "skip"): void {
+    log("download", "skip", { slug, id, source });
     const job = this.novels.get(slug)?.job;
     if (!job?.running) return;
     const index = job.queue.indexOf(id);
@@ -881,13 +1051,15 @@ export class DownloadManager {
   private resume(slug: string, state: NovelState, job: Job & { novel: NovelManifest }): void {
     state.job = null;
     this.emit(slug);
+    log("download", "resume session", { slug, requested: job.requested.length });
     void this.download(job.novel, [...job.requested]);
   }
 
   /** Clears a stopped job's error message. */
   dismiss(slug: string): void {
     const state = this.novels.get(slug);
-    if (!state?.job || state.job.running) return;
+    if (!state || state.job?.running) return;
+    state.notice = undefined;
     state.job = null;
     this.emit(slug);
   }
@@ -914,7 +1086,7 @@ export class DownloadManager {
       console.warn("Couldn't record the chapter deletes", error);
     });
     const state = await this.load(slug);
-    for (const id of ids) this.skip(slug, id);
+    for (const id of ids) this.skip(slug, id, "delete");
     await bumped;
     await this.settle(slug, ids);
     // Every language, not only those this tab has heard of: another tab may have just stored one.
@@ -1050,6 +1222,7 @@ export class DownloadManager {
       // Checked again under the lock: a download of this tab may have run while this waited.
       if (state.files.size > 0 || state.job?.running) return;
       try {
+        log("download", "cleanup empty", { slug });
         await this.options.db.deleteNovelIfEmpty(slug);
       } catch (error) {
         console.warn("Couldn't delete the download record", error);
@@ -1072,6 +1245,7 @@ export class DownloadManager {
    * 5. Both locks are released.
    */
   async removeAll(slug: string, options: { clearUnusedCovers?: boolean } = {}): Promise<void> {
+    log("download", "delete all", { slug }, "warn");
     const stopping = this.stopLocal(slug);
     await this.options.db.bumpEpoch(slug);
     this.post({ type: "stop", slug });
@@ -1086,6 +1260,7 @@ export class DownloadManager {
         });
       }),
     );
+    state.notice = undefined;
     state.files = new Map();
     state.coverSize = 0;
     state.wholeNovel = false;
@@ -1192,6 +1367,7 @@ function viewOf(state: NovelState): NovelDownloads {
     size,
     wholeNovel: state.wholeNovel,
     wholeParts: [...state.wholeParts],
+    notice: state.notice,
     job: job && {
       running: job.running,
       total: job.total,
