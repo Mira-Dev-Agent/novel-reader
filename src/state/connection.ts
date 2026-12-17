@@ -1,3 +1,4 @@
+import { log } from "@/src/lib/diagnostics.ts";
 /**
  * How the app's last requests to the server went, for the notices under the top bar:
  * - `online`: the last request reached the server (or nothing has failed yet);
@@ -41,6 +42,7 @@ const observers = new Set<(reported: Report) => void>();
 /** Sets the state without telling the report observers; re-renders if it changed. */
 export function showConnection(next: Connection): void {
   if (next === state) return;
+  log("session", "connection", { status: next }, next === "online" ? "info" : "warn");
   state = next;
   for (const listener of listeners) listener();
 }

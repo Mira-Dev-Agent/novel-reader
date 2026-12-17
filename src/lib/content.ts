@@ -1,3 +1,4 @@
+import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
  * Loads content files from the content API (`/api/content/<bucket key>`) and checks them with the shared
  * parsers before any of it reaches the page.
@@ -32,6 +33,7 @@
  */
 import {
   LIBRARY_KEY,
+  isContentKey,
   chapterKey,
   coverKey,
   manifestKey,
@@ -67,6 +69,7 @@ export type ContentErrorKind = "missing" | "newer" | "invalid" | "offline" | "se
 export class ContentError extends Error {
   /** Whether a stored copy may stand in for this failure; false lets the error through even for kinds that usually fall back. */
   readonly fallback: boolean;
+  status?: number;
 
   constructor(
     readonly kind: ContentErrorKind,
@@ -83,6 +86,7 @@ export class ContentError extends Error {
 export interface Fetched<T> {
   value: T;
   size: number;
+  status?: number;
 }
 
 /**
@@ -99,46 +103,70 @@ export async function fetchContent<T>(
   timeoutMs: number = CONTENT_TIMEOUT_MS,
   quiet = false,
 ): Promise<Fetched<T>> {
-  const reportFailure = quiet ? () => undefined : reportConnection;
-  // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
-  const seen = getDenial().stamp();
   const progress: Progress = { classifying403: false };
-  let text: string;
   try {
-    text = await withDeadline(timeoutMs, signal, (deadline) =>
-      fetchText(key, deadline, signal, progress, reportFailure),
-    );
+    const reportFailure = quiet ? () => undefined : reportConnection;
+    // What the page knew about denials when this request was sent; only its success may clear them (denial.ts).
+    const seen = getDenial().stamp();
+    let text: string;
+    try {
+      text = await withDeadline(timeoutMs, signal, (deadline) =>
+        fetchText(key, deadline, signal, progress, reportFailure),
+      );
+    } catch (error) {
+      if (!(error instanceof DeadlineError)) throw error;
+      // The server answered 403 but its body never said whether it is the owner denial. That may be a denial,
+      // so it is reported as a failure no stored copy stands in for; it isn't classified, so not as denied.
+      if (progress.classifying403)
+        throw new ContentError("failed", `${key}: 403 whose body didn't arrive`, {
+          cause: error,
+          fallback: false,
+        });
+      reportFailure("offline");
+      throw new ContentError("offline", `${key}: timed out`, { cause: error });
+    }
+    // An authorised answer, read in full, clears the denial flag, but only if nothing about denials changed
+    // after this request was sent. The flag changes synchronously; the database clear runs on its own.
+    void getDenial().confirmAuthorised(seen);
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      throw new ContentError("invalid", `${key} is not JSON`, { cause: error });
+    }
+    const result = parse(data);
+    if (!result.ok) {
+      console.warn(`Content check failed for ${key}`, result.errors);
+      throw new ContentError(result.newer ? "newer" : "invalid", result.errors.join("; "));
+    }
+    return {
+      value: result.value,
+      size: new TextEncoder().encode(text).length,
+      ...(progress.status === undefined ? {} : { status: progress.status }),
+    };
   } catch (error) {
-    if (!(error instanceof DeadlineError)) throw error;
-    // The server answered 403 but its body never said whether it is the owner denial. That may be a denial,
-    // so it is reported as a failure no stored copy stands in for; it isn't classified, so not as denied.
-    if (progress.classifying403)
-      throw new ContentError("failed", `${key}: 403 whose body didn't arrive`, {
-        cause: error,
-        fallback: false,
-      });
-    reportFailure("offline");
-    throw new ContentError("offline", `${key}: timed out`, { cause: error });
+    if (error instanceof ContentError) {
+      if (progress.status !== undefined) error.status = progress.status;
+      log(
+        "content",
+        "load failed",
+        {
+          key: isContentKey(key) ? key : undefined,
+          status: progress.status,
+          kind: error.kind,
+          error: errorName(error.cause),
+          ms: error.cause instanceof DeadlineError ? timeoutMs : undefined,
+        },
+        "warn",
+      );
+    }
+    throw error;
   }
-  // An authorised answer, read in full, clears the denial flag, but only if nothing about denials changed
-  // after this request was sent. The flag changes synchronously; the database clear runs on its own.
-  void getDenial().confirmAuthorised(seen);
-  let data: unknown;
-  try {
-    data = JSON.parse(text);
-  } catch (error) {
-    throw new ContentError("invalid", `${key} is not JSON`, { cause: error });
-  }
-  const result = parse(data);
-  if (!result.ok) {
-    console.warn(`Content check failed for ${key}`, result.errors);
-    throw new ContentError(result.newer ? "newer" : "invalid", result.errors.join("; "));
-  }
-  return { value: result.value, size: new TextEncoder().encode(text).length };
 }
 
 /** How far `fetchText` got, read by `fetchContent` when the deadline wins. */
 interface Progress {
+  status?: number;
   /** A 403 arrived and its body is still being read to classify it. */
   classifying403: boolean;
 }
@@ -169,6 +197,7 @@ async function fetchText(
     if (isNetworkFailure(error)) reportFailure("offline");
     throw new ContentError("offline", "network error", { cause: error });
   }
+  progress.status = response.status;
   progress.classifying403 = response.status === 403;
   const refusal = await refusalOf(response);
   progress.classifying403 = false;
@@ -229,7 +258,17 @@ function reportJoinedFailure(error: unknown): void {
 /** Failures the downloaded copy stands in for. */
 const FALLBACK_KINDS: ReadonlySet<ContentErrorKind> = new Set(["offline", "session", "failed"]);
 
-const deniedError = (key: string) => new ContentError("denied", `${key}: access denied`);
+const deniedError = (key: string) => {
+  log("content", "access denied", { key: isContentKey(key) ? key : undefined }, "warn");
+  return new ContentError("denied", `${key}: access denied`);
+};
+
+// Bound the counters to the four sources, independent of how many chapters are read.
+const hits = { memory: 0, stored: 0, network: 0, fallback: 0 };
+function sampleSource(source: keyof typeof hits) {
+  const count = ++hits[source];
+  if (count === 1 || count % 20 === 0) log("content", "loads", { source, count });
+}
 
 /** Where a file's stored copy lives, and how to refresh it after a successful network load. */
 interface Stored {
@@ -318,7 +357,10 @@ async function load<T>(
     // Checked again whatever the read found: a denial (from another tab, the service worker or another
     // request) or an unsure state can arrive while IndexedDB answers.
     if (getDenial().isDenied()) throw deniedError(key);
-    if (copy !== null && !getDenial().isBlocked()) return copy;
+    if (copy !== null && !getDenial().isBlocked()) {
+      sampleSource("stored");
+      return copy;
+    }
   }
   return loadFromNetwork(key, parse, stored, rev);
 }
@@ -336,6 +378,7 @@ function loadFromNetwork<T>(
     : (memory.get(cacheKey) as Promise<Fetched<T>> | undefined);
   claim(cacheKey);
   const fresh = !network;
+  sampleSource(fresh ? "network" : "memory");
   if (!network) {
     const started = fetchContent(key, parse);
     network = started;
@@ -377,6 +420,7 @@ function loadFromNetwork<T>(
       if (getDenial().isDenied()) throw deniedError(key);
       if (getDenial().isBlocked()) throw error;
       if (copy === null) throw error;
+      sampleSource("fallback");
       return copy;
     },
   );
@@ -459,6 +503,7 @@ export async function backgroundChapter(
     ? undefined
     : (memory.get(cacheKey) as Promise<Fetched<ChapterFile>> | undefined);
   // A joined request is checked against the denial state once it answers, the same as a new one.
+  sampleSource(cached ? "memory" : "network");
   const request = cached ?? startBackground(key, cacheKey);
   let fetched: Fetched<ChapterFile>;
   try {

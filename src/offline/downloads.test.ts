@@ -3,7 +3,8 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SCHEMA_VERSION, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
 import { ContentError } from "@/src/lib/content.ts";
-import { OfflineDb, StorageUnavailableError, openDatabase } from "@/src/offline/db.ts";
+import { clearDiagnostics, diagnosticLog } from "@/src/lib/diagnostics.ts";
+import { EpochChangedError, OfflineDb, StorageUnavailableError, openDatabase } from "@/src/offline/db.ts";
 import {
   DownloadManager,
   type DownloadChannel,
@@ -118,6 +119,7 @@ function setup(
 }
 
 beforeEach(() => {
+  clearDiagnostics();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -132,11 +134,16 @@ describe("DownloadManager", () => {
     const state = await settled();
     expect(fetched.sort()).toEqual(["1.en", "1.ja", "2.en", "2.ja"]);
     expect(state.job).toBeNull();
+    expect(state.notice).toBe(2);
+    expect(diagnosticLog()).toContain("putChapter saved");
+    expect(diagnosticLog()).toContain("job end slug=novel done=2 failed=0 total=2 updated=0");
     expect(state.stored.get("1")).toEqual({ en: "a", ja: "a" });
     expect(state.stored.get("2")).toEqual({ en: null, ja: null });
     expect(state.size).toBe(400);
     expect((await db.getChapterData("novel", "1", "en"))?.data).toEqual({ ok: true });
     await manager.download(novel, ["1", "2"]);
+    expect(diagnosticLog()).toContain("reason=nothing-to-do");
+    expect(manager.get("novel").notice).toBe(2);
     expect(persist).toHaveBeenCalledTimes(1);
   });
 
@@ -421,6 +428,8 @@ describe("DownloadManager", () => {
     expect(manager.get("novel").job?.queued.has("4")).toBe(false);
     manager.cancel("novel");
     expect(manager.get("novel").job).toBeNull();
+    expect(manager.get("novel").notice).toBeUndefined();
+    expect(diagnosticLog()).toContain("cancel slug=novel source=menu");
     release();
     const state = await settled();
     expect(state.stored.size).toBe(0);
@@ -1162,4 +1171,103 @@ describe("automatic saves", () => {
     expect([...state.stored.keys()]).toEqual(["2"]);
     expect(state.job).toBeNull();
   });
+});
+
+describe("download diagnostics", () => {
+  const novel = manifest([chapter("1")]);
+  it.each([
+    "epoch-null",
+    "epoch-read",
+    "epoch-mismatch",
+    "record-epoch",
+    "unavailable",
+    "setup-exception",
+  ] as const)("explains %s before fetching", async (reason) => {
+    const { manager, db, fetched } = setup();
+    const fail = new Error("private");
+    if (reason === "unavailable") vi.spyOn(db, "listChapterMeta").mockRejectedValue(fail);
+    if (reason === "epoch-null") vi.spyOn(db, "getEpoch").mockRejectedValueOnce(fail);
+    if (reason === "epoch-read")
+      vi.spyOn(db, "getEpoch").mockResolvedValueOnce(0).mockRejectedValueOnce(fail);
+    if (reason === "epoch-mismatch")
+      vi.spyOn(db, "getEpoch").mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    if (reason === "record-epoch")
+      vi.spyOn(db, "setWholeNovel").mockRejectedValueOnce(new EpochChangedError());
+    if (reason === "setup-exception") vi.spyOn(db, "getEpoch").mockResolvedValueOnce(0);
+    const instance =
+      reason === "setup-exception"
+        ? setup(undefined, db, { locks: { ...memoryLocks(), request: () => Promise.reject(fail) } }).manager
+        : manager;
+    await instance.download(novel, ["1"], { novel: true });
+    expect(diagnosticLog()).toContain("reason=" + reason);
+    expect(diagnosticLog()).not.toContain("private");
+    expect(fetched).toEqual([]);
+    expect(instance.get("novel").job?.error ?? instance.get("novel").notice).toBe(
+      ["epoch-null", "epoch-read", "unavailable"].includes(reason) ? "storage" : 0,
+    );
+  });
+  it("keeps the epoch exception and zero-store notice when a write loses a race", async () => {
+    const { manager, db, settled } = setup();
+    vi.spyOn(db, "putChapter").mockRejectedValueOnce(new EpochChangedError());
+    await manager.download(novel, ["1"]);
+    expect((await settled()).notice).toBe(0);
+    expect(diagnosticLog()).toContain("putChapter failed slug=novel id=1 epoch=0 error=EpochChangedError");
+    expect(diagnosticLog()).toContain("reason=epoch");
+    manager.dismiss("novel");
+    expect(manager.get("novel").notice).toBeUndefined();
+  });
+  it("distinguishes busy chapters from a running job at another epoch", async () => {
+    const hold = gate();
+    const { manager, db, settled } = setup(() => hold.promise);
+    await manager.download(novel, ["1"]);
+    await manager.download(novel, ["1"]);
+    expect(diagnosticLog()).toContain("reason=already-running");
+    await db.bumpEpoch("novel");
+    await manager.download(novel, ["1"]);
+    expect(diagnosticLog()).toContain("reason=running-epoch");
+    hold.release();
+    await settled();
+  });
+  it.each(["storage", "lock", "reload", "record", "epoch"])(
+    "identifies cross-tab cancellation during %s",
+    async (stage) => {
+      let stop: () => void = () => undefined;
+      const { manager, db, fetched } = setup(undefined, undefined, {
+        channel: {
+          post: () => undefined,
+          listen(handler) {
+            stop = () => {
+              handler({ type: "stop", slug: "novel" });
+            };
+          },
+        },
+      });
+      const epoch = db.getEpoch.bind(db);
+      const meta = db.listChapterMeta.bind(db);
+      const whole = db.setWholeNovel.bind(db);
+      let reads = 0;
+      vi.spyOn(db, "getEpoch").mockImplementation(async (slug) => {
+        if (stage === "storage") {
+          stop();
+          throw new Error();
+        }
+        if (stage === "lock" || (stage === "epoch" && reads === 1)) stop();
+        reads++;
+        return epoch(slug);
+      });
+      let loads = 0;
+      vi.spyOn(db, "listChapterMeta").mockImplementation((slug) => {
+        if (stage === "reload" && ++loads === 2) stop();
+        return meta(slug);
+      });
+      vi.spyOn(db, "setWholeNovel").mockImplementation((slug, value) => {
+        if (stage === "record") stop();
+        return whole(slug, value);
+      });
+      await manager.download(novel, ["1"], { novel: true });
+      expect(fetched).toEqual([]);
+      expect(diagnosticLog()).toContain("reason=cancel-" + stage);
+      expect(manager.get("novel").notice).toBeUndefined();
+    },
+  );
 });

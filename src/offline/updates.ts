@@ -1,3 +1,4 @@
+import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
  * Registers the service worker (production builds only) and tracks whether a newer build is waiting.
  *
@@ -37,6 +38,7 @@ let registered: Promise<ServiceWorkerRegistration> | null = null;
 const listeners = new Set<() => void>();
 
 function setReady(): void {
+  log("updates", "worker ready");
   if (ready) return;
   ready = true;
   for (const listener of listeners) listener();
@@ -59,6 +61,7 @@ export function holdForcedReloadWhile(check: () => boolean, name = "sync"): void
 /** Reloads, unless a forced reload would lose unsaved changes; true when it reloaded. */
 function reload(forcedCall: boolean): boolean {
   if (forcedCall && unsaved()) return false;
+  log("updates", "worker reload", {}, "info", true);
   location.reload();
   return true;
 }
@@ -66,6 +69,7 @@ function reload(forcedCall: boolean): boolean {
 /** Starts the service worker. Safe to call once at startup; does nothing without service worker support. */
 export function startServiceWorker(): void {
   if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
+  log("updates", "register worker");
   const container = navigator.serviceWorker;
   // Pages loaded before any worker existed have no controller; their first controller is not an update.
   let hadController = container.controller !== null;
@@ -85,6 +89,7 @@ export function startServiceWorker(): void {
   registered = container.register("/sw.js", { scope: "/", updateViaCache: "none" });
   void registered.then(
     (registration) => {
+      log("updates", "registered");
       const watch = (worker: ServiceWorker | null) => {
         if (!worker) return;
         const check = () => {
@@ -109,11 +114,20 @@ export function startServiceWorker(): void {
           return;
         lastCheck = Date.now();
         // A failed check (offline, signed out) is retried on a later visit.
-        registration.update().catch(() => undefined);
+        log("updates", "worker check");
+        void registration.update().then(
+          () => {
+            log("updates", "worker checked");
+          },
+          (error: unknown) => {
+            log("updates", "worker check failed", { error: errorName(error) }, "warn");
+          },
+        );
       });
     },
     (error: unknown) => {
       // requireUpdate falls back to a plain reload without a registration.
+      log("updates", "registration failed", { error: errorName(error) }, "warn");
       registered = null;
       console.warn("Service worker registration failed", error);
     },
@@ -183,6 +197,7 @@ function reloadOnce(): void {
   } catch {
     return;
   }
+  log("updates", "forced reload", {}, "info", true);
   location.reload();
 }
 
