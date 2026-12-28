@@ -124,6 +124,22 @@ describe("author footnotes", () => {
     }
   });
 
+  it("tags its interface text with the interface language and leaves the note text to the article", () => {
+    render(
+      <article lang="zh-Hans">
+        <Chapter />
+      </article>,
+    );
+    expect(first().getAttribute("lang")).toBe("en");
+    press(first());
+    const popup = screen.getByRole("dialog", { name: "Footnote 1" });
+    expect(popup.getAttribute("lang")).toBeNull();
+    expect(document.getElementById(popup.getAttribute("aria-labelledby") ?? "")?.getAttribute("lang")).toBe(
+      "en",
+    );
+    expect(screen.getByRole("link", { name: "Go to footnote" }).getAttribute("lang")).toBe("en");
+  });
+
   it("opens the footnote on a click and closes it on a second click", () => {
     const { container } = render(<Chapter />);
     press(first());

@@ -282,9 +282,16 @@ export function TlTip({
       className={cx(tl.tlTip, open && tl.on)}
       // A footnote opened by its button is a small non-modal popup; a translator's note is a tooltip.
       role={footnote ? "dialog" : "tooltip"}
-      aria-label={footnote && shown ? t.footnote(shown.n) : undefined}
+      // The dialog's name comes from a hidden element in the interface language, since the tip itself holds
+      // text in the chapter's language.
+      aria-labelledby={footnote && shown ? `${tipId}-name` : undefined}
       aria-hidden={!open}
     >
+      {footnote && shown && (
+        <span id={`${tipId}-name`} hidden lang={lang}>
+          {t.footnote(shown.n)}
+        </span>
+      )}
       {note && (
         <>
           <b className={tl.k}>{note.n}</b>
@@ -295,7 +302,7 @@ export function TlTip({
         <>
           <b className={tl.k}>{shown.n}</b>
           <RichText runs={footnote} />
-          <a className={tl.tipLink} href={`#fn-${String(shown.n)}`}>
+          <a className={tl.tipLink} href={`#fn-${String(shown.n)}`} lang={lang}>
             {t.goToFootnote}
           </a>
         </>

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Block, Rich } from "@/shared/schema.ts";
 import { AnchorScope, firstAnchors } from "@/src/components/blocks/anchors.tsx";
@@ -34,6 +34,11 @@ describe("Blocks", () => {
     expect(container.querySelectorAll("#tlref-1")).toHaveLength(1);
     expect(container.querySelectorAll(`.${tl.tl}`)).toHaveLength(2);
     expect(container.querySelector(`#tl-1 .${tl.back}`)?.getAttribute("href")).toBe("#tlref-1");
+    // Only the interface text is tagged; the notes keep the surrounding article's language.
+    const section = screen.getByRole("region", { name: "Translator's notes" });
+    expect(section.getAttribute("lang")).toBeNull();
+    expect(section.querySelector("h2")?.getAttribute("lang")).toBe("en");
+    expect(container.querySelector(`#tl-1 .${tl.back}`)?.getAttribute("lang")).toBe("en");
   });
 
   it("strikes through text and noted text marked `s`", () => {
@@ -268,6 +273,12 @@ describe("Blocks", () => {
       "Kouhai:",
       "Me:",
       "Me:",
+    ]);
+    // A named sender is the chapter's text; the generic "Me" is interface text.
+    expect(rows.map((r) => r.querySelector(`.${styles.srOnly}`)?.getAttribute("lang") ?? null)).toEqual([
+      null,
+      "en",
+      "en",
     ]);
   });
 
