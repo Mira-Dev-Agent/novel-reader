@@ -139,7 +139,15 @@ export function ChapterText({
       </Missing>
     );
   else if (file.status === "ok")
-    body = <Text slug={novel.slug} id={chapter.id} file={file.value} lang={ui} />;
+    body = (
+      <Text
+        slug={novel.slug}
+        id={chapter.id}
+        file={file.value}
+        lang={ui}
+        textLang={slotTag(lang, original.tag)}
+      />
+    );
   else if (file.status === "error")
     body = (
       <div lang={ui}>
@@ -189,7 +197,20 @@ function Loading({ lang }: { lang: Lang }) {
 }
 
 /** The chapter's text; `lang` is the interface language, used for its headings and labels. */
-function Text({ slug, id, file, lang }: { slug: string; id: string; file: ChapterFile; lang: Lang }) {
+/** The chapter's blocks and notes; `lang` is the interface language and `textLang` the text's language tag. */
+function Text({
+  slug,
+  id,
+  file,
+  lang,
+  textLang,
+}: {
+  slug: string;
+  id: string;
+  file: ChapterFile;
+  lang: Lang;
+  textLang: string;
+}) {
   const t = strings(lang);
   const root = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -238,9 +259,9 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
             <Blocks blocks={file.afterword} lang={lang} section="afterword" />
           </details>
         )}
-        <TlNotes notes={file.tlNotes} lang={lang} />
+        <TlNotes notes={file.tlNotes} lang={lang} textLang={textLang} />
       </div>
-      <TlTip root={root} notes={file.tlNotes} footnotes={footnotes.text} lang={lang} />
+      <TlTip root={root} notes={file.tlNotes} footnotes={footnotes.text} lang={lang} textLang={textLang} />
     </AnchorScope>
   );
 }

@@ -40,7 +40,15 @@ const tlNotes: TlNote[] = [
  * The chapter text as ChapterText assembles it: the blocks, the footnote index and the tip. `collapsed` puts
  * the text or the footnote list inside a closed `<details>`, as a foreword or afterword is.
  */
-function Chapter({ lang = "en", collapsed }: { lang?: Lang; collapsed?: "text" | "notes" }) {
+function Chapter({
+  lang = "en",
+  textLang = lang,
+  collapsed,
+}: {
+  lang?: Lang;
+  textLang?: string;
+  collapsed?: "text" | "notes";
+}) {
   const root = useRef<HTMLDivElement>(null);
   const { text: lines, footnotes } = richOf([text, notes]);
   const index = footnoteIndex(lang, lines, footnotes);
@@ -59,7 +67,7 @@ function Chapter({ lang = "en", collapsed }: { lang?: Lang; collapsed?: "text" |
         {part(text, "text")}
         {part(notes, "notes")}
       </div>
-      <TlTip root={root} notes={tlNotes} footnotes={index.text} lang={lang} />
+      <TlTip root={root} notes={tlNotes} footnotes={index.text} lang={lang} textLang={textLang} />
     </AnchorScope>
   );
 }
@@ -127,17 +135,18 @@ describe("author footnotes", () => {
   it("tags its interface text with the interface language and leaves the note text to the article", () => {
     render(
       <article lang="zh-Hans">
-        <Chapter />
+        <Chapter textLang="zh-Hans" />
       </article>,
     );
     expect(first().getAttribute("lang")).toBe("en");
     press(first());
     const popup = screen.getByRole("dialog", { name: "Footnote 1" });
-    expect(popup.getAttribute("lang")).toBeNull();
-    expect(document.getElementById(popup.getAttribute("aria-labelledby") ?? "")?.getAttribute("lang")).toBe(
-      "en",
+    expect(popup.getAttribute("lang")).toBe("en");
+    expect(screen.getByRole("link", { name: "Go to footnote" }).closest("[lang]")).toBe(popup);
+    const prose = [...popup.querySelectorAll("span[lang]")].find((s) =>
+      s.textContent.includes("The source of the claim."),
     );
-    expect(screen.getByRole("link", { name: "Go to footnote" }).getAttribute("lang")).toBe("en");
+    expect(prose?.getAttribute("lang")).toBe("zh-Hans");
   });
 
   it("opens the footnote on a click and closes it on a second click", () => {

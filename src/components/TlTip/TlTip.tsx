@@ -45,12 +45,16 @@ export function TlTip({
   notes,
   footnotes = NO_FOOTNOTES,
   lang = "en",
+  textLang,
 }: {
   root: RefObject<HTMLElement | null>;
   notes: readonly TlNote[];
   /** Author footnote texts by number, for markers rendered as buttons with `data-fn`. */
   footnotes?: ReadonlyMap<number, Rich>;
+  /** The interface language, for the tip's name and jump link. */
   lang?: Lang;
+  /** The language tag of the chapter text the notes are written in. */
+  textLang: string;
 }) {
   const [shown, setShown] = useState<{ el: HTMLElement; kind: Kind; n: number } | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
@@ -282,27 +286,26 @@ export function TlTip({
       className={cx(tl.tlTip, open && tl.on)}
       // A footnote opened by its button is a small non-modal popup; a translator's note is a tooltip.
       role={footnote ? "dialog" : "tooltip"}
-      // The dialog's name comes from a hidden element in the interface language, since the tip itself holds
-      // text in the chapter's language.
-      aria-labelledby={footnote && shown ? `${tipId}-name` : undefined}
+      aria-label={footnote && shown ? t.footnote(shown.n) : undefined}
       aria-hidden={!open}
+      // The tip's name and jump link are interface text; the note itself gets the chapter's language back.
+      lang={lang}
     >
-      {footnote && shown && (
-        <span id={`${tipId}-name`} hidden lang={lang}>
-          {t.footnote(shown.n)}
-        </span>
-      )}
       {note && (
         <>
           <b className={tl.k}>{note.n}</b>
-          <RichText runs={note.note} />
+          <span lang={textLang}>
+            <RichText runs={note.note} />
+          </span>
         </>
       )}
       {footnote && shown && (
         <>
           <b className={tl.k}>{shown.n}</b>
-          <RichText runs={footnote} />
-          <a className={tl.tipLink} href={`#fn-${String(shown.n)}`} lang={lang}>
+          <span lang={textLang}>
+            <RichText runs={footnote} />
+          </span>
+          <a className={tl.tipLink} href={`#fn-${String(shown.n)}`}>
             {t.goToFootnote}
           </a>
         </>
