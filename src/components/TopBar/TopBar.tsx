@@ -29,7 +29,8 @@ export function TopBar({
   onLang,
   actions,
 }: {
-  title: string;
+  /** The page title; an element when parts of it need their own language tag. */
+  title: ReactNode;
   menu?: ReactNode;
   actions?: ReactNode;
   novel?: Title;

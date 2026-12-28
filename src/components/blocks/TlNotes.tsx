@@ -8,7 +8,7 @@ export function TlNotes({ notes, lang }: { notes: readonly TlNote[]; lang: Lang 
   const t = strings(lang);
   if (!notes.length) return null;
   return (
-    <section className={tl.tlNotes} aria-label={t.tlNotes}>
+    <section className={tl.tlNotes} aria-label={t.tlNotes} lang={lang}>
       <h2>{t.tlNotes}</h2>
       <ol>
         {notes.map((note) => (

@@ -8,6 +8,7 @@ import {
   SCHEMA_VERSION,
   type NovelManifest as Manifest,
 } from "@/shared/schema.ts";
+import { ChapterLabel } from "@/src/components/ChapterLabel/ChapterLabel.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { chapterLabel, chapterNumber, strings } from "@/src/lib/i18n.ts";
 import { interfaceLang, originalOf, originalTag, slotTag } from "@/src/lib/original.ts";
@@ -16,10 +17,12 @@ import { store } from "@/src/state/store.ts";
 import { NovelPage } from "@/src/pages/NovelPage/NovelPage.tsx";
 import { NovelRoute } from "@/src/app/NovelRoute.tsx";
 
-// The manifest never arrives, so a route shows its loading status.
+// The manifest never arrives unless a test sets one, so a route shows its loading status.
+const manifests = vi.hoisted((): { next: unknown } => ({ next: undefined }));
 vi.mock("@/src/lib/content.ts", async (original) => ({
   ...(await original<typeof import("@/src/lib/content.ts")>()),
-  loadManifest: () => new Promise<never>(() => undefined),
+  loadManifest: () =>
+    manifests.next === undefined ? new Promise<never>(() => undefined) : Promise.resolve(manifests.next),
 }));
 
 const entry = (no: string, en?: string) =>
@@ -131,6 +134,7 @@ beforeEach(() => {
   store.setSettings({ lang: "en" });
 });
 afterEach(() => {
+  manifests.next = undefined;
   cleanup();
   vi.unstubAllGlobals();
   store.setSettings({ lang: "en" });
@@ -193,6 +197,32 @@ describe("a Chinese novel's pages", () => {
   });
 });
 
+describe("chapter labels as markup", () => {
+  it("tag the whole label in the original slot and only a fallback title in English", () => {
+    const { container } = render(
+      <OriginalContext value="zh-Hans">
+        <p>
+          <ChapterLabel entry={entry("3")} lang="ja" />
+        </p>
+        <p>
+          <ChapterLabel entry={entry("3")} lang="en" />
+        </p>
+        <p>
+          <ChapterLabel entry={entry("4", "Four")} lang="en" />
+        </p>
+      </OriginalContext>,
+    );
+    const [ja, fallback, english] = [...container.querySelectorAll("p")];
+    expect(ja?.querySelector("span")?.getAttribute("lang")).toBe("zh-Hans");
+    expect(ja?.textContent).toBe("第3章\u3000标题");
+    expect(fallback?.textContent).toBe("Chapter 3: 标题");
+    expect(fallback?.querySelector("span")?.textContent).toBe("标题");
+    expect(fallback?.querySelector("span")?.getAttribute("lang")).toBe("zh-Hans");
+    expect(english?.textContent).toBe("Chapter 4: Four");
+    expect(english?.querySelector("span")).toBeNull();
+  });
+});
+
 describe("a Chinese novel's route", () => {
   it("shows its loading status in English and sets the page language before the manifest arrives", () => {
     store.setSettings({ lang: "ja" });
@@ -200,6 +230,17 @@ describe("a Chinese novel's route", () => {
     expect(document.documentElement.lang).toBe("en");
     expect(document.documentElement.dataset.original).toBe("zh-Hans");
     expect(screen.queryByText("読み込み中…")).toBeNull();
+  });
+
+  it("takes the original from the manifest once it loads, over a library entry without one", async () => {
+    store.setSettings({ lang: "ja" });
+    const stale: LibraryEntry = { ...chineseEntry };
+    delete stale.original;
+    manifests.next = chinese;
+    render(<NovelRoute route={{ page: "novel", slug: "sample-zh" }} entry={stale} lang="ja" />);
+    expect(await screen.findByText("An English tagline")).toBeTruthy();
+    expect(document.documentElement.lang).toBe("en");
+    expect(document.documentElement.dataset.original).toBe("zh-Hans");
   });
 });
 

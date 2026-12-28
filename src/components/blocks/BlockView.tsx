@@ -99,7 +99,9 @@ export function BlockView({
     case "chat":
       return (
         <div className={styles.chat} {...a}>
-          <div className={styles.label}>{t.liveChat}</div>
+          <div className={styles.label} lang={lang}>
+            {t.liveChat}
+          </div>
           {block.msgs.map((msg, index) => (
             <ChatMessage key={index} msg={msg} part={index} />
           ))}
@@ -189,7 +191,12 @@ export function BlockView({
                 <span>
                   <RichText runs={item.c} />
                   {first && footnotes.marked.has(n) && (
-                    <a className={styles.fnBack} href={`#fnref-${String(n)}`} aria-label={t.backToText}>
+                    <a
+                      className={styles.fnBack}
+                      href={`#fnref-${String(n)}`}
+                      aria-label={t.backToText}
+                      lang={lang}
+                    >
                       ↩
                     </a>
                   )}

@@ -30,7 +30,7 @@ export function LineChat({
             {item.side === "out" && item.read && <span className={styles.lnRead}>{item.read}</span>}
             <div className={styles.lnBubble}>
               {/* Names the sender for screen readers, which can't see which side a bubble sits on. */}
-              <span className={styles.srOnly}>
+              <span className={styles.srOnly} lang={lang}>
                 {item.side === "out" ? t.lineMine : t.lineFrom(block.title)}
               </span>
               <Lines lines={item.lines} />

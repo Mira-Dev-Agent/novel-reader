@@ -212,7 +212,6 @@ describe("a Chinese original", () => {
   it("offers the original in Chinese from the English slot and tags the original title", () => {
     show(only(["ja"]), "en");
     expect(screen.getByRole("button", { name: "阅读中文原文" }).getAttribute("lang")).toBe("zh-Hans");
-    const titles = screen.getAllByText("一");
-    expect(titles.some((title) => title.getAttribute("lang") === "zh-Hans")).toBe(true);
+    expect(screen.getByRole("heading", { level: 1 }).getAttribute("lang")).toBe("zh-Hans");
   });
 });

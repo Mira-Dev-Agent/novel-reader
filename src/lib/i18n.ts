@@ -410,13 +410,15 @@ export function partIsOriginal(part: Part, lang: Lang): boolean {
   return lang === "ja" || part.title.en === undefined;
 }
 
+/** The number part of `chapterLabel`, e.g. "Chapter 7: ", "7話　" or "第7章　"; empty for unnumbered chapters. */
+export function chapterPrefix(entry: ChapterEntry, lang: Lang, original: Original): string {
+  if (!entry.no) return "";
+  return lang === "ja" ? `${originalOf({ original }).number(entry.no)}\u3000` : `Chapter ${entry.no}: `;
+}
+
 /** Full chapter label, e.g. "Chapter 7: A Title", "7話　題名" or "第7章　标题". */
 export function chapterLabel(entry: ChapterEntry, lang: Lang, original: Original): string {
-  const title = chapterTitle(entry, lang);
-  if (!entry.no) return title;
-  return lang === "ja"
-    ? `${originalOf({ original }).number(entry.no)}\u3000${title}`
-    : `Chapter ${entry.no}: ${title}`;
+  return chapterPrefix(entry, lang, original) + chapterTitle(entry, lang);
 }
 
 /** A storage size for display, e.g. "3.2 MB". */

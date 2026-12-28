@@ -15,6 +15,7 @@ import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
+import { ChapterLabel } from "@/src/components/ChapterLabel/ChapterLabel.tsx";
 import { Link } from "@/src/lib/router.tsx";
 import { useInterfaceLang, useOriginal } from "@/src/state/original.ts";
 import { store, useView } from "@/src/state/store.ts";
@@ -63,7 +64,7 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
       scrollKey={`${id}/${lang}`}
       bar={
         <TopBar
-          title={nav ? chapterLabel(nav.chapter, lang, original) : t.contents}
+          title={nav ? <ChapterLabel entry={nav.chapter} lang={lang} /> : t.contents}
           novel={novel.title}
           onLang={switchLang}
           menu={<Toc novel={novel} id={id} lang={lang} />}
