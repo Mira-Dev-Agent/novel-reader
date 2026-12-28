@@ -2,6 +2,7 @@ import type { ChapterEntry, Lang } from "@/shared/schema.ts";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { Link } from "@/src/lib/router.tsx";
+import { useInterfaceLang, useOriginal } from "@/src/state/original.ts";
 import { ICONS } from "@/src/components/IconButton/icons.tsx";
 import styles from "@/src/pages/ChapterPage/ChapterNav.module.css";
 
@@ -25,7 +26,8 @@ export function ChapterNav({
   /** Runs before the Next link navigates; see Link's onNavigate. */
   onNext?: () => boolean | Promise<boolean>;
 }) {
-  const t = strings(lang);
+  const t = strings(useInterfaceLang());
+  const original = useOriginal();
   const link = (
     chapter: ChapterEntry | null,
     cls: string | undefined,
@@ -35,7 +37,7 @@ export function ChapterNav({
     chapter ? (
       <Link className={cls} href={`/${slug}/chapters/${chapter.id}`} {...(onNavigate ? { onNavigate } : {})}>
         <small>{word}</small>
-        {chapterLabel(chapter, lang)}
+        <span lang={lang === "ja" ? original : undefined}>{chapterLabel(chapter, lang, original)}</span>
       </Link>
     ) : (
       <span className={styles.disabled} aria-hidden="true">

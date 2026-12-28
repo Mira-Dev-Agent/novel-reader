@@ -16,6 +16,7 @@ import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { Link } from "@/src/lib/router.tsx";
+import { useInterfaceLang, useOriginal } from "@/src/state/original.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { ChapterNav } from "@/src/pages/ChapterPage/ChapterNav.tsx";
 import { ChapterText } from "@/src/pages/ChapterPage/ChapterText.tsx";
@@ -28,7 +29,8 @@ import type { SwitchAnchor, VisitControls } from "@/src/pages/ChapterPage/useRea
 export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string }) {
   const view = useView();
   const lang = view.settings.lang;
-  const t = strings(lang);
+  const t = strings(useInterfaceLang());
+  const original = useOriginal();
   const nav = chapterNav(novel, id);
   // The unit a language switch keeps in view, carried across the text's remount in the other language and
   // reused by further switches until the reader moves (useReadingPosition.ts).
@@ -51,9 +53,9 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
   const finish = () => controlsRef.current?.finish() ?? true;
 
   useEffect(() => {
-    const label = nav ? chapterLabel(nav.chapter, lang) : t.notFound;
+    const label = nav ? chapterLabel(nav.chapter, lang, original) : t.notFound;
     document.title = `${label} · ${lang === "ja" ? novel.title.ja : novel.title.en}`;
-  }, [nav, lang, novel.title, t.notFound]);
+  }, [nav, lang, original, novel.title, t.notFound]);
 
   return (
     <PageShell
@@ -61,7 +63,7 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
       scrollKey={`${id}/${lang}`}
       bar={
         <TopBar
-          title={nav ? chapterLabel(nav.chapter, lang) : t.contents}
+          title={nav ? chapterLabel(nav.chapter, lang, original) : t.contents}
           novel={novel.title}
           onLang={switchLang}
           menu={<Toc novel={novel} id={id} lang={lang} />}

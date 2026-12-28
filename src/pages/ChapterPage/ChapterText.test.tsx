@@ -172,3 +172,47 @@ describe("background loading", () => {
     expect(prefetchChapters).toHaveBeenLastCalledWith(novel, jaOnly, next, "en");
   });
 });
+
+describe("a Chinese original", () => {
+  const zh = { slug: "novel", original: "zh-Hans" } as NovelManifest;
+  const only = (langs: ChapterEntry["langs"]): ChapterEntry => ({
+    id: "001",
+    no: "7",
+    title: { ja: "一" },
+    langs,
+  });
+  const show = (chapter: ChapterEntry, lang: "en" | "ja") =>
+    render(
+      <ChapterText
+        novel={zh}
+        chapter={chapter}
+        next={null}
+        index={0}
+        total={1}
+        lang={lang}
+        anchorRef={{ current: null }}
+        controlsRef={{ current: null }}
+        onSwitch={() => undefined}
+      />,
+    );
+
+  it("tags the original text and numbers it in the original's style, with English interface text", () => {
+    const { container } = show(only(["en"]), "ja");
+    expect(container.querySelector("article")?.getAttribute("lang")).toBe("zh-Hans");
+    expect(screen.getByText("第7章 · 1 / 1")).toBeTruthy();
+    expect(
+      screen
+        .getByText("The original text of this chapter isn't available.")
+        .closest("[lang]")
+        ?.getAttribute("lang"),
+    ).toBe("en");
+    expect(screen.getByRole("button", { name: "Read in English" }).getAttribute("lang")).toBe("en");
+  });
+
+  it("offers the original in Chinese from the English slot and tags the original title", () => {
+    show(only(["ja"]), "en");
+    expect(screen.getByRole("button", { name: "阅读中文原文" }).getAttribute("lang")).toBe("zh-Hans");
+    const titles = screen.getAllByText("一");
+    expect(titles.some((title) => title.getAttribute("lang") === "zh-Hans")).toBe(true);
+  });
+});

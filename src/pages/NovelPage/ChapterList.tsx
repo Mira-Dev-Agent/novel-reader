@@ -1,11 +1,21 @@
-import { useState, type ChangeEvent } from "react";
+import { Fragment, useState, type ChangeEvent } from "react";
 import { chapterGroups } from "@/shared/content.ts";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
-import { chapterNumber, chapterTitle, partIsJa, partTitle, strings } from "@/src/lib/i18n.ts";
+import {
+  chapterNumber,
+  chapterTitle,
+  partIsOriginal,
+  partTitle,
+  strings,
+  titleIsOriginal,
+} from "@/src/lib/i18n.ts";
+import { originalTag } from "@/src/lib/original.ts";
 import { Link } from "@/src/lib/router.tsx";
 import type { NovelDownloads } from "@/src/offline/downloads.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import { store } from "@/src/state/store.ts";
+import { Gap } from "@/src/components/Gap/Gap.tsx";
 import { ChapterDownload, PartCount, PartDownload } from "@/src/pages/NovelPage/DownloadControls.tsx";
 import { SectionHeading } from "@/src/pages/NovelPage/SectionHeading.tsx";
 import styles from "@/src/pages/NovelPage/ChapterList.module.css";
@@ -30,7 +40,8 @@ export function ChapterList({
   currentId: string | undefined;
   downloads: NovelDownloads | null;
 }) {
-  const t = strings(lang);
+  const t = strings(useInterfaceLang());
+  const original = originalTag(novel);
   const [editing, setEditing] = useState(false);
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
   const [anchor, setAnchor] = useState<number | null>(null);
@@ -93,31 +104,37 @@ export function ChapterList({
       <div className={cx(styles.chapterGroups, editing && styles.editing)}>
         {groups.map((group) => (
           <div key={group.part?.first ?? ""} className={styles.group}>
+            {/* A gap before a part's first chapter goes above the part's heading. */}
+            {group.chapters[0]?.chapter.gap && <Gap gap={group.chapters[0].chapter.gap} />}
             {group.part && (
               <div className={styles.partRow}>
                 <h3
-                  className={cx(styles.partHeading, partIsJa(group.part, lang) && styles.ja)}
-                  lang={partIsJa(group.part, lang) ? "ja" : undefined}
+                  className={cx(styles.partHeading, partIsOriginal(group.part, lang) && styles.ja)}
+                  lang={partIsOriginal(group.part, lang) ? original : undefined}
                 >
                   {partTitle(group.part, lang)}
                 </h3>
                 {!editing && downloads && (
                   <>
-                    <PartCount group={group} state={downloads} lang={lang} />
+                    <PartCount group={group} state={downloads} />
                     <PartDownload novel={novel} group={group} state={downloads} lang={lang} />
                   </>
                 )}
               </div>
             )}
             <ul className={styles.chapters}>
-              {group.chapters.map(({ chapter, index }) => {
+              {group.chapters.map(({ chapter, index }, i) => {
                 const has = chapter.langs.includes(lang);
                 const read = marks[chapter.id] === "read";
                 const className = cx(chapter.id === currentId && styles.current, !has && styles.pending);
                 const inner = (
                   <>
-                    <span className={styles.n}>{chapterNumber(chapter, lang)}</span>
-                    <span>{chapterTitle(chapter, lang)}</span>
+                    <span className={styles.n} lang={lang === "ja" ? original : undefined}>
+                      {chapterNumber(chapter, lang, original)}
+                    </span>
+                    <span lang={titleIsOriginal(chapter, lang) ? original : undefined}>
+                      {chapterTitle(chapter, lang)}
+                    </span>
                     {read && (
                       <span className={styles.tick} aria-label={t.readTick} role="img">
                         ✓
@@ -126,33 +143,40 @@ export function ChapterList({
                   </>
                 );
                 return (
-                  <li key={chapter.id}>
-                    {editing ? (
-                      <label className={className}>
-                        <input
-                          type="checkbox"
-                          checked={selected.has(chapter.id)}
-                          onChange={(e) => {
-                            // React reports checkbox changes from the click event, which carries the Shift key.
-                            toggle(index, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey);
-                          }}
-                        />
-                        {inner}
-                      </label>
-                    ) : (
-                      <>
-                        <Link
-                          href={`/${novel.slug}/chapters/${chapter.id}`}
-                          className={className || undefined}
-                        >
-                          {inner}
-                        </Link>
-                        {downloads && (
-                          <ChapterDownload novel={novel} chapter={chapter} state={downloads} lang={lang} />
-                        )}
-                      </>
+                  <Fragment key={chapter.id}>
+                    {chapter.gap && i > 0 && (
+                      <li className={styles.gapRow}>
+                        <Gap gap={chapter.gap} />
+                      </li>
                     )}
-                  </li>
+                    <li>
+                      {editing ? (
+                        <label className={className}>
+                          <input
+                            type="checkbox"
+                            checked={selected.has(chapter.id)}
+                            onChange={(e) => {
+                              // React reports checkbox changes from the click event, which carries the Shift key.
+                              toggle(index, e.target.checked, (e.nativeEvent as MouseEvent).shiftKey);
+                            }}
+                          />
+                          {inner}
+                        </label>
+                      ) : (
+                        <>
+                          <Link
+                            href={`/${novel.slug}/chapters/${chapter.id}`}
+                            className={className || undefined}
+                          >
+                            {inner}
+                          </Link>
+                          {downloads && (
+                            <ChapterDownload novel={novel} chapter={chapter} state={downloads} lang={lang} />
+                          )}
+                        </>
+                      )}
+                    </li>
+                  </Fragment>
                 );
               })}
             </ul>

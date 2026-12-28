@@ -86,6 +86,10 @@
   font-variant-numeric: tabular-nums;
   text-align: left;
 }
+/* Chinese numbers carry 第…章 around up to four digits. */
+.toc li .n:lang(zh) {
+  width: 5.5em;
+}
 .toc li .read {
   margin-left: auto;
   color: var(--accent);

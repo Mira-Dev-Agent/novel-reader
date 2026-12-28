@@ -1,11 +1,12 @@
 import { useRef, useState, type CSSProperties } from "react";
+import type { Original } from "@/shared/schema.ts";
 import { coverUrl } from "@/src/lib/content.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { ImageViewer } from "@/src/components/ImageViewer/ImageViewer.tsx";
 import styles from "@/src/components/Cover/Cover.module.css";
 
 /**
- * A cover image, or a generated cover (a gradient in the novel's colours with its Japanese title) when the
+ * A cover image, or a generated cover (a gradient in the novel's colours with its original title) when the
  * novel has no artwork or the image fails to load.
  *
  * With `viewLabel`, a cover with artwork is a button that opens the artwork in the full-screen image viewer;
@@ -20,6 +21,7 @@ export function Cover({
   cover,
   colors,
   titleJa,
+  original = "ja",
   alt = "",
   lazy,
   className,
@@ -29,6 +31,8 @@ export function Cover({
   cover: string | undefined;
   colors: readonly [string, string] | undefined;
   titleJa: string;
+  /** Language of `titleJa`, the original title. */
+  original?: Original | undefined;
   alt?: string;
   lazy?: boolean;
   className?: string;
@@ -80,7 +84,7 @@ export function Cover({
   const style = { "--c1": colors?.[0] ?? "#6b3b6e", "--c2": colors?.[1] ?? "#b5573b" } as CSSProperties;
   return (
     <div className={cx(styles.cover, styles.gen, className)} style={style}>
-      <span className={styles.jt} lang="ja">
+      <span className={styles.jt} lang={original}>
         {titleJa}
       </span>
     </div>

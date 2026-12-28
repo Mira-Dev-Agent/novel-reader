@@ -4,6 +4,7 @@ import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { APP_VERSION } from "@/src/lib/version.ts";
 import { claimSettingsSheetOpen } from "@/src/state/settingsSheet.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { Segmented } from "@/src/components/Segmented/Segmented.tsx";
 import { Diagnostics } from "@/src/components/SettingsSheet/Diagnostics.tsx";
@@ -24,7 +25,7 @@ export function SettingsSheet({
   onClose: () => void;
 }) {
   const { settings } = useView();
-  const t = strings(settings.lang);
+  const t = strings(useInterfaceLang());
   const ref = useRef<HTMLDivElement>(null);
 
   // Publishes the open state so the Android app update notices show inside the sheet while it covers them.

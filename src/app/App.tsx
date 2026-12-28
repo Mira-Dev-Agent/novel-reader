@@ -36,7 +36,7 @@ import { Denied } from "@/src/app/Denied.tsx";
 import { Frame } from "@/src/app/Frame.tsx";
 import { NovelRoute } from "@/src/app/NovelRoute.tsx";
 import { Redirect } from "@/src/app/Redirect.tsx";
-import { useApplySettings } from "@/src/app/useApplySettings.ts";
+import { useApplySettings, useDocumentLang } from "@/src/app/useApplySettings.ts";
 
 export function App() {
   const view = useView();
@@ -79,6 +79,13 @@ export function App() {
 function Reader({ lang }: { lang: Lang }) {
   const route = parseRoute(usePath());
   const library = useResource("library", loadLibrary);
+  // A novel's pages set the page language themselves (NovelRoute), from the manifest once it has loaded.
+  const novelPage =
+    library.status === "ok" &&
+    route.page !== "library" &&
+    route.page !== "downloads" &&
+    findNovel(library.value, route.slug)?.canonical === true;
+  useDocumentLang(lang, "ja", !novelPage);
   useEffect(() => {
     void checkDaily();
     const onVisible = () => {

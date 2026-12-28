@@ -3,7 +3,7 @@ import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { usePath } from "@/src/lib/router.tsx";
 import { isRestoring, lastAppScroll, noteReaderScroll } from "@/src/lib/scroll.ts";
-import { useView } from "@/src/state/store.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
 import styles from "@/src/components/BackToTop/BackToTop.module.css";
 
@@ -40,7 +40,7 @@ const OPEN_MODAL = '[aria-modal="true"]:not([inert])';
  * focus when it hides, focus first moves to the scroll area, so keyboard scrolling keeps working.
  */
 export function BackToTop({ scroller }: { scroller: RefObject<HTMLElement | null> }) {
-  const t = strings(useView().settings.lang);
+  const t = strings(useInterfaceLang());
   const path = usePath();
   const [shown, setShown] = useState(false);
   const button = useRef<HTMLButtonElement>(null);

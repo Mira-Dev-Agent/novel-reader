@@ -10,8 +10,10 @@ import { useResource } from "@/src/hooks/useResource.ts";
 import { loadChapter } from "@/src/lib/content.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { prefetchChapters } from "@/src/lib/prefetch.ts";
-import { chapterTitle, strings } from "@/src/lib/i18n.ts";
+import { chapterTitle, strings, titleIsOriginal } from "@/src/lib/i18n.ts";
+import { originalOf, slotTag } from "@/src/lib/original.ts";
 import { fileUnits } from "@/src/lib/readingUnits.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import { store } from "@/src/state/store.ts";
 import { Missing } from "@/src/pages/ChapterPage/Missing.tsx";
 import styles from "@/src/pages/ChapterPage/ChapterText.module.css";
@@ -28,7 +30,8 @@ const LANG_CLASS: Readonly<Record<Lang, string>> = { en: styles.en, ja: styles.j
 export const SPINNER_DELAY_MS = 150;
 
 /**
- * One chapter's heading and text in the reading language, or a placeholder when it has no text. Once either is
+ * One chapter's heading and text in the reading language (tagged with the novel's original language when the
+ * original is read; the interface strings follow `useInterfaceLang`), or a placeholder when it has no text. Once either is
  * on screen, the chapter's other language and the next chapter are loaded in the background (prefetch.ts). Where
  * the text opens and the saving of the reader's place are the visit's reading position (useReadingPosition.ts).
  */
@@ -56,7 +59,9 @@ export function ChapterText({
   controlsRef: { current: VisitControls | null };
   onSwitch: (lang: Lang) => void;
 }) {
-  const t = strings(lang);
+  const ui = useInterfaceLang();
+  const t = strings(ui);
+  const original = originalOf(novel);
   const has = chapter.langs.includes(lang);
   // The manifest's current version tag for this file. It is part of the resource key, so a newer manifest
   // reloads a chapter already on screen instead of keeping the text loaded for the older tag.
@@ -108,39 +113,55 @@ export function ChapterText({
     controlsRef,
   });
 
-  const kicker = `${chapter.no ? (lang === "ja" ? `${chapter.no}話 · ` : `Chapter ${chapter.no} · `) : ""}${String(index + 1)} / ${String(total)}`;
+  const kicker = `${chapter.no ? (lang === "ja" ? `${original.number(chapter.no)} · ` : `Chapter ${chapter.no} · `) : ""}${String(index + 1)} / ${String(total)}`;
   const other: Lang = lang === "en" ? "ja" : "en";
+  // The switch is labelled in the language it switches to.
+  const readInOther = other === "ja" ? original.readIn : "Read in English";
 
   let body;
   if (missing)
     body = (
-      <Missing>
-        <p>{t.notTranslated}</p>
+      // Interface text inside the article, which carries the text's language.
+      <Missing lang={ui}>
+        <p>{lang === "en" ? t.notTranslated : t.originalMissing}</p>
         {chapter.langs.includes(other) && (
           <button
             type="button"
             className="pill-button"
+            lang={slotTag(other, original.tag)}
             onClick={() => {
               onSwitch(other);
             }}
           >
-            {t.readInOther}
+            {readInOther}
           </button>
         )}
       </Missing>
     );
   else if (file.status === "ok")
-    body = <Text slug={novel.slug} id={chapter.id} file={file.value} lang={lang} />;
-  else if (file.status === "error") body = <Status error={file.error} retry={file.retry} lang={lang} />;
-  else body = <Loading lang={lang} />;
+    body = <Text slug={novel.slug} id={chapter.id} file={file.value} lang={ui} />;
+  else if (file.status === "error")
+    body = (
+      <div lang={ui}>
+        <Status error={file.error} retry={file.retry} lang={ui} />
+      </div>
+    );
+  else
+    body = (
+      <div lang={ui}>
+        <Loading lang={ui} />
+      </div>
+    );
 
   return (
-    <article ref={articleRef} className={LANG_CLASS[lang]} lang={lang}>
+    <article ref={articleRef} className={LANG_CLASS[lang]} lang={slotTag(lang, original.tag)}>
       <div ref={headingRef} className={styles.chHead}>
         <div className={styles.num}>{kicker}</div>
-        <h1>{chapterTitle(chapter, lang)}</h1>
+        <h1 lang={lang === "en" && titleIsOriginal(chapter, lang) ? original.tag : undefined}>
+          {chapterTitle(chapter, lang)}
+        </h1>
         {lang === "en" && (
-          <div className={styles.orig} lang="ja">
+          <div className={styles.orig} lang={original.tag}>
             {chapter.title.ja}
           </div>
         )}
@@ -167,6 +188,7 @@ function Loading({ lang }: { lang: Lang }) {
   return shown ? <Status lang={lang} /> : null;
 }
 
+/** The chapter's text; `lang` is the interface language, used for its headings and labels. */
 function Text({ slug, id, file, lang }: { slug: string; id: string; file: ChapterFile; lang: Lang }) {
   const t = strings(lang);
   const root = useRef<HTMLDivElement>(null);
@@ -204,7 +226,7 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
       <div ref={root}>
         {file.foreword && (
           <details className={cx(styles.afterword, styles.foreword)}>
-            <summary>{t.foreword}</summary>
+            <summary lang={lang}>{t.foreword}</summary>
             <Blocks blocks={file.foreword} lang={lang} section="foreword" />
           </details>
         )}
@@ -212,7 +234,7 @@ function Text({ slug, id, file, lang }: { slug: string; id: string; file: Chapte
         <div ref={end} className={styles.textEnd} aria-hidden="true" />
         {file.afterword && (
           <details className={styles.afterword}>
-            <summary>{t.afterword}</summary>
+            <summary lang={lang}>{t.afterword}</summary>
             <Blocks blocks={file.afterword} lang={lang} section="afterword" />
           </details>
         )}
