@@ -57,6 +57,10 @@ article.ja p {
   text-indent: 1em;
   margin-bottom: 0.6em;
 }
+/* Chinese paragraphs open with a two-character indent. */
+article.ja:lang(zh) p {
+  text-indent: 2em;
+}
 .afterword {
   margin-top: 3em;
   border-top: 1px solid var(--line);

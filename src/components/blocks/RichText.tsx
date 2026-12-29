@@ -40,6 +40,8 @@ function RunView({ run }: { run: Run }) {
               data-fn={run.n}
               id={anchors.has(run) ? `fnref-${String(run.n)}` : undefined}
               aria-label={strings(footnotes.lang).footnote(run.n)}
+              // The label is interface text, inside an article tagged with the chapter's language.
+              lang={footnotes.lang}
               aria-expanded={false}
             >
               {run.n}

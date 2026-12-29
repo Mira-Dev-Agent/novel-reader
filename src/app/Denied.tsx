@@ -4,6 +4,7 @@ import { strings } from "@/src/lib/i18n.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { getDenial } from "@/src/state/denial.ts";
 import { Frame } from "@/src/app/Frame.tsx";
+import { useDocumentLang } from "@/src/app/useApplySettings.ts";
 import { LibraryContext } from "@/src/state/library.ts";
 import styles from "@/src/app/Denied.module.css";
 
@@ -21,6 +22,7 @@ export const SIGN_OUT_PATH = "/cdn-cgi/access/logout";
  */
 export function Denied({ lang }: { lang: Lang }) {
   const t = strings(lang);
+  useDocumentLang(lang);
   const [checking, setChecking] = useState(false);
   const check = () => {
     setChecking(true);

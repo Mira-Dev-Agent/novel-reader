@@ -35,9 +35,19 @@ export const CHAPTER_IDS_VERSION = 3;
 /** Newest chapter format this reader reads. Files with a higher `schemaVersion` are reported as newer content. */
 export const NEWEST_CHAPTER_VERSION = CHAPTER_IDS_VERSION;
 
+/**
+ * The two reading slots: `en` is the English translation and `ja` the original text. The `ja` slot keeps its name
+ * for every novel, since it appears in file keys, manifests and stored settings; its actual language is the
+ * novel's `original` (Japanese unless the novel says otherwise).
+ */
 export const LANGS = ["en", "ja"] as const;
 export const Lang = z.enum(LANGS);
 export type Lang = z.infer<typeof Lang>;
+
+/** Languages an original text may be in, as BCP 47 tags. The first is the default for novels that don't say. */
+export const ORIGINALS = ["ja", "zh-Hans"] as const;
+export const Original = z.enum(ORIGINALS);
+export type Original = z.infer<typeof Original>;
 
 /** Lower-case words joined by single hyphens, e.g. `sample-novel`. Used for novel slugs and cover keys. */
 export const SLUG_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -506,11 +516,22 @@ export const Rev = z
   .max(128)
   .regex(/^[\x21-\x7e]+$/);
 
+/**
+ * Chapters missing from the list just before an entry, by the author's numbering, e.g. paid chapters that aren't
+ * available between two free runs. `from` and `to` are inclusive.
+ */
+export const Gap = z
+  .object({ from: z.int().min(0).max(1_000_000), to: z.int().min(0).max(1_000_000) })
+  .strict()
+  .refine((gap) => gap.from <= gap.to, { message: "gap ends before it starts" });
+export type Gap = z.infer<typeof Gap>;
+
 export const ChapterEntry = z
   .object({
     id: ChapterId,
     /** The author's chapter number as shown, e.g. "4.5"; empty for unnumbered entries like a prologue. */
     no: z.string().max(20),
+    /** The English title, and the title in the original language (the `ja` slot). */
     title: z.object({ en: Label.optional(), ja: Label }).strict(),
     /** Languages with a chapter file. Empty means the chapter is listed but has no text yet. */
     langs: z.array(Lang).max(LANGS.length),
@@ -520,6 +541,8 @@ export const ChapterEntry = z
      * was saved with to tell when a chapter was changed.
      */
     rev: z.object({ en: Rev.optional(), ja: Rev.optional() }).strict().optional(),
+    /** Chapters missing from the list just before this entry. */
+    gap: Gap.optional(),
   })
   .strict();
 export type ChapterEntry = z.infer<typeof ChapterEntry>;
@@ -538,6 +561,10 @@ export const Part = z
   .strict();
 export type Part = z.infer<typeof Part>;
 
+/**
+ * The novel's title in English and in the original language (the `ja` slot), and optionally the original title
+ * romanised (rōmaji for Japanese, pinyin for Chinese).
+ */
 export const NovelTitle = z.object({ en: Label, ja: Label, romaji: Label.optional() }).strict();
 
 export const Synopsis = z
@@ -579,6 +606,8 @@ export const NovelManifest = z
     chapters: z.array(ChapterEntry).max(10_000),
     /** Headings that split the chapter list, in reading order. Chapters before the first part have none. */
     parts: z.array(Part).max(1_000).optional(),
+    /** Language of the original text in the `ja` slot; Japanese when absent. */
+    original: Original.optional(),
   })
   .strict();
 export type NovelManifest = z.infer<typeof NovelManifest>;
@@ -595,6 +624,7 @@ export const LibraryEntry = z
     chapterCount: z.int().min(0),
     /** Chapters with an English file. */
     translatedCount: z.int().min(0),
+    original: NovelManifest.shape.original,
   })
   .strict();
 export type LibraryEntry = z.infer<typeof LibraryEntry>;

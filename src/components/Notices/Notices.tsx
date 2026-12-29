@@ -12,7 +12,7 @@ import { applyUpdate, useUpdateReady } from "@/src/offline/updates.ts";
 import { useConnection } from "@/src/state/connection.ts";
 import { signInAgain } from "@/src/state/session.ts";
 import { useSettingsSheetOpen } from "@/src/state/settingsSheet.ts";
-import { useView } from "@/src/state/store.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import styles from "@/src/components/Notices/Notices.module.css";
 
 /**
@@ -28,7 +28,7 @@ import styles from "@/src/components/Notices/Notices.module.css";
  * press on the covered notice would only close the sheet.
  */
 export function Notices() {
-  const t = strings(useView().settings.lang);
+  const t = strings(useInterfaceLang());
   const updateReady = useUpdateReady();
   const connection = useConnection();
   const sheetOpen = useSettingsSheetOpen();

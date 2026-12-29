@@ -15,12 +15,13 @@ import { formatBytes, strings } from "@/src/lib/i18n.ts";
 import { downloads, type NovelDownloads } from "@/src/offline/downloads.ts";
 import { needsDownload, summarize } from "@/src/offline/status.ts";
 import { signInAgain } from "@/src/state/session.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import { useView } from "@/src/state/store.ts";
 import styles from "@/src/pages/NovelPage/NovelDownloads.module.css";
 
 export function NovelDownloadMenu({ novel, state }: { novel: NovelManifest; state: NovelDownloads }) {
   const view = useView();
-  const t = strings(view.settings.lang);
+  const t = strings(useInterfaceLang());
   const marks = view.read[novel.slug] ?? {};
   const remaining = novel.chapters.filter((c) => needsDownload(c, state.stored.get(c.id)));
   const unread = remaining.filter((c) => marks[c.id] !== "read");
@@ -94,7 +95,7 @@ export function NovelDownloadMenu({ novel, state }: { novel: NovelManifest; stat
 }
 
 export function DownloadNotices({ novel, state }: { novel: NovelManifest; state: NovelDownloads }) {
-  const t = strings(useView().settings.lang);
+  const t = strings(useInterfaceLang());
   if (!state.loaded) return null;
   const summary = summarize(novel, state.stored, state);
   const job = state.job;

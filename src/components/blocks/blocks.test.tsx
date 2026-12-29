@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Block, Rich } from "@/shared/schema.ts";
 import { AnchorScope, firstAnchors } from "@/src/components/blocks/anchors.tsx";
@@ -28,12 +28,18 @@ describe("Blocks", () => {
             { n: 1, term: [{ k: "t", text: "senpai" }], note: [{ k: "t", text: "An upperclassman." }] },
           ]}
           lang="en"
+          textLang="ja"
         />
       </AnchorScope>,
     );
     expect(container.querySelectorAll("#tlref-1")).toHaveLength(1);
     expect(container.querySelectorAll(`.${tl.tl}`)).toHaveLength(2);
     expect(container.querySelector(`#tl-1 .${tl.back}`)?.getAttribute("href")).toBe("#tlref-1");
+    // The landmark is interface text; its notes get the text's language back, and their back links the interface's.
+    const section = screen.getByRole("region", { name: "Translator's notes" });
+    expect(section.getAttribute("lang")).toBe("en");
+    expect(section.querySelector("ol")?.getAttribute("lang")).toBe("ja");
+    expect(container.querySelector(`#tl-1 .${tl.back}`)?.getAttribute("lang")).toBe("en");
   });
 
   it("strikes through text and noted text marked `s`", () => {
@@ -268,6 +274,12 @@ describe("Blocks", () => {
       "Kouhai:",
       "Me:",
       "Me:",
+    ]);
+    // A named sender is the chapter's text; the generic "Me" is interface text.
+    expect(rows.map((r) => r.querySelector(`.${styles.srOnly}`)?.getAttribute("lang") ?? null)).toEqual([
+      null,
+      "en",
+      "en",
     ]);
   });
 

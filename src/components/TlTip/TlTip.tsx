@@ -45,12 +45,16 @@ export function TlTip({
   notes,
   footnotes = NO_FOOTNOTES,
   lang = "en",
+  textLang,
 }: {
   root: RefObject<HTMLElement | null>;
   notes: readonly TlNote[];
   /** Author footnote texts by number, for markers rendered as buttons with `data-fn`. */
   footnotes?: ReadonlyMap<number, Rich>;
+  /** The interface language, for the tip's name and jump link. */
   lang?: Lang;
+  /** The language tag of the chapter text the notes are written in. */
+  textLang: string;
 }) {
   const [shown, setShown] = useState<{ el: HTMLElement; kind: Kind; n: number } | null>(null);
   const tipRef = useRef<HTMLDivElement>(null);
@@ -284,17 +288,23 @@ export function TlTip({
       role={footnote ? "dialog" : "tooltip"}
       aria-label={footnote && shown ? t.footnote(shown.n) : undefined}
       aria-hidden={!open}
+      // The tip's name and jump link are interface text; the note itself gets the chapter's language back.
+      lang={lang}
     >
       {note && (
         <>
           <b className={tl.k}>{note.n}</b>
-          <RichText runs={note.note} />
+          <span lang={textLang}>
+            <RichText runs={note.note} />
+          </span>
         </>
       )}
       {footnote && shown && (
         <>
           <b className={tl.k}>{shown.n}</b>
-          <RichText runs={footnote} />
+          <span lang={textLang}>
+            <RichText runs={footnote} />
+          </span>
           <a className={tl.tipLink} href={`#fn-${String(shown.n)}`}>
             {t.goToFootnote}
           </a>

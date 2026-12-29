@@ -6,14 +6,20 @@ import { useResource } from "@/src/hooks/useResource.ts";
 import { loadManifest } from "@/src/lib/content.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
+import { interfaceLang, originalTag, slotTag } from "@/src/lib/original.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { useView } from "@/src/state/store.ts";
 import { useSavedChapter } from "@/src/state/useSavedChapter.ts";
 import styles from "@/src/pages/LibraryPage/Book.module.css";
 
-/** A library card for one novel. */
+/**
+ * A library card for one novel. The tagline is interface text, shown in the novel's interface language (see
+ * `interfaceLang`); the titles and synopsis follow the reading slot.
+ */
 export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
   const t = strings(lang);
+  const original = originalTag(entry);
+  const ui = interfaceLang(lang, original);
   const view = useView();
   const [expanded, setExpanded] = useState(false);
   // The manifest supplies the current chapter's title and the first chapter for the card's link.
@@ -35,25 +41,34 @@ export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
         cover={view.covers[entry.slug] ?? entry.cover}
         colors={entry.colors}
         titleJa={entry.title.ja}
+        original={original}
         lazy
         className={styles.bookCover}
       />
       <div className={styles.info}>
         <Link className={styles.open} href={`/${entry.slug}`}>
-          <Titles title={entry.title} lang={lang} variant="card" />
+          <Titles title={entry.title} lang={lang} variant="card" novel={entry} />
         </Link>
         {entry.tagline && (
-          <div className={cx(styles.blurb, lang === "ja" && styles.ja)} lang={lang}>
-            {entry.tagline[lang]}
+          <div className={cx(styles.blurb, ui === "ja" && styles.ja)} lang={ui}>
+            {entry.tagline[ui]}
           </div>
         )}
         {synopsis && (
           <>
-            <div className={cx(styles.full, lang === "ja" && styles.ja)} lang={lang} hidden={!expanded}>
+            <div
+              className={cx(styles.full, lang === "ja" && styles.ja)}
+              lang={slotTag(lang, original)}
+              hidden={!expanded}
+            >
               {synopsis.map((paragraph, index) => (
                 <p key={index}>{paragraph}</p>
               ))}
-              {entry.synopsis?.source && <div className={styles.from}>{entry.synopsis.source[lang]}</div>}
+              {entry.synopsis?.source && (
+                <div className={styles.from} lang={ui}>
+                  {entry.synopsis.source[ui]}
+                </div>
+              )}
             </div>
             <button
               type="button"
@@ -75,7 +90,7 @@ export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
         </div>
         {currentId ? (
           <Link className={styles.continue} href={`/${entry.slug}/chapters/${currentId}`}>
-            {current ? t.continueAt(chapterLabel(current, lang)) : t.continueAt("…")} →
+            {current ? t.continueAt(chapterLabel(current, lang, original)) : t.continueAt("…")} →
           </Link>
         ) : (
           <Link
