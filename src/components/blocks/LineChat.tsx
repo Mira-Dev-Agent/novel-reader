@@ -29,8 +29,9 @@ export function LineChat({
           <div className={cx(styles.lnRow, item.side === "out" && styles.lnOut)} key={index} data-p={index}>
             {item.side === "out" && item.read && <span className={styles.lnRead}>{item.read}</span>}
             <div className={styles.lnBubble}>
-              {/* Names the sender for screen readers, which can't see which side a bubble sits on. */}
-              <span className={styles.srOnly}>
+              {/* Names the sender for screen readers, which can't see which side a bubble sits on. A chat title is
+                  the chapter's own text, so only the generic "Me" and "Them" carry the interface language. */}
+              <span className={styles.srOnly} lang={item.side === "out" || !block.title ? lang : undefined}>
                 {item.side === "out" ? t.lineMine : t.lineFrom(block.title)}
               </span>
               <Lines lines={item.lines} />

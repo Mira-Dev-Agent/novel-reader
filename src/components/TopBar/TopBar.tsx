@@ -2,7 +2,9 @@ import { useCallback, useId, useRef, useState, type ReactNode } from "react";
 import type { Lang, LibraryEntry } from "@/shared/schema.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { APP_NAME, strings } from "@/src/lib/i18n.ts";
+import { originalOf } from "@/src/lib/original.ts";
 import { Link, usePath } from "@/src/lib/router.tsx";
+import { useInterfaceLang, useOriginal } from "@/src/state/original.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS } from "@/src/components/IconButton/icons.tsx";
@@ -27,7 +29,8 @@ export function TopBar({
   onLang,
   actions,
 }: {
-  title: string;
+  /** The page title; an element when parts of it need their own language tag. */
+  title: ReactNode;
   menu?: ReactNode;
   actions?: ReactNode;
   novel?: Title;
@@ -35,7 +38,10 @@ export function TopBar({
 }) {
   const { settings } = useView();
   const lang = settings.lang;
-  const t = strings(lang);
+  const t = strings(useInterfaceLang());
+  const original = originalOf({ original: useOriginal() });
+  const names = t.languageNames;
+  const [current, other] = lang === "en" ? [names.en, names[original.tag]] : [names[original.tag], names.en];
   const [sheetOpen, setSheetOpen] = useState(false);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
@@ -88,7 +94,7 @@ export function TopBar({
         <button
           type="button"
           className={styles.lang}
-          aria-label={t.languageToggle}
+          aria-label={t.languageToggle(current, other)}
           onClick={() => {
             setLang(lang === "en" ? "ja" : "en");
           }}
@@ -96,11 +102,11 @@ export function TopBar({
           {(["en", "ja"] as const).map((code) => (
             <span
               key={code}
-              lang={code}
+              lang={code === "en" ? "en" : original.tag}
               aria-hidden="true"
               className={lang === code ? styles.active : undefined}
             >
-              {code === "en" ? "EN" : "日本語"}
+              {code === "en" ? "EN" : original.name}
             </span>
           ))}
         </button>
@@ -119,7 +125,7 @@ export function TopBar({
             {lang === "ja" ? (
               <>
                 <span>
-                  <span className={cx(styles.txt, styles.ja)} lang="ja">
+                  <span className={cx(styles.txt, styles.ja)} lang={original.tag}>
                     {novel.ja}
                   </span>
                 </span>
@@ -135,7 +141,7 @@ export function TopBar({
                 </span>
                 {novel.romaji && (
                   <span>
-                    <span className="tag">Rōmaji</span>
+                    <span className="tag">{original.romanisation}</span>
                     <span className={cx(styles.txt, styles.romaji)}>{novel.romaji}</span>
                   </span>
                 )}

@@ -81,3 +81,19 @@
   --font-en: "Inter", system-ui, sans-serif;
   --font-ja: "Noto Sans JP", sans-serif;
 }
+/* `--font-ja` is the font of original text, whatever its language: Chinese text takes the Simplified Chinese faces. */
+:lang(zh) {
+  --font-ja: "Noto Serif SC", serif;
+}
+:root[data-font="sans"] :lang(zh) {
+  --font-ja: "Noto Sans SC", sans-serif;
+}
+/* On the pages of a novel whose original is Chinese, Chinese characters inside English text and the interface fall
+   back to the Simplified Chinese faces rather than to whichever CJK font the system picks for English text. */
+:root[data-original="zh-Hans"] {
+  --font-en: "Literata", "Noto Serif SC", Georgia, serif;
+  --ui: "Inter", "Noto Sans SC", system-ui, sans-serif;
+}
+:root[data-original="zh-Hans"][data-font="sans"] {
+  --font-en: "Inter", "Noto Sans SC", system-ui, sans-serif;
+}

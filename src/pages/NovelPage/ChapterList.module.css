@@ -38,6 +38,15 @@
   text-align: left;
   font-variant-numeric: tabular-nums;
 }
+/* Chinese numbers carry 第…章 around up to four digits. */
+.chapters .n:lang(zh) {
+  width: 5.5em;
+  white-space: nowrap;
+}
+/* A gap line between two rows of one part, across the whole width. */
+.chapters li.gapRow {
+  display: block;
+}
 .chapters .tick {
   margin-left: auto;
   font-size: 11px;

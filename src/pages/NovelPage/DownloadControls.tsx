@@ -18,8 +18,10 @@ import type { ChapterEntry, Lang, NovelManifest } from "@/shared/schema.ts";
 import { ActionMenu, type MenuAction } from "@/src/components/ActionMenu/ActionMenu.tsx";
 import { DownloadButton, type DownloadGlyphState } from "@/src/components/DownloadButton/DownloadButton.tsx";
 import { chapterLabel, partTitle, strings } from "@/src/lib/i18n.ts";
+import { interfaceLang, originalTag } from "@/src/lib/original.ts";
 import { downloads, type NovelDownloads } from "@/src/offline/downloads.ts";
 import { chapterStatus, needsDownload, partKey } from "@/src/offline/status.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import styles from "@/src/pages/NovelPage/DownloadControls.module.css";
 
 export function ChapterDownload({
@@ -33,8 +35,8 @@ export function ChapterDownload({
   state: NovelDownloads;
   lang: Lang;
 }) {
-  const t = strings(lang);
-  const label = chapterLabel(chapter, lang);
+  const t = strings(interfaceLang(lang, originalTag(novel)));
+  const label = chapterLabel(chapter, lang, originalTag(novel));
   const job = state.job?.running ? state.job : null;
   const status = chapterStatus(chapter, state.stored.get(chapter.id));
   const download = () => void downloads.download(novel, [chapter.id]);
@@ -104,18 +106,11 @@ function partCounts(group: ChapterGroup, state: NovelDownloads) {
 }
 
 /** "12/20 downloaded" beside a part heading, once anything in the part is stored. */
-export function PartCount({
-  group,
-  state,
-  lang,
-}: {
-  group: ChapterGroup;
-  state: NovelDownloads;
-  lang: Lang;
-}) {
+export function PartCount({ group, state }: { group: ChapterGroup; state: NovelDownloads }) {
+  const t = strings(useInterfaceLang());
   const { chapters, stored } = partCounts(group, state);
   if (!stored.length) return null;
-  return <span className={styles.count}>{strings(lang).partCount(stored.length, chapters.length)}</span>;
+  return <span className={styles.count}>{t.partCount(stored.length, chapters.length)}</span>;
 }
 
 export function PartDownload({
@@ -129,7 +124,7 @@ export function PartDownload({
   state: NovelDownloads;
   lang: Lang;
 }) {
-  const t = strings(lang);
+  const t = strings(interfaceLang(lang, originalTag(novel)));
   const { chapters, stored, remaining, inJob } = partCounts(group, state);
   if (!chapters.length || !group.part) return null;
   const title = partTitle(group.part, lang);

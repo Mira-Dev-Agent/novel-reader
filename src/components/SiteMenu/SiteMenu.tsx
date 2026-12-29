@@ -4,6 +4,8 @@ import { strings } from "@/src/lib/i18n.ts";
 import { DOWNLOADS_PATH, Link, parseRoute, usePath } from "@/src/lib/router.tsx";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { useLibrary } from "@/src/state/library.ts";
+import { originalTag } from "@/src/lib/original.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
@@ -32,7 +34,7 @@ export function SiteMenu({
 }) {
   const { settings } = useView();
   const lang = settings.lang;
-  const t = strings(lang);
+  const t = strings(useInterfaceLang());
   const library = useLibrary();
   const path = usePath();
   // The parsed route, so variants the router accepts (such as a trailing slash) mark the same page.
@@ -126,7 +128,12 @@ export function SiteMenu({
                     const here = path === href || path.startsWith(`${href}/`);
                     return (
                       <li key={novel.slug}>
-                        <Link className={styles.item} href={href} aria-current={here ? "page" : undefined}>
+                        <Link
+                          className={styles.item}
+                          href={href}
+                          aria-current={here ? "page" : undefined}
+                          lang={lang === "ja" ? originalTag(novel) : undefined}
+                        >
                           {lang === "ja" ? novel.title.ja : novel.title.en}
                         </Link>
                       </li>

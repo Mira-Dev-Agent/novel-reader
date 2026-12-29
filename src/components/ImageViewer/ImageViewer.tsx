@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPoi
 import { createPortal } from "react-dom";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
-import { useView } from "@/src/state/store.ts";
+import { useInterfaceLang } from "@/src/state/original.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS } from "@/src/components/IconButton/icons.tsx";
 import { Spinner } from "@/src/components/Spinner/Spinner.tsx";
@@ -64,8 +64,7 @@ function clampView(next: View, fit: Size | null, area: Size): View {
  * switched between images.
  */
 export function ImageViewer({ src, alt, onClose }: { src: string; alt: string; onClose: () => void }) {
-  const { settings } = useView();
-  const t = strings(settings.lang);
+  const t = strings(useInterfaceLang());
   const [view, setView] = useState<View>(HOME);
   // Transitions are used for button, key and double-tap zooms, but not while a finger or the wheel drives the
   // view, where an eased transform would lag behind the input.

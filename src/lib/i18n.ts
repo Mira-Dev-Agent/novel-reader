@@ -1,8 +1,10 @@
 /**
- * Interface text in English and Japanese. The interface follows the reading language, so switching
- * between EN and 日本語 also switches these strings.
+ * Interface text in English and Japanese. The interface follows the reading language, so switching between EN
+ * and 日本語 also switches these strings; on the pages of a novel whose original isn’t Japanese it stays English
+ * (see `interfaceLang` in src/lib/original.ts).
  */
-import type { ChapterEntry, Lang, Part } from "@/shared/schema.ts";
+import type { ChapterEntry, Lang, Original, Part } from "@/shared/schema.ts";
+import { originalOf } from "@/src/lib/original.ts";
 
 /** The app's name, the same in both interface languages; index.html carries it for the first paint. */
 export const APP_NAME = "Arc's Library";
@@ -35,7 +37,7 @@ const en = {
   previous: "Previous",
   next: "Next",
   notTranslated: "This chapter hasn't been translated yet.",
-  readInOther: "日本語で読む",
+  originalMissing: "The original text of this chapter isn't available.",
   liveChat: "Live chat",
   lineFrom: (name: string | undefined) => (name ? `${name}:` : "Them:"),
   lineMine: "Me:",
@@ -77,12 +79,17 @@ const en = {
   libraryUnavailable: "Couldn't load the library.",
   siteLinks: "Site",
   language: "Language",
-  languageToggle: "Language: English, switch to Japanese",
+  languageNames: { en: "English", ja: "Japanese", "zh-Hans": "Chinese" } as Record<Lang | Original, string>,
+  languageToggle: (current: string, other: string) => `Language: ${current}, switch to ${other}`,
   loading: "Loading…",
   loadError: "Couldn't load this page. Check the connection and try again.",
   retry: "Try again",
   newerFormat: "This content needs a newer version of the reader. Reload the page to update.",
   notFound: "This chapter isn't in the novel's contents.",
+  gap: (from: number, to: number) =>
+    from === to
+      ? `Chapter ${String(from)} isn't available`
+      : `Chapters ${String(from)}–${String(to)} aren't available`,
   edit: "Edit",
   done: "Done",
   selectAll: "Select",
@@ -220,7 +227,7 @@ const ja: Strings = {
   previous: "前の話",
   next: "次の話",
   notTranslated: "この話の原文はまだ保存されていません。",
-  readInOther: "Read in English",
+  originalMissing: "この話の原文はまだ保存されていません。",
   liveChat: "チャット",
   lineFrom: (name: string | undefined) => (name ? `${name}：` : "相手："),
   lineMine: "自分：",
@@ -261,12 +268,15 @@ const ja: Strings = {
   libraryUnavailable: "ライブラリを読み込めませんでした。",
   siteLinks: "サイト",
   language: "言語",
-  languageToggle: "言語：日本語、英語に切り替え",
+  languageNames: { en: "英語", ja: "日本語", "zh-Hans": "中国語" },
+  languageToggle: (current: string, other: string) => `言語：${current}、${other}に切り替え`,
   loading: "読み込み中…",
   loadError: "読み込めませんでした。接続を確認してもう一度お試しください。",
   retry: "再試行",
   newerFormat: "このコンテンツには新しいバージョンのリーダーが必要です。ページを再読み込みしてください。",
   notFound: "この話は目次にありません。",
+  gap: (from: number, to: number) =>
+    from === to ? `${String(from)}話は未掲載です` : `${String(from)}～${String(to)}話は未掲載です`,
   edit: "編集",
   done: "完了",
   selectAll: "選択",
@@ -372,34 +382,43 @@ const ja: Strings = {
 export const strings = (lang: Lang): Strings => (lang === "ja" ? ja : en);
 
 /**
- * Number shown before a chapter in lists: the author's number, or a dash for unnumbered entries such as
- * a prologue or interlude, whose titles already say what they are.
+ * Number shown before a chapter in lists: the author's number (in the original's style when the original is
+ * shown), or a dash for unnumbered entries such as a prologue or interlude, whose titles already say what they are.
  */
-export function chapterNumber(entry: ChapterEntry, lang: Lang): string {
-  if (entry.no) return lang === "ja" ? `${entry.no}話` : entry.no;
+export function chapterNumber(entry: ChapterEntry, lang: Lang, original: Original): string {
+  if (entry.no) return lang === "ja" ? originalOf({ original }).number(entry.no) : entry.no;
   return "–";
 }
 
-/** Chapter title in the reading language, falling back to the Japanese title. */
+/** Chapter title in the reading language, falling back to the original title. */
 export function chapterTitle(entry: ChapterEntry, lang: Lang): string {
   return lang === "en" ? (entry.title.en ?? entry.title.ja) : entry.title.ja;
 }
 
-/** A part heading in the reading language, falling back to the Japanese title. */
+/** Whether `chapterTitle` gives the original title, so it can carry the original's `lang`. */
+export function titleIsOriginal(entry: ChapterEntry, lang: Lang): boolean {
+  return lang === "ja" || entry.title.en === undefined;
+}
+
+/** A part heading in the reading language, falling back to the original title. */
 export function partTitle(part: Part, lang: Lang): string {
   return lang === "en" ? (part.title.en ?? part.title.ja) : part.title.ja;
 }
 
-/** Whether `partTitle` gives the Japanese title, so the heading can be marked `lang="ja"`. */
-export function partIsJa(part: Part, lang: Lang): boolean {
+/** Whether `partTitle` gives the original title, so the heading can carry the original's `lang`. */
+export function partIsOriginal(part: Part, lang: Lang): boolean {
   return lang === "ja" || part.title.en === undefined;
 }
 
-/** Full chapter label, e.g. "Chapter 7: A Title" or "7話　題名". */
-export function chapterLabel(entry: ChapterEntry, lang: Lang): string {
-  const title = chapterTitle(entry, lang);
-  if (!entry.no) return title;
-  return lang === "ja" ? `${entry.no}話　${title}` : `Chapter ${entry.no}: ${title}`;
+/** The number part of `chapterLabel`, e.g. "Chapter 7: ", "7話　" or "第7章　"; empty for unnumbered chapters. */
+export function chapterPrefix(entry: ChapterEntry, lang: Lang, original: Original): string {
+  if (!entry.no) return "";
+  return lang === "ja" ? `${originalOf({ original }).number(entry.no)}\u3000` : `Chapter ${entry.no}: `;
+}
+
+/** Full chapter label, e.g. "Chapter 7: A Title", "7話　題名" or "第7章　标题". */
+export function chapterLabel(entry: ChapterEntry, lang: Lang, original: Original): string {
+  return chapterPrefix(entry, lang, original) + chapterTitle(entry, lang);
 }
 
 /** A storage size for display, e.g. "3.2 MB". */

@@ -1,0 +1,11 @@
+.gap {
+  font-family: var(--ui);
+  font-size: 13px;
+  font-style: italic;
+  color: var(--muted);
+  text-align: center;
+  padding: 10px 0;
+  margin: 6px 0;
+  border-top: 1px dashed var(--line);
+  border-bottom: 1px dashed var(--line);
+}

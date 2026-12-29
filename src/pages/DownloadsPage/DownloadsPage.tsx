@@ -10,6 +10,7 @@ import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { cx } from "@/src/lib/cx.ts";
 import { APP_NAME, formatBytes, strings } from "@/src/lib/i18n.ts";
+import { originalTag } from "@/src/lib/original.ts";
 import { Link } from "@/src/lib/router.tsx";
 import { downloads, useDownloadsVersion, type NovelUsage } from "@/src/offline/downloads.ts";
 import { useView } from "@/src/state/store.ts";
@@ -72,7 +73,15 @@ export function DownloadsPage({ library }: { library: Library }) {
               return (
                 <li key={novel.slug}>
                   <div className={styles.info}>
-                    <Link href={`/${novel.slug}`} className={cx(styles.title, lang === "ja" && styles.ja)}>
+                    <Link
+                      href={`/${novel.slug}`}
+                      className={cx(styles.title, lang === "ja" && styles.ja)}
+                      lang={
+                        lang === "ja"
+                          ? originalTag(library.novels.find((n) => n.slug === novel.slug))
+                          : undefined
+                      }
+                    >
                       {title}
                     </Link>
                     <span className={styles.meta}>

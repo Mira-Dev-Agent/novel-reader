@@ -8,8 +8,9 @@
  * The font CSS is requested with a current Chrome user agent, which makes the CDN answer with WOFF2 files split
  * by `unicode-range`, so a browser only downloads the slices whose characters a page uses. Variable fonts reuse
  * one file for several weights; those faces are merged into one rule with a weight range. Only the Latin slices
- * and, for the Japanese families, the numbered CJK slices are kept: the app shows English and Japanese text,
- * and any other script falls back to the system fonts.
+ * and, for the Japanese and Simplified Chinese families, the numbered CJK slices are kept: the app shows
+ * English, Japanese and Chinese text, and any other script falls back to the system fonts. Each family's folder is
+ * replaced; other folders in `src/assets/fonts/` (fonts added by hand) are left alone.
  *
  * Every family is under the SIL Open Font License 1.1, which allows redistribution with the licence attached;
  * each family's OFL.txt is saved next to its files.
@@ -32,6 +33,8 @@ const FAMILIES = [
   { family: "Inter", spec: "Inter:wght@400;500;600", ofl: "inter" },
   { family: "Noto Serif JP", spec: "Noto+Serif+JP:wght@400;600", ofl: "notoserifjp" },
   { family: "Noto Sans JP", spec: "Noto+Sans+JP:wght@400;500", ofl: "notosansjp" },
+  { family: "Noto Serif SC", spec: "Noto+Serif+SC:wght@400;600", ofl: "notoserifsc" },
+  { family: "Noto Sans SC", spec: "Noto+Sans+SC:wght@400;500", ofl: "notosanssc" },
 ] as const;
 
 const USER_AGENT =
@@ -77,29 +80,29 @@ function parseFaces(css: string): Face[] {
   return faces;
 }
 
-const keepSubset = (subset: string, japanese: boolean) =>
-  subset === "latin" || subset === "latin-ext" || (japanese && /^\[\d+\]$/.test(subset));
+const keepSubset = (subset: string, cjk: boolean) =>
+  subset === "latin" || subset === "latin-ext" || (cjk && /^\[\d+\]$/.test(subset));
 
 const folderOf = (family: string) => family.toLowerCase().replace(/\s+/g, "-");
 
 async function main(): Promise<void> {
-  await rm(FONT_DIR, { recursive: true, force: true });
   const rules: string[] = [];
   let files = 0;
   let bytes = 0;
   for (const { family, spec, ofl } of FAMILIES) {
     const folder = folderOf(family);
+    await rm(path.join(FONT_DIR, folder), { recursive: true, force: true });
     await mkdir(path.join(FONT_DIR, folder), { recursive: true });
     const css = await (
       await fetchOk(`https://fonts.googleapis.com/css2?family=${spec}&display=swap`, {
         headers: { "user-agent": USER_AGENT },
       })
     ).text();
-    const japanese = family.endsWith("JP");
+    const cjk = family.endsWith(" JP") || family.endsWith(" SC");
     // Faces sharing one file (a variable font at several weights) become one rule with a weight range.
     const merged = new Map<string, Face & { min: number; max: number }>();
     for (const face of parseFaces(css)) {
-      if (face.family !== family || !keepSubset(face.subset, japanese)) continue;
+      if (face.family !== family || !keepSubset(face.subset, cjk)) continue;
       const key = `${face.style}|${face.url}`;
       const seen = merged.get(key);
       if (seen) {
