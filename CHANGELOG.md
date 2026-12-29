@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.12.0 — 2026-12-29
+
+- The library can now hold novels whose original is in Simplified Chinese. Their original text is labelled 中文 on the language switch, uses Noto Serif SC or Noto Sans SC, and numbers chapters 第N章. Menus, buttons and notes stay in English while you read the Chinese text.
+- The contents page shows a line where a run of chapters is missing from a novel.
+- Text, titles and labels carry the right language tags, so fonts and screen readers pick the right language.
+- The Chinese fonts are saved for offline reading, which adds about 10 MB to the one-time offline download on each device.
+
 ## 1.11.2 — 2026-12-18
 
 - The reader keeps a size-limited diagnostics log on this device. Open Settings → Diagnostics to check for problems, copy the full log or clear it.
