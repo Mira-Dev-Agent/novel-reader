@@ -20,8 +20,9 @@
   margin: 1.4em 0;
 }
 /* Scene break: a thin centred line, 40% of the text column, that fades in from both ends to 35% of the text
-   colour. The browser's default hr border, margins and inset are replaced. The clear space is in em so it follows
-   the reader's text size; font-size stays inherited so the em is the body text's. */
+   colour. The fade is a currentColor gradient dimmed with opacity rather than a mixed colour, so WebViews without
+   color-mix() still draw it. The browser's default hr border, margins and inset are replaced. The clear space is in
+   em so it follows the reader's text size; font-size stays inherited so the em is the body text's. */
 .sceneBreak {
   box-sizing: content-box;
   width: 40%;
@@ -30,18 +31,15 @@
   padding: 0;
   border: 0;
   color: inherit;
-  background: linear-gradient(
-    to right,
-    transparent,
-    color-mix(in srgb, currentColor 35%, transparent),
-    transparent
-  );
+  opacity: 0.35;
+  background: linear-gradient(to right, transparent, currentColor, transparent);
 }
 /* Forced colours would repaint the background with the page colour and hide the line, so it opts out and is drawn
-   solid in the system text colour instead. */
+   solid and fully opaque in the system text colour instead. */
 @media (forced-colors: active) {
   .sceneBreak {
     forced-color-adjust: none;
+    opacity: 1;
     background: CanvasText;
   }
 }
