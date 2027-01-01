@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.13.0 — 2027-01-02
+
+- Scene breaks are now a thin centred line that fades out at both ends, instead of the ◇◆◇◆◇◆ marker. Screen readers announce it as a divider rather than reading out the marker, and it stays visible in high-contrast mode.
+
 ## 1.12.0 — 2026-12-29
 
 - The library can now hold novels whose original is in Simplified Chinese. Their original text is labelled 中文 on the language switch, uses Noto Serif SC or Noto Sans SC, and numbers chapters 第N章. Menus, buttons and note labels stay in English while you read the Chinese text.
