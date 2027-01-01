@@ -19,12 +19,29 @@
   font-size: 1.15em;
   margin: 1.4em 0;
 }
+/* Scene break: a thin centred line, 40% of the text column, that fades in from both ends to 35% of the text
+   colour. The fade is a currentColor gradient dimmed with opacity rather than a mixed colour, so WebViews without
+   color-mix() still draw it. The browser's default hr border, margins and inset are replaced. The clear space is in
+   em so it follows the reader's text size; font-size stays inherited so the em is the body text's. */
 .sceneBreak {
-  text-align: center;
-  color: var(--muted);
-  letter-spacing: 0.5em;
-  margin: 2.4em 0;
-  font-size: 0.9em;
+  box-sizing: content-box;
+  width: 40%;
+  height: 1px;
+  margin: 1.75em auto;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  opacity: 0.35;
+  background: linear-gradient(to right, transparent, currentColor, transparent);
+}
+/* Forced colours remove the gradient and leave the transparent background, which would hide the line, so it opts
+   out and is drawn solid and fully opaque in the system text colour instead. */
+@media (forced-colors: active) {
+  .sceneBreak {
+    forced-color-adjust: none;
+    opacity: 1;
+    background: CanvasText;
+  }
 }
 /* Stream chat: stacked comment bubbles like a live chat pane. */
 .chat {
