@@ -34,8 +34,8 @@
   opacity: 0.35;
   background: linear-gradient(to right, transparent, currentColor, transparent);
 }
-/* Forced colours would repaint the background with the page colour and hide the line, so it opts out and is drawn
-   solid and fully opaque in the system text colour instead. */
+/* Forced colours remove the gradient and leave the transparent background, which would hide the line, so it opts
+   out and is drawn solid and fully opaque in the system text colour instead. */
 @media (forced-colors: active) {
   .sceneBreak {
     forced-color-adjust: none;
