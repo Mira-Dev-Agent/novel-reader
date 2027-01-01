@@ -10,6 +10,8 @@ import {
   freshChapter,
   loadChapter,
   loadLibrary,
+  forgetContent,
+  keepSnapshot,
   loadManifest,
   setContentDb,
 } from "@/src/lib/content.ts";
@@ -198,6 +200,20 @@ describe("reading as published", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps the earlier snapshot when an answer is forgotten before a page showed it", async () => {
+    const { db, saved } = fakeDb();
+    setContentDb(db);
+    fetchMock.mockImplementation(() => Response.json(manifest));
+    await loadManifest("novel");
+    await Promise.resolve();
+    forgetContent("novels/novel/novel.json");
+    keepSnapshot("novels/novel/novel.json");
+    expect(saved).toEqual([]);
+    // Forgotten, so the next load asks the server again.
+    await loadManifest("novel");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("passes on a chapter with fields and blocks this build doesn't know", async () => {
     setContentDb(fakeDb().db);
     const later = { ...chapter, body: [{ t: "later-block" }], later: true };
@@ -304,11 +320,14 @@ describe("offline fallback", () => {
     await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "missing" });
   });
 
-  it("snapshots the library when it loads online and serves the snapshot offline", async () => {
+  it("snapshots the library once a page has shown it, and serves the snapshot offline", async () => {
     const { db, saved } = fakeDb({ library });
     setContentDb(db);
     fetchMock.mockResolvedValue(new Response(JSON.stringify(library), { status: 200 }));
     await loadLibrary();
+    await Promise.resolve();
+    expect(saved).toEqual([]);
+    keepSnapshot("library.json");
     await vi.waitFor(() => {
       expect(saved).toEqual([{ key: "library.json", data: library, size: JSON.stringify(library).length }]);
     });

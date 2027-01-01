@@ -387,9 +387,15 @@ function loadFromNetwork<T>(
     memory.set(cacheKey, started);
     started.then(
       ({ value, size }) => {
-        // Snapshots are a convenience; a full or unavailable database just leaves the older one. Only the
-        // Android app keeps them (offline/enabled.ts), since only it reads stored copies.
-        if (downloadsEnabled()) stored.save?.(db, value, size).catch(() => undefined);
+        // The snapshot is saved only once a page has shown this answer (`keepSnapshot`): files are read as
+        // published, so an answer can pass the read and still fail to render, and it must not replace a copy that
+        // works offline. Only the Android app keeps snapshots (offline/enabled.ts), since only it reads them.
+        const save = stored.save;
+        if (save && downloadsEnabled())
+          unsaved.set(key, () => {
+            // A full or unavailable database just leaves the older snapshot.
+            save(db, value, size).catch(() => undefined);
+          });
       },
       () => {
         // Only this request's own entry: a fresh request may have replaced it meanwhile.
@@ -426,6 +432,34 @@ function loadFromNetwork<T>(
       return copy;
     },
   );
+}
+
+/** Snapshots waiting for a page to show their answer, by file key; see `keepSnapshot`. */
+const unsaved = new Map<string, () => void>();
+
+/**
+ * Saves the snapshot of the library or a manifest from its latest network answer, once the page showing it has
+ * rendered. Pages call it from an effect, which runs only after a successful render, so an answer that made the
+ * page fail never replaces the stored copy.
+ */
+export function keepSnapshot(key: string): void {
+  const save = unsaved.get(key);
+  unsaved.delete(key);
+  save?.();
+}
+
+/**
+ * Forgets the session's copy of one file (every version tag) and any snapshot still waiting to be saved from it, so
+ * the next load asks the server again. Used by "Try again" after an area failed to show the file.
+ */
+export function forgetContent(key: string): void {
+  unsaved.delete(key);
+  for (const cached of [...memory.keys()])
+    if (cached === key || cached.startsWith(`${key}\n`)) {
+      memory.delete(cached);
+      claim(cached);
+      used.delete(cached);
+    }
 }
 
 const snapshot = (key: string): Stored => ({
@@ -594,18 +628,13 @@ export function dropCachedChapter(slug: string, id: string, lang: Lang, rev: str
  * older text kept from earlier.
  */
 export function forgetChapter(slug: string, id: string, lang: Lang): void {
-  const key = chapterKey(slug, id, lang);
-  for (const cached of [...memory.keys()])
-    if (cached === key || cached.startsWith(`${key}\n`)) {
-      memory.delete(cached);
-      claim(cached);
-      used.delete(cached);
-    }
+  forgetContent(chapterKey(slug, id, lang));
 }
 
 /** Clears the session cache; used by tests. */
 export function clearContentCache(): void {
   memory.clear();
+  unsaved.clear();
   background.length = 0;
   used.clear();
 }

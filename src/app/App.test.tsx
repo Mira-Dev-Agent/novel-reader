@@ -187,7 +187,7 @@ describe("App without a working library", () => {
     aliases: [],
     title: { en: "Sample Novel", ja: "サンプル" },
     volumes: [],
-    chapters: [],
+    chapters: [] as unknown[],
   };
   const entry = (slug: string, en: string) => ({
     slug,
@@ -249,6 +249,19 @@ describe("App without a working library", () => {
     render(<App />);
     expect((await screen.findAllByText("First Novel")).length).toBeGreaterThan(0);
     expect(screen.getAllByText("Second Novel").length).toBeGreaterThan(0);
+  });
+
+  it("keeps a chapter reachable when the manifest also holds a broken entry", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    manifest.chapters = [
+      null,
+      { id: "001", no: "1", title: { en: "Opening", ja: "始まり" }, langs: [] },
+    ] as never;
+    serve(() => new Response("not json", { status: 200 }));
+    history.replaceState(null, "", "/sample/chapters/001");
+    render(<App />);
+    expect((await screen.findAllByText(/Opening/)).length).toBeGreaterThan(0);
+    manifest.chapters = [];
   });
 
   it("redirects an alias once the library maps it", async () => {

@@ -41,9 +41,14 @@ const INFO: Readonly<Record<Original, OriginalInfo>> = {
   },
 };
 
-/** The original language of a novel, from its manifest or library entry. */
-export const originalTag = (novel: { original?: Original | undefined } | undefined): Original =>
-  novel?.original ?? ORIGINALS[0];
+/**
+ * The original language of a novel, from its manifest or library entry. A value this build doesn't know counts
+ * as Japanese, the default, since the interface, fonts and labels are only defined for known languages.
+ */
+export const originalTag = (novel: { original?: Original | undefined } | undefined): Original => {
+  const value: unknown = novel?.original;
+  return (ORIGINALS as readonly unknown[]).includes(value) ? (value as Original) : ORIGINALS[0];
+};
 
 /** How to show a novel's original language. */
 export const originalOf = (novel: { original?: Original | undefined } | undefined): OriginalInfo =>

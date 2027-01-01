@@ -21,14 +21,14 @@
  * can be, and once it is, the outbox is drained and downloads stopped by the expiry start again (pages retry
  * their own loads through `useResource`).
  */
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useMemo, type ReactNode } from "react";
 import type { Lang } from "@/shared/schema.ts";
-import { findNovel } from "@/shared/content.ts";
+import { LIBRARY_KEY, findNovel, manifestKey, usableLibrary } from "@/shared/content.ts";
 import { checkDaily } from "@/src/appUpdate/state.ts";
 import { CantShow, Contain } from "@/src/components/Contain/Contain.tsx";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
-import { loadLibrary } from "@/src/lib/content.ts";
+import { forgetContent, keepSnapshot, loadLibrary } from "@/src/lib/content.ts";
 import { parseRoute, usePath } from "@/src/lib/router.tsx";
 import { DownloadsPage } from "@/src/pages/DownloadsPage/DownloadsPage.tsx";
 import { LibraryPage } from "@/src/pages/LibraryPage/LibraryPage.tsx";
@@ -87,10 +87,17 @@ function Reader({ lang }: { lang: Lang }) {
   const path = usePath();
   const route = parseRoute(path);
   const library = useResource("library", loadLibrary);
-  const listed = library.status === "ok" ? library.value : null;
+  // Only entries the app can list and link to (usableLibrary), so a broken entry hides only itself.
+  const loaded = library.status === "ok" ? library.value : null;
+  const listed = useMemo(() => (loaded ? usableLibrary(loaded) : null), [loaded]);
   const found =
     listed && (route.page === "novel" || route.page === "chapter") ? findNovel(listed, route.slug) : null;
   const alias = found !== null && !found.canonical;
+  // The library's entries are shown one by one inside their own boundaries, so a library that reads at all is kept
+  // as the offline snapshot once the app has rendered with it.
+  useEffect(() => {
+    if (listed) keepSnapshot(LIBRARY_KEY);
+  }, [listed]);
   // A novel's pages set the page language themselves (NovelRoute), from the manifest once it has loaded.
   const novelPage = (route.page === "novel" || route.page === "chapter") && !alias;
   useDocumentLang(lang, "ja", !novelPage);
@@ -111,11 +118,14 @@ function Reader({ lang }: { lang: Lang }) {
       <Contain
         area="page"
         resetKey={path}
-        fallback={
+        onRetry={() => {
+          if (route.page === "novel" || route.page === "chapter") forgetContent(manifestKey(route.slug));
+        }}
+        fallback={(retry) => (
           <Frame>
-            <CantShow lang={lang} />
+            <CantShow lang={lang} retry={retry} />
           </Frame>
-        }
+        )}
       >
         {page()}
       </Contain>
@@ -123,7 +133,7 @@ function Reader({ lang }: { lang: Lang }) {
   );
 
   function libraryPage(): ReactNode {
-    if (library.status === "ok") return <LibraryPage library={library.value} />;
+    if (listed) return <LibraryPage library={listed} />;
     return (
       <Frame>
         <Status

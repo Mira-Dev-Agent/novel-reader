@@ -61,7 +61,9 @@ export function DownloadsPage({ library }: { library: Library | null }) {
     );
   const titleOf = (slug: string) => {
     const entry = entryFor(slug);
-    return entry ? (lang === "ja" ? entry.title.ja : entry.title.en) : slug;
+    // The library is read as published: the slug stands in unless the title is a string.
+    const title: unknown = lang === "ja" ? entry?.title.ja : entry?.title.en;
+    return typeof title === "string" && title !== "" ? title : slug;
   };
 
   return (

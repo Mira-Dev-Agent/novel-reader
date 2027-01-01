@@ -13,6 +13,8 @@ import {
   readChapter,
   readLibrary,
   readManifest,
+  usableLibrary,
+  usableManifest,
 } from "@/shared/content.ts";
 import {
   CHAPTER_IDS_VERSION,
@@ -660,5 +662,58 @@ describe("reading files for the app", () => {
       const chapter = { schemaVersion: version, body: [{ t: "unknown" }] };
       expect(readChapter(chapter)).toEqual({ ok: true, value: chapter });
     }
+  });
+});
+
+describe("usable entries", () => {
+  const chapterEntry = { id: "001", no: "1", title: { ja: "一" }, langs: ["ja"] };
+
+  it("keeps only chapters, volumes and parts the app can use", () => {
+    const novel = {
+      ...manifest,
+      chapters: [
+        null,
+        { ...chapterEntry, id: 2 },
+        { ...chapterEntry, langs: ["fr"] },
+        { id: "003" },
+        chapterEntry,
+      ],
+      volumes: [{ key: "Volume 1", title: {} }, null, { key: "v2", title: { en: "2", ja: "2" } }],
+      parts: [null, { title: { ja: "第一部" }, first: "001" }],
+    } as unknown as NovelManifest;
+    const usable = usableManifest(novel);
+    expect(usable.chapters).toEqual([chapterEntry]);
+    expect(usable.volumes.map((v) => v.key)).toEqual(["v2"]);
+    expect(usable.parts).toEqual([{ title: { ja: "第一部" }, first: "001" }]);
+    expect(chapterNav(usable, "001")?.index).toBe(0);
+  });
+
+  it("keeps only library entries with a valid slug and title, and only valid aliases", () => {
+    const library = {
+      schemaVersion: SCHEMA_VERSION,
+      novels: [
+        null,
+        { slug: "bad slug", title: { ja: "x" } },
+        { slug: "ok", title: { ja: "x" }, aliases: ["old", 5] },
+      ],
+    } as unknown as Library;
+    expect(usableLibrary(library).novels).toEqual([{ slug: "ok", title: { ja: "x" }, aliases: ["old"] }]);
+  });
+
+  it("lets an exact slug win over another entry's alias, and ignores aliases of entries without a valid slug", () => {
+    const library = {
+      schemaVersion: SCHEMA_VERSION,
+      novels: [
+        { slug: "first", aliases: ["sample"] },
+        { slug: "../x", aliases: ["gone"] },
+        { slug: "sample", aliases: [] },
+      ],
+    } as unknown as Library;
+    expect(findNovel(library, "sample")).toMatchObject({ canonical: true, entry: { slug: "sample" } });
+    expect(findNovel(library, "gone")).toBeNull();
+  });
+
+  it("refuses a key segment that isn't a string", () => {
+    expect(() => chapterKey("novel", 2 as unknown as string, "en")).toThrow();
   });
 });

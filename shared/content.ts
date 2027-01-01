@@ -34,7 +34,9 @@ export type ParseResult<T> = { ok: true; value: T } | { ok: false; newer: boolea
 export const LIBRARY_KEY = "library.json";
 
 function segment(value: string, pattern: RegExp, what: string): string {
-  if (value.length > 64 || !pattern.test(value)) throw new Error(`invalid ${what}`);
+  // The type check matters at run time: content is read as published, and `test` would accept a number.
+  if (typeof value !== "string" || value.length > 64 || !pattern.test(value))
+    throw new Error(`invalid ${what}`);
   return value;
 }
 
@@ -364,26 +366,76 @@ export const readManifest = (data: unknown): ParseResult<NovelManifest> =>
 export const readChapter = (data: unknown): ParseResult<ChapterFile> =>
   readAs<ChapterFile>(data, NEWEST_CHAPTER_VERSION, ["body"]);
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isSlugValue = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 64 && SLUG_PATTERN.test(value);
+const isLabel = (value: unknown): value is string => typeof value === "string";
+const hasTitle = (value: unknown): boolean => isRecord(value) && isLabel(value.ja);
+
+/**
+ * The library with only the entries the app can list and link to: objects with a valid slug and a title with
+ * its original-language text. Each entry's aliases keep only valid slugs. Other entries are left out, so one
+ * broken entry hides only itself.
+ */
+export function usableLibrary(library: Library): Library {
+  const novels = (library.novels as readonly unknown[]).flatMap((entry) => {
+    if (!isRecord(entry) || !isSlugValue(entry.slug) || !hasTitle(entry.title)) return [];
+    const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter(isSlugValue) : [];
+    return [{ ...entry, aliases } as unknown as Library["novels"][number]];
+  });
+  return { ...library, novels };
+}
+
+/**
+ * The manifest with only the chapter entries and volumes the app can show and act on. A chapter needs a valid id,
+ * a list of known languages and a title with its original-language text; a volume needs a valid key and a title
+ * object. Parts are kept only when they are objects with a title. Other entries are left out, so a broken entry
+ * never hides the chapters around it, and downloads, saved places and bucket keys only ever see valid ids.
+ */
+export function usableManifest(novel: NovelManifest): NovelManifest {
+  const chapters = (novel.chapters as readonly unknown[]).filter(
+    (entry): entry is ChapterEntry =>
+      isRecord(entry) &&
+      typeof entry.id === "string" &&
+      entry.id.length <= 64 &&
+      CHAPTER_ID_PATTERN.test(entry.id) &&
+      Array.isArray(entry.langs) &&
+      entry.langs.every((lang) => (LANGS as readonly unknown[]).includes(lang)) &&
+      hasTitle(entry.title),
+  );
+  const volumes = (novel.volumes as readonly unknown[]).filter(
+    (entry): entry is NovelManifest["volumes"][number] =>
+      isRecord(entry) && isSlugValue(entry.key) && isRecord(entry.title),
+  );
+  const parts = Array.isArray(novel.parts)
+    ? (novel.parts as readonly unknown[]).filter(
+        (part): part is Part => isRecord(part) && hasTitle(part.title) && typeof part.first === "string",
+      )
+    : undefined;
+  return { ...novel, chapters, volumes, ...(parts === undefined ? {} : { parts }) };
+}
+
 // ---------------------------------------------------------------------------------------------------------
 // Navigation helpers used by the app
 
 /**
- * Finds a novel by slug or alias; `canonical` is false when an alias matched, so the app can redirect. Entries
- * that aren't objects, or whose aliases aren't a list, are passed over, since the app reads the library as
- * published (see "Reading" above).
+ * Finds a novel by slug or alias; `canonical` is false when an alias matched, so the app can redirect. An exact
+ * slug always wins over an alias, whatever their order, so an entry's alias can never take over another novel's
+ * address. Entries that aren't objects are passed over, and an alias only counts for an entry with a valid slug
+ * to redirect to, since the app reads the library as published (see "Reading" above).
  */
 export function findNovel(
   library: Library,
   slug: string,
 ): { entry: Library["novels"][number]; canonical: boolean } | null {
-  for (const entry of library.novels as readonly unknown[]) {
-    if (typeof entry !== "object" || entry === null) continue;
-    const { slug: own, aliases } = entry as { slug?: unknown; aliases?: unknown };
-    if (own === slug) return { entry: entry as Library["novels"][number], canonical: true };
-    if (Array.isArray(aliases) && aliases.includes(slug) && typeof own === "string")
-      return { entry: entry as Library["novels"][number], canonical: false };
-  }
-  return null;
+  const entries = (library.novels as readonly unknown[]).filter(isRecord);
+  const exact = entries.find((entry) => entry.slug === slug);
+  if (exact) return { entry: exact as unknown as Library["novels"][number], canonical: true };
+  const aliased = entries.find(
+    (entry) => isSlugValue(entry.slug) && Array.isArray(entry.aliases) && entry.aliases.includes(slug),
+  );
+  return aliased ? { entry: aliased as unknown as Library["novels"][number], canonical: false } : null;
 }
 
 /** A run of chapters under one part heading; `part` is null for chapters before the first part. */

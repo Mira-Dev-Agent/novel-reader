@@ -37,6 +37,7 @@ describe("original language helpers", () => {
   it("defaults to Japanese", () => {
     expect(originalTag({})).toBe("ja");
     expect(originalTag(undefined)).toBe("ja");
+    expect(originalTag({ original: "unknown" } as never)).toBe("ja");
     expect(originalOf({}).name).toBe("日本語");
   });
 
