@@ -19,12 +19,31 @@
   font-size: 1.15em;
   margin: 1.4em 0;
 }
+/* Scene break: a thin centred line, 40% of the text column, that fades in from both ends to 35% of the text
+   colour. The browser's default hr border, margins and inset are replaced. The clear space is in em so it follows
+   the reader's text size; font-size stays inherited so the em is the body text's. */
 .sceneBreak {
-  text-align: center;
-  color: var(--muted);
-  letter-spacing: 0.5em;
-  margin: 2.4em 0;
-  font-size: 0.9em;
+  box-sizing: content-box;
+  width: 40%;
+  height: 1px;
+  margin: 1.75em auto;
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: linear-gradient(
+    to right,
+    transparent,
+    color-mix(in srgb, currentColor 35%, transparent),
+    transparent
+  );
+}
+/* Forced colours would repaint the background with the page colour and hide the line, so it opts out and is drawn
+   solid in the system text colour instead. */
+@media (forced-colors: active) {
+  .sceneBreak {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
 }
 /* Stream chat: stacked comment bubbles like a live chat pane. */
 .chat {

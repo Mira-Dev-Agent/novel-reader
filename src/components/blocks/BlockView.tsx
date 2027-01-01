@@ -92,9 +92,8 @@ export function BlockView({
       );
     case "break":
       return (
-        <div className={styles.sceneBreak} role="separator">
-          ◇◆◇◆◇◆
-        </div>
+        // A native rule: assistive technology announces it as a separator, with no marker text to read out.
+        <hr className={styles.sceneBreak} />
       );
     case "chat":
       return (

@@ -12,6 +12,24 @@ import tl from "@/src/components/blocks/tl.module.css";
 afterEach(cleanup);
 
 describe("Blocks", () => {
+  it("draws a scene break as a rule with no text to read out", () => {
+    const { container } = render(
+      <Blocks
+        blocks={[
+          { t: "p", c: [{ k: "t", text: "Before" }] },
+          { t: "break" },
+          { t: "p", c: [{ k: "t", text: "After" }] },
+        ]}
+        lang="en"
+      />,
+    );
+    const rule = screen.getByRole("separator");
+    expect(rule.tagName).toBe("HR");
+    expect(rule.className).toBe(styles.sceneBreak);
+    expect(rule.textContent).toBe("");
+    expect(container.textContent).toBe("BeforeAfter");
+  });
+
   it("gives only the first anchor of a translator's note its id", () => {
     const line: Rich = [
       { k: "t", text: "A " },
