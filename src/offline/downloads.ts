@@ -90,7 +90,13 @@ import {
 } from "@/src/offline/db.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { coverLockName, downloadLockName, webLocks, type LockManagerLike } from "@/src/offline/locks.ts";
-import { chapterStatus, needsDownload, partKey, type StoredLangs } from "@/src/offline/status.ts";
+import {
+  chapterStatus,
+  downloadableChapters,
+  needsDownload,
+  partKey,
+  type StoredLangs,
+} from "@/src/offline/status.ts";
 
 export type DownloadError = "quota" | "storage" | "offline" | "session" | "denied" | "failed";
 
@@ -574,7 +580,7 @@ export class DownloadManager {
       this.quietStop(slug, "epoch-mismatch");
       return;
     }
-    const byId = new Map(novel.chapters.map((c) => [c.id, c]));
+    const byId = new Map(downloadableChapters(novel).map((c) => [c.id, c]));
     let job = state.job;
     // A running job started before a delete is being stopped; this request doesn't join it.
     if (job?.running && job.epoch !== epoch) {
@@ -841,7 +847,7 @@ export class DownloadManager {
     await Promise.all(Array.from({ length: this.concurrency }, worker));
     job.running = false;
     job.queue = [];
-    const updated = novel.chapters.filter(
+    const updated = downloadableChapters(novel).filter(
       (chapter) => chapterStatus(chapter, storedLangs(state.files.get(chapter.id))) === "updated",
     ).length;
     log(

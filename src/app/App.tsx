@@ -1,7 +1,13 @@
 /**
  * Root component: applies the reading settings to the document, starts syncing, and picks the page for the
- * current address. Novel slugs are resolved through the library, so an alias or an unknown slug is replaced
- * in the address bar by the novel's own slug or by the library.
+ * current address.
+ *
+ * The library (library.json) only lists novels for the library page and the site menu, and maps old slugs
+ * (aliases) to current ones. Nothing else waits for it: the Downloads page and a novel's pages render whether it
+ * has loaded, failed or is still loading, and a novel's pages load the novel from the slug in the address
+ * (NovelRoute). Once the library has loaded, an alias in the address is replaced by the novel's own slug. Each
+ * page renders inside an error boundary (Contain), so a content file that breaks the format stops only the page
+ * showing it, never the app around it.
  *
  * While the account is refused (src/state/denial.ts) only the denial screen renders, never a page or a
  * downloaded copy. On load in that state, or while the denial state is unsure, the server is asked whether
@@ -16,9 +22,10 @@
  * their own loads through `useResource`).
  */
 import { useEffect, type ReactNode } from "react";
-import type { Lang, Library } from "@/shared/schema.ts";
+import type { Lang } from "@/shared/schema.ts";
 import { findNovel } from "@/shared/content.ts";
 import { checkDaily } from "@/src/appUpdate/state.ts";
+import { CantShow, Contain } from "@/src/components/Contain/Contain.tsx";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
 import { loadLibrary } from "@/src/lib/content.ts";
@@ -77,14 +84,15 @@ export function App() {
 
 /** The pages, once the account isn't refused. */
 function Reader({ lang }: { lang: Lang }) {
-  const route = parseRoute(usePath());
+  const path = usePath();
+  const route = parseRoute(path);
   const library = useResource("library", loadLibrary);
+  const listed = library.status === "ok" ? library.value : null;
+  const found =
+    listed && (route.page === "novel" || route.page === "chapter") ? findNovel(listed, route.slug) : null;
+  const alias = found !== null && !found.canonical;
   // A novel's pages set the page language themselves (NovelRoute), from the manifest once it has loaded.
-  const novelPage =
-    library.status === "ok" &&
-    route.page !== "library" &&
-    route.page !== "downloads" &&
-    findNovel(library.value, route.slug)?.canonical === true;
+  const novelPage = (route.page === "novel" || route.page === "chapter") && !alias;
   useDocumentLang(lang, "ja", !novelPage);
   useEffect(() => {
     void checkDaily();
@@ -97,28 +105,48 @@ function Reader({ lang }: { lang: Lang }) {
     };
   }, []);
 
-  if (library.status !== "ok")
-    return (
-      <LibraryContext value={library.status}>
-        <Frame>
-          <Status
-            lang={lang}
-            {...(library.status === "error" ? { error: library.error, retry: library.retry } : {})}
-          />
-        </Frame>
-      </LibraryContext>
-    );
   // The library is shared through context so the site menu in every page's top bar can list the novels.
-  return <LibraryContext value={library.value}>{page(library.value)}</LibraryContext>;
+  return (
+    <LibraryContext value={listed ?? (library.status === "error" ? "error" : "loading")}>
+      <Contain
+        area="page"
+        resetKey={path}
+        fallback={
+          <Frame>
+            <CantShow lang={lang} />
+          </Frame>
+        }
+      >
+        {page()}
+      </Contain>
+    </LibraryContext>
+  );
 
-  function page(value: Library): ReactNode {
-    if (route.page === "library") return <LibraryPage library={value} />;
+  function libraryPage(): ReactNode {
+    if (library.status === "ok") return <LibraryPage library={library.value} />;
+    return (
+      <Frame>
+        <Status
+          lang={lang}
+          {...(library.status === "error" ? { error: library.error, retry: library.retry } : {})}
+        />
+      </Frame>
+    );
+  }
+
+  function page(): ReactNode {
+    if (route.page === "library") return libraryPage();
     // Outside the Android app there are no downloads to manage, so the address shows the library.
     if (route.page === "downloads")
-      return downloadsEnabled() ? <DownloadsPage library={value} /> : <LibraryPage library={value} />;
-    const found = findNovel(value, route.slug);
-    if (!found) return <Redirect to={{ page: "library" }} />;
-    if (!found.canonical) return <Redirect to={{ ...route, slug: found.entry.slug }} />;
-    return <NovelRoute route={route} entry={found.entry} lang={lang} />;
+      return downloadsEnabled() ? <DownloadsPage library={listed} /> : libraryPage();
+    if (found && alias) return <Redirect to={{ ...route, slug: found.entry.slug }} />;
+    return (
+      <NovelRoute
+        route={route}
+        entry={found?.entry}
+        libraryPending={library.status === "loading"}
+        lang={lang}
+      />
+    );
   }
 }

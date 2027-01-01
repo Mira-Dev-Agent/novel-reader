@@ -133,18 +133,27 @@ export function usePath(): string {
 }
 
 /**
- * An anchor that navigates in-app on a plain click; modified clicks keep the browser's behaviour.
+ * An in-app path rebuilt from its route, so a path made from content values (a slug or chapter id from a file)
+ * can only name one of the app's own pages: anything else, such as `//host` or an id with other characters,
+ * becomes the library's path.
+ */
+export const appPath = (path: string): string => routePath(parseRoute(path));
+
+/**
+ * An anchor that navigates in-app on a plain click; modified clicks keep the browser's behaviour. `href` is an
+ * in-app path and is passed through `appPath`.
  *
  * `onNavigate` runs on a plain click the link handles itself (after `onClick`, the modifier checks and
  * cancellation). The link navigates once it answers true, and only if the app is still on the path the click was
  * made on; false cancels the navigation.
  */
 export function Link({
-  href,
+  href: target,
   onClick,
   onNavigate,
   ...rest
 }: ComponentProps<"a"> & { href: string; onNavigate?: () => boolean | Promise<boolean> }) {
+  const href = appPath(target);
   // A link to the page already shown does nothing.
   const go = () => {
     if (href === location.pathname) return;

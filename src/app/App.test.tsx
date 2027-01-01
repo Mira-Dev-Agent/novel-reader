@@ -179,3 +179,88 @@ describe("App while the denial record can't be read", () => {
     online.mockRestore();
   });
 });
+
+describe("App without a working library", () => {
+  const manifest = {
+    schemaVersion: SCHEMA_VERSION,
+    slug: "sample",
+    aliases: [],
+    title: { en: "Sample Novel", ja: "サンプル" },
+    volumes: [],
+    chapters: [],
+  };
+  const entry = (slug: string, en: string) => ({
+    slug,
+    aliases: [],
+    title: { en, ja: en },
+    chapterCount: 0,
+    translatedCount: 0,
+  });
+
+  beforeEach(async () => {
+    const allowed = new Denial(memoryDenialBackend({ generation: 1, denied: false }));
+    await allowed.ready();
+    setDenial(allowed);
+  });
+  afterEach(() => {
+    history.replaceState(null, "", "/");
+  });
+
+  const serve = (library: () => Response) => {
+    vi.stubGlobal("fetch", (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === "/api/content/library.json") return Promise.resolve(library());
+      if (url === "/api/content/novels/sample/novel.json") return Promise.resolve(Response.json(manifest));
+      return Promise.resolve(Response.json({ error: "not_found" }, { status: 404 }));
+    });
+  };
+
+  it("shows a novel's contents page while the library fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    serve(() => new Response("not json", { status: 200 }));
+    history.replaceState(null, "", "/sample");
+    render(<App />);
+    expect((await screen.findAllByText("Sample Novel")).length).toBeGreaterThan(0);
+  });
+
+  it("shows a novel's contents page while the library is still loading", async () => {
+    serve(() => new Response(new ReadableStream()));
+    history.replaceState(null, "", "/sample");
+    render(<App />);
+    expect((await screen.findAllByText("Sample Novel")).length).toBeGreaterThan(0);
+  });
+
+  it("shows the Downloads page while the library fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    serve(() => Response.json({ schemaVersion: SCHEMA_VERSION }));
+    history.replaceState(null, "", "/downloads");
+    render(<App />);
+    expect(await screen.findByRole("heading", { level: 1, name: t.downloads })).toBeTruthy();
+  });
+
+  it("hides only the card of a library entry that breaks the format", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    serve(() =>
+      Response.json({
+        schemaVersion: SCHEMA_VERSION,
+        novels: [entry("first", "First Novel"), { slug: "broken" }, null, entry("second", "Second Novel")],
+      }),
+    );
+    render(<App />);
+    expect((await screen.findAllByText("First Novel")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Second Novel").length).toBeGreaterThan(0);
+  });
+
+  it("redirects an alias once the library maps it", async () => {
+    serve(() =>
+      Response.json({
+        schemaVersion: SCHEMA_VERSION,
+        novels: [{ ...entry("sample", "Sample Novel"), aliases: ["old-name"] }],
+      }),
+    );
+    history.replaceState(null, "", "/old-name");
+    render(<App />);
+    expect((await screen.findAllByText("Sample Novel")).length).toBeGreaterThan(0);
+    expect(location.pathname).toBe("/sample");
+  });
+});

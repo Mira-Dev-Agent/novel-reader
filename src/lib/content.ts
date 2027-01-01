@@ -1,15 +1,17 @@
 import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
- * Loads content files from the content API (`/api/content/<bucket key>`) and checks them with the shared
- * parsers before any of it reaches the page.
+ * Loads content files from the content API (`/api/content/<bucket key>`) and reads them with the shared
+ * readers (shared/content.ts, "Reading"): a file in a newer format than this build knows, or one that isn't the
+ * expected kind of object, is refused; anything else is passed on as published. A refused answer never replaces
+ * the memory cache or a stored snapshot.
  *
  * Successful network loads are kept in memory for the rest of the session, so moving between pages doesn't
  * fetch the same file twice; a failed load is forgotten so "Try again" fetches it afresh.
  *
  * Offline fallback: when a load fails because the network is down, the sign-in session has expired or the
  * server errors, the copy in the downloads database is used instead (a downloaded chapter, or the snapshot of
- * the library or a manifest taken the last time it loaded online). Stored copies are checked with the same
- * parsers, since an older app wrote them. Fallback results are never put in the memory cache, so the next load
+ * the library or a manifest taken the last time it loaded online). Stored copies are read with the same
+ * readers, since an older app wrote them. Fallback results are never put in the memory cache, so the next load
  * tries the network again and picks up fresh content as soon as it is reachable. A missing file (404), an
  * invalid one or one in a newer format never falls back: those answers come from the server itself.
  *
@@ -37,9 +39,9 @@ import {
   chapterKey,
   coverKey,
   manifestKey,
-  parseChapter,
-  parseLibrary,
-  parseManifest,
+  readChapter,
+  readLibrary,
+  readManifest,
   type ParseResult,
 } from "@/shared/content.ts";
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
@@ -431,9 +433,24 @@ const snapshot = (key: string): Stored => ({
   save: (store, value, size) => store.putSnapshot(key, value, size),
 });
 
-export const loadLibrary = (): Promise<Library> => load(LIBRARY_KEY, parseLibrary, snapshot(LIBRARY_KEY));
+export const loadLibrary = (): Promise<Library> => load(LIBRARY_KEY, readLibrary, snapshot(LIBRARY_KEY));
+
+/**
+ * Reads a manifest fetched for `slug`: besides `readManifest`, the file must name that same slug. The novel's
+ * pages, downloads and saved places are all keyed by the slug in the address, so a manifest for another novel
+ * at this key would mix two novels' data.
+ */
+export function readManifestFor(slug: string) {
+  return (data: unknown): ParseResult<NovelManifest> => {
+    const result = readManifest(data);
+    if (result.ok && result.value.slug !== slug)
+      return { ok: false, newer: false, errors: [`names another novel than ${slug}`] };
+    return result;
+  };
+}
+
 export const loadManifest = (slug: string): Promise<NovelManifest> =>
-  load(manifestKey(slug), parseManifest, snapshot(manifestKey(slug)));
+  load(manifestKey(slug), readManifestFor(slug), snapshot(manifestKey(slug)));
 /**
  * The version tag the upload tool gives a chapter file: the first 16 hex digits of the SHA-256 of
  * `JSON.stringify(file)`, the exact body it uploads. Parsing that body again gives the same object with its keys
@@ -458,7 +475,7 @@ export async function chapterRev(file: unknown): Promise<string> {
 export const loadChapter = (slug: string, id: string, lang: Lang, rev?: string): Promise<ChapterFile> =>
   load(
     chapterKey(slug, id, lang),
-    parseChapter,
+    readChapter,
     {
       read: async (store) => (await store.getChapterData(slug, id, lang))?.data,
       current: async (store, tag) => {
@@ -521,7 +538,7 @@ export async function backgroundChapter(
 /** Starts the network request for `backgroundChapter` and puts it in the memory cache. */
 function startBackground(key: string, cacheKey: string): Promise<Fetched<ChapterFile>> {
   // Quiet: a background file that fails shows nothing; the page's own loads report the connection state.
-  const started = fetchContent(key, parseChapter, undefined, CONTENT_TIMEOUT_MS, true);
+  const started = fetchContent(key, readChapter, undefined, CONTENT_TIMEOUT_MS, true);
   quietRequests.add(started);
   memory.set(cacheKey, started);
   started.then(
@@ -555,7 +572,7 @@ export async function freshChapter(
   const denial = getDenial();
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
-  const fetched = await fetchContent(key, parseChapter, signal);
+  const fetched = await fetchContent(key, readChapter, signal);
   if (getDenial().isDenied()) throw deniedError(key);
   return fetched;
 }

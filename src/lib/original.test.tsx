@@ -226,7 +226,14 @@ describe("chapter labels as markup", () => {
 describe("a Chinese novel's route", () => {
   it("shows its loading status in English and sets the page language before the manifest arrives", () => {
     store.setSettings({ lang: "ja" });
-    render(<NovelRoute route={{ page: "novel", slug: "sample-zh" }} entry={chineseEntry} lang="ja" />);
+    render(
+      <NovelRoute
+        route={{ page: "novel", slug: "sample-zh" }}
+        entry={chineseEntry}
+        libraryPending={false}
+        lang="ja"
+      />,
+    );
     expect(document.documentElement.lang).toBe("en");
     expect(document.documentElement.dataset.original).toBe("zh-Hans");
     expect(screen.queryByText("読み込み中…")).toBeNull();
@@ -237,7 +244,14 @@ describe("a Chinese novel's route", () => {
     const stale: LibraryEntry = { ...chineseEntry };
     delete stale.original;
     manifests.next = chinese;
-    render(<NovelRoute route={{ page: "novel", slug: "sample-zh" }} entry={stale} lang="ja" />);
+    render(
+      <NovelRoute
+        route={{ page: "novel", slug: "sample-zh" }}
+        entry={stale}
+        libraryPending={false}
+        lang="ja"
+      />,
+    );
     expect(await screen.findByText("An English tagline")).toBeTruthy();
     expect(document.documentElement.lang).toBe("en");
     expect(document.documentElement.dataset.original).toBe("zh-Hans");

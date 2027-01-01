@@ -10,6 +10,9 @@ import {
   parseChapter,
   parseLibrary,
   parseManifest,
+  readChapter,
+  readLibrary,
+  readManifest,
 } from "@/shared/content.ts";
 import {
   CHAPTER_IDS_VERSION,
@@ -450,6 +453,16 @@ describe("library and navigation", () => {
     expect(findNovel(library, "missing")).toBeNull();
   });
 
+  it("passes over library entries that aren't objects or have no alias list", () => {
+    const messy = {
+      ...library,
+      novels: [null, { slug: "bare" }, ...library.novels],
+    } as unknown as Library;
+    expect(findNovel(messy, "bare")?.canonical).toBe(true);
+    expect(findNovel(messy, "old-name")?.entry.slug).toBe("sample-novel");
+    expect(findNovel(messy, "missing")).toBeNull();
+  });
+
   it("gives previous and next chapters from the manifest", () => {
     const nav = chapterNav(manifest, "006-4.5-a");
     expect(nav?.index).toBe(1);
@@ -620,5 +633,32 @@ describe("parts", () => {
     expect(chapterGroups(manifest).map((g) => g.part)).toEqual([null]);
     const groups = chapterGroups({ ...manifest, parts: [part("001-prologue", "a")] });
     expect(groups.map((g) => g.chapters.length)).toEqual([3]);
+  });
+});
+
+describe("reading files for the app", () => {
+  it("refuses only a newer format or a top level without its lists", () => {
+    expect(readLibrary({ schemaVersion: SCHEMA_VERSION + 1, novels: [] })).toMatchObject({
+      ok: false,
+      newer: true,
+    });
+    expect(readLibrary({ schemaVersion: SCHEMA_VERSION })).toMatchObject({ ok: false, newer: false });
+    expect(readLibrary([])).toMatchObject({ ok: false, newer: false });
+    expect(readLibrary("x")).toMatchObject({ ok: false, newer: false });
+    expect(readManifest({ schemaVersion: SCHEMA_VERSION, chapters: [] })).toMatchObject({ ok: false });
+    expect(readChapter({ schemaVersion: NEWEST_CHAPTER_VERSION + 1, body: [] })).toMatchObject({
+      newer: true,
+    });
+  });
+
+  it("takes anything else as published, unknown fields and broken entries included", () => {
+    const library = { schemaVersion: SCHEMA_VERSION, novels: [null, { slug: 5 }], later: true };
+    expect(readLibrary(library)).toEqual({ ok: true, value: library });
+    const manifest = { schemaVersion: SCHEMA_VERSION, slug: "a", chapters: [{}], volumes: [], extra: 1 };
+    expect(readManifest(manifest)).toEqual({ ok: true, value: manifest });
+    for (const version of [SCHEMA_VERSION, CHAPTER_VERSION, CHAPTER_IDS_VERSION]) {
+      const chapter = { schemaVersion: version, body: [{ t: "unknown" }] };
+      expect(readChapter(chapter)).toEqual({ ok: true, value: chapter });
+    }
   });
 });

@@ -33,6 +33,7 @@ import { APP_VERSION } from "@/src/lib/version.ts";
 import { holdForcedReloadWhile, requireUpdate } from "@/src/offline/updates.ts";
 import { isNetworkFailure, reportAuthenticated, reportConnection } from "@/src/state/connection.ts";
 import { getDenial } from "@/src/state/denial.ts";
+import { isChapterId, isSlug } from "@/src/lib/safe.ts";
 
 export { SYNC_TIMEOUT_MS } from "arcanum-accounts/store";
 
@@ -116,12 +117,16 @@ export class SyncStore extends SyncCore<SyncState, Mutation, View> {
     this.add([{ kind: "settings", id: this.newId(), patch }]);
   }
 
+  // Slugs, cover keys and chapter ids come from content files, which the app reads as published. A change
+  // naming one that isn't valid is never queued: the server would refuse it, and it would sit in the outbox.
   setCover(slug: string, cover: string): void {
+    if (!isSlug(slug) || !isSlug(cover)) return;
     if (this.getView().covers[slug] === cover) return;
     this.add([{ kind: "cover", id: this.newId(), slug, cover }]);
   }
 
   setCurrent(slug: string, chapter: string): void {
+    if (!isSlug(slug) || !isChapterId(chapter)) return;
     if (this.getView().current[slug] === chapter) return;
     this.add([{ kind: "current", id: this.newId(), slug, chapter }]);
   }
@@ -130,7 +135,9 @@ export class SyncStore extends SyncCore<SyncState, Mutation, View> {
    * Marks chapters read or unread by hand. Every chapter is sent, even one that already shows that state here: this
    * device's view may be out of date, and the hand-made change should win.
    */
-  setRead(slug: string, ids: readonly string[], state: ReadState): void {
+  setRead(slug: string, all: readonly string[], state: ReadState): void {
+    if (!isSlug(slug)) return;
+    const ids = all.filter(isChapterId);
     for (const id of ids) {
       if (state === "unread") this.keptUnread.add(`${slug}/${id}`);
       else this.keptUnread.delete(`${slug}/${id}`);
@@ -145,6 +152,7 @@ export class SyncStore extends SyncCore<SyncState, Mutation, View> {
 
   /** Marks a chapter read on reaching its end, unless it was marked unread by hand this session. */
   autoMarkRead(slug: string, id: string): void {
+    if (!isSlug(slug) || !isChapterId(id)) return;
     if (this.keptUnread.has(`${slug}/${id}`) || this.getView().read[slug]?.[id] === "read") return;
     this.add([{ kind: "read", id: this.newId(), slug, changes: [{ id, state: "read" }] }]);
   }

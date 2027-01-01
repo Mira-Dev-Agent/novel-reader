@@ -10,6 +10,7 @@ import {
   freshChapter,
   loadChapter,
   loadLibrary,
+  loadManifest,
   setContentDb,
 } from "@/src/lib/content.ts";
 import { parseChapter, parseLibrary } from "@/shared/content.ts";
@@ -184,6 +185,27 @@ describe("memory cache", () => {
   });
 });
 
+describe("reading as published", () => {
+  const manifest = { schemaVersion: SCHEMA_VERSION, slug: "novel", chapters: [], volumes: [] };
+
+  it("refuses a manifest that names another novel, and keeps nothing of it", async () => {
+    setContentDb(fakeDb().db);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    fetchMock.mockImplementation(() => Response.json({ ...manifest, slug: "other" }));
+    await expect(loadManifest("novel")).rejects.toMatchObject({ kind: "invalid" });
+    fetchMock.mockImplementation(() => Response.json(manifest));
+    await expect(loadManifest("novel")).resolves.toEqual(manifest);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes on a chapter with fields and blocks this build doesn't know", async () => {
+    setContentDb(fakeDb().db);
+    const later = { ...chapter, body: [{ t: "later-block" }], later: true };
+    fetchMock.mockImplementation(() => Response.json(later));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(later);
+  });
+});
+
 describe("offline fallback", () => {
   it("uses the stored copy when offline, and tries the network again next time", async () => {
     const { db } = fakeDb({ chapter });
@@ -264,10 +286,16 @@ describe("offline fallback", () => {
     await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "session" });
   });
 
-  it("re-checks stored copies and ignores one that fails", async () => {
-    setContentDb(fakeDb({ chapter: { ...chapter, extra: true } }).db);
+  it("re-reads stored copies and ignores one it can't read", async () => {
+    setContentDb(fakeDb({ chapter: { ...chapter, schemaVersion: 99 } }).db);
     fetchMock.mockRejectedValue(new TypeError("offline"));
     await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "offline" });
+  });
+
+  it("uses a stored copy with fields this build doesn't know", async () => {
+    setContentDb(fakeDb({ chapter: { ...chapter, extra: true } }).db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadChapter("novel", "001", "en")).resolves.toMatchObject({ extra: true });
   });
 
   it("never falls back for a missing file", async () => {

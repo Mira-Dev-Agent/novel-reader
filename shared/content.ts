@@ -1,5 +1,6 @@
 /**
- * Parsing and checking of content files, plus the bucket keys they live under.
+ * Parsing and checking of content files, plus the bucket keys they live under. The `parse*` functions are the
+ * full check the upload tool runs before publishing; the app reads files with the lighter `read*` functions.
  *
  * Each `parse*` function first checks `schemaVersion` (so a file from a newer upload tool gets a clear
  * "newer format" error instead of a list of shape errors), then the zod shape, then rules that span
@@ -332,16 +333,55 @@ export function parseLibrary(data: unknown): ParseResult<Library> {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// Reading
+//
+// The reader's side of the format. It refuses a file only when the file says it is in a newer format than this
+// build knows, or when its top level isn't an object with the lists every page walks; otherwise it takes the
+// file as it is. Whether each field meets the format is the upload tool's check (`parse*` above), made before it
+// publishes. A published file that breaks the format anyway is contained where it is shown (the app's error
+// boundaries), and values are checked again where they would reach a link, a style, a bucket key or a request
+// (src/lib/safe.ts).
+
+function readAs<T>(data: unknown, newest: number, lists: readonly string[]): ParseResult<T> {
+  const version = versionError(data, newest);
+  if (version) return version;
+  if (Array.isArray(data)) return { ok: false, newer: false, errors: ["not an object"] };
+  const record = data as Record<string, unknown>;
+  const missing = lists.filter((key) => !Array.isArray(record[key]));
+  if (missing.length) return { ok: false, newer: false, errors: missing.map((key) => `${key}: not a list`) };
+  return { ok: true, value: data as T };
+}
+
+/** Reads the library for the app: a newer format is refused, everything else is taken as published. */
+export const readLibrary = (data: unknown): ParseResult<Library> =>
+  readAs<Library>(data, SCHEMA_VERSION, ["novels"]);
+
+/** Reads a novel manifest for the app; see `readLibrary`. */
+export const readManifest = (data: unknown): ParseResult<NovelManifest> =>
+  readAs<NovelManifest>(data, SCHEMA_VERSION, ["chapters", "volumes"]);
+
+/** Reads a chapter file for the app; see `readLibrary`. Formats 1 to `NEWEST_CHAPTER_VERSION` are read. */
+export const readChapter = (data: unknown): ParseResult<ChapterFile> =>
+  readAs<ChapterFile>(data, NEWEST_CHAPTER_VERSION, ["body"]);
+
+// ---------------------------------------------------------------------------------------------------------
 // Navigation helpers used by the app
 
-/** Finds a novel by slug or alias; `canonical` is false when an alias matched, so the app can redirect. */
+/**
+ * Finds a novel by slug or alias; `canonical` is false when an alias matched, so the app can redirect. Entries
+ * that aren't objects, or whose aliases aren't a list, are passed over, since the app reads the library as
+ * published (see "Reading" above).
+ */
 export function findNovel(
   library: Library,
   slug: string,
 ): { entry: Library["novels"][number]; canonical: boolean } | null {
-  for (const entry of library.novels) {
-    if (entry.slug === slug) return { entry, canonical: true };
-    if (entry.aliases.includes(slug)) return { entry, canonical: false };
+  for (const entry of library.novels as readonly unknown[]) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const { slug: own, aliases } = entry as { slug?: unknown; aliases?: unknown };
+    if (own === slug) return { entry: entry as Library["novels"][number], canonical: true };
+    if (Array.isArray(aliases) && aliases.includes(slug) && typeof own === "string")
+      return { entry: entry as Library["novels"][number], canonical: false };
   }
   return null;
 }

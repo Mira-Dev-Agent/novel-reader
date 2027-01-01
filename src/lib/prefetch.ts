@@ -28,12 +28,13 @@
  * At most `BACKGROUND_REQUESTS` files are fetched at once, queued in the order above, and a file already
  * queued or in progress isn't queued twice. A page's own load never waits for this queue.
  */
-import { parseChapter } from "@/shared/content.ts";
+import { readChapter } from "@/shared/content.ts";
 import type { ChapterEntry, Lang, NovelManifest } from "@/shared/schema.ts";
 import { backgroundChapter, chapterRev, dropCachedChapter } from "@/src/lib/content.ts";
 import { offlineDb, type ChapterFileToStore, type OfflineDb } from "@/src/offline/db.ts";
 import { downloads, type AutomaticCapture } from "@/src/offline/downloads.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
+import { errorName, log } from "@/src/lib/diagnostics.ts";
 import { getDenial } from "@/src/state/denial.ts";
 
 /** How many background files are fetched at once. */
@@ -91,7 +92,7 @@ function limited(key: string, task: () => Promise<GotFile>): Promise<GotFile> {
 
 /**
  * The stored copy of a file when it can be kept as the version `rev`: saved with that tag, its text hashing to
- * it, and passing the chapter check. Null otherwise, or when storage can't be read.
+ * it, and readable as a chapter. Null otherwise, or when storage can't be read.
  */
 async function keptCopy(
   slug: string,
@@ -102,7 +103,7 @@ async function keptCopy(
   try {
     const stored = await db.getStoredChapterFile(slug, id, lang);
     if (stored?.meta.rev !== rev) return null;
-    if ((await chapterRev(stored.data)) !== rev || !parseChapter(stored.data).ok) return null;
+    if ((await chapterRev(stored.data)) !== rev || !readChapter(stored.data).ok) return null;
     return { lang, data: stored.data, rev, size: stored.meta.size };
   } catch {
     return null;
@@ -153,9 +154,24 @@ async function saveChapter(
 
 /**
  * Loads (and inside the Android app saves) `current` in both languages and `next` in both languages, reading
- * language first; see the file summary. Returns at once; the work runs on its own and never throws.
+ * language first; see the file summary. Returns at once; the work runs on its own and never throws. The manifest
+ * is read as published, so an entry that breaks the format (for example a language list that isn't a list) is
+ * logged and skipped here rather than reaching the page that asked.
  */
 export function prefetchChapters(
+  novel: NovelManifest,
+  current: ChapterEntry,
+  next: ChapterEntry | null,
+  lang: Lang,
+): void {
+  try {
+    startPrefetch(novel, current, next, lang);
+  } catch (error) {
+    log("content", "prefetch skipped", { error: errorName(error) }, "warn");
+  }
+}
+
+function startPrefetch(
   novel: NovelManifest,
   current: ChapterEntry,
   next: ChapterEntry | null,
