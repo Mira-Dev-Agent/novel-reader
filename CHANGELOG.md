@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.14.1 — 2027-01-02
+
+- Scene breaks are easier to spot: two lines that fade out towards the edges with a small diamond in the middle, wider than the old single line.
+
 ## 1.14.0 — 2027-01-02
 
 - A novel's pages, Downloads, settings and your account no longer wait for the library list. If the library can't load, you can still open a novel from its link or the Downloads page.
