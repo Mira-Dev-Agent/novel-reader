@@ -152,15 +152,19 @@ describe("background loading", () => {
   it("starts again for a language switch or a return visit", async () => {
     loadChapter.mockImplementation(() => Promise.resolve(text) as Promise<never>);
     const chapter = entry({ en: "r1", ja: "j1" });
-    const first = render(withNext(chapter, next, "en"));
-    await screen.findByText("Chapter text");
-    first.unmount();
+    // Each visit waits for its call: the passive effect that starts background loading can run after the text shows.
+    const visit = async (lang: "en" | "ja", calls: number) => {
+      const shown = render(withNext(chapter, next, lang));
+      await screen.findByText("Chapter text");
+      await vi.waitFor(() => {
+        expect(prefetchChapters).toHaveBeenCalledTimes(calls);
+      });
+      return shown;
+    };
     // The page remounts the chapter for each language and each visit.
-    const second = render(withNext(chapter, next, "ja"));
-    await screen.findByText("Chapter text");
-    second.unmount();
-    render(withNext(chapter, next, "en"));
-    await screen.findByText("Chapter text");
+    (await visit("en", 1)).unmount();
+    (await visit("ja", 2)).unmount();
+    await visit("en", 3);
     expect(prefetchChapters.mock.calls.map((call: unknown[]) => call[3] as string)).toEqual([
       "en",
       "ja",
