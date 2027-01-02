@@ -1,5 +1,6 @@
 /**
- * Parsing and checking of content files, plus the bucket keys they live under.
+ * Parsing and checking of content files, plus the bucket keys they live under. The `parse*` functions are the
+ * full check the upload tool runs before publishing; the app reads files with the lighter `read*` functions.
  *
  * Each `parse*` function first checks `schemaVersion` (so a file from a newer upload tool gets a clear
  * "newer format" error instead of a list of shape errors), then the zod shape, then rules that span
@@ -33,7 +34,9 @@ export type ParseResult<T> = { ok: true; value: T } | { ok: false; newer: boolea
 export const LIBRARY_KEY = "library.json";
 
 function segment(value: string, pattern: RegExp, what: string): string {
-  if (value.length > 64 || !pattern.test(value)) throw new Error(`invalid ${what}`);
+  // The type check matters at run time: content is read as published, and `test` would accept a number.
+  if (typeof value !== "string" || value.length > 64 || !pattern.test(value))
+    throw new Error(`invalid ${what}`);
   return value;
 }
 
@@ -332,18 +335,135 @@ export function parseLibrary(data: unknown): ParseResult<Library> {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// Reading
+//
+// The reader's side of the format. It refuses a file only when the file says it is in a newer format than this
+// build knows, or when its top level isn't an object with the lists every page walks; otherwise it takes the
+// file as it is. Whether each field meets the format is the upload tool's check (`parse*` above), made before it
+// publishes. A published file that breaks the format anyway is contained where it is shown (the app's error
+// boundaries), and values are checked again where they would reach a link, a style, a bucket key or a request
+// (src/lib/safe.ts).
+
+function readAs<T>(data: unknown, newest: number, lists: readonly string[]): ParseResult<T> {
+  const version = versionError(data, newest);
+  if (version) return version;
+  if (Array.isArray(data)) return { ok: false, newer: false, errors: ["not an object"] };
+  const record = data as Record<string, unknown>;
+  const missing = lists.filter((key) => !Array.isArray(record[key]));
+  if (missing.length) return { ok: false, newer: false, errors: missing.map((key) => `${key}: not a list`) };
+  return { ok: true, value: data as T };
+}
+
+/** Reads the library for the app: a newer format is refused, everything else is taken as published. */
+export const readLibrary = (data: unknown): ParseResult<Library> =>
+  readAs<Library>(data, SCHEMA_VERSION, ["novels"]);
+
+/** Reads a novel manifest for the app; see `readLibrary`. */
+export const readManifest = (data: unknown): ParseResult<NovelManifest> =>
+  readAs<NovelManifest>(data, SCHEMA_VERSION, ["chapters", "volumes"]);
+
+/** Reads a chapter file for the app; see `readLibrary`. Formats 1 to `NEWEST_CHAPTER_VERSION` are read. */
+export const readChapter = (data: unknown): ParseResult<ChapterFile> =>
+  readAs<ChapterFile>(data, NEWEST_CHAPTER_VERSION, ["body"]);
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+const isSlugValue = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 64 && SLUG_PATTERN.test(value);
+const isLabel = (value: unknown): value is string => typeof value === "string";
+/** A title object with its original-language text, and an English text that is a string when present. */
+const hasTitle = (value: unknown): boolean =>
+  isRecord(value) && isLabel(value.ja) && (value.en === undefined || isLabel(value.en));
+
+/**
+ * The library with only the entries the app can list and link to: objects with a valid slug and a title with
+ * its original-language text. Each entry's aliases keep only valid slugs, and a tagline that isn't two strings is
+ * dropped. Other entries are left out, so one
+ * broken entry hides only itself.
+ */
+export function usableLibrary(library: Library): Library {
+  const novels = (library.novels as readonly unknown[]).flatMap((entry) => {
+    if (!isRecord(entry) || !isSlugValue(entry.slug) || !hasTitle(entry.title)) return [];
+    const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter(isSlugValue) : [];
+    // The tagline is shown outside the entry's own card (a novel's page when its manifest has none), so one
+    // that isn't two strings is dropped.
+    const tagline =
+      isRecord(entry.tagline) && isLabel(entry.tagline.en) && isLabel(entry.tagline.ja)
+        ? entry.tagline
+        : undefined;
+    return [{ ...entry, aliases, tagline } as unknown as Library["novels"][number]];
+  });
+  return { ...library, novels };
+}
+
+/**
+ * The manifest with only the chapter entries and volumes the app can show and act on. A chapter needs a valid id,
+ * a number string, a list of known languages and a title with its original-language text; a volume needs a valid key and a title
+ * object. A chapter's version tags keep only non-empty string tags, and parts are kept only when they are objects with a
+ * title. Other entries are left out, so a broken entry never hides the chapters around it, and downloads, saved
+ * places and bucket keys only ever see valid ids.
+ */
+export function usableManifest(novel: NovelManifest): NovelManifest {
+  const chapters = (novel.chapters as readonly unknown[])
+    .filter(
+      (entry): entry is ChapterEntry =>
+        isRecord(entry) &&
+        typeof entry.no === "string" &&
+        typeof entry.id === "string" &&
+        entry.id.length <= 64 &&
+        CHAPTER_ID_PATTERN.test(entry.id) &&
+        Array.isArray(entry.langs) &&
+        entry.langs.every((lang) => (LANGS as readonly unknown[]).includes(lang)) &&
+        hasTitle(entry.title),
+    )
+    // Version tags become cache and queue keys, and an empty one would be saved as a tag without a hash check:
+    // only non-empty string tags are kept.
+    .map((entry) => {
+      const rev: unknown = entry.rev;
+      if (rev === undefined) return entry;
+      const tags = isRecord(rev)
+        ? Object.fromEntries(
+            Object.entries(rev).filter(
+              ([lang, tag]) =>
+                (LANGS as readonly string[]).includes(lang) && typeof tag === "string" && tag !== "",
+            ),
+          )
+        : {};
+      return { ...entry, rev: tags };
+    });
+  const volumes = (novel.volumes as readonly unknown[]).filter(
+    (entry): entry is NovelManifest["volumes"][number] =>
+      isRecord(entry) && isSlugValue(entry.key) && isRecord(entry.title),
+  );
+  const parts = Array.isArray(novel.parts)
+    ? (novel.parts as readonly unknown[]).filter(
+        (part): part is Part => isRecord(part) && hasTitle(part.title) && typeof part.first === "string",
+      )
+    : undefined;
+  // `parts` is set either way, so a value that isn't a list never reaches the chapter grouping.
+  return { ...novel, chapters, volumes, parts };
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Navigation helpers used by the app
 
-/** Finds a novel by slug or alias; `canonical` is false when an alias matched, so the app can redirect. */
+/**
+ * Finds a novel by slug or alias; `canonical` is false when an alias matched, so the app can redirect. An exact
+ * slug always wins over an alias, whatever their order, so an entry's alias can never take over another novel's
+ * address. Entries that aren't objects are passed over, and an alias only counts for an entry with a valid slug
+ * to redirect to, since the app reads the library as published (see "Reading" above).
+ */
 export function findNovel(
   library: Library,
   slug: string,
 ): { entry: Library["novels"][number]; canonical: boolean } | null {
-  for (const entry of library.novels) {
-    if (entry.slug === slug) return { entry, canonical: true };
-    if (entry.aliases.includes(slug)) return { entry, canonical: false };
-  }
-  return null;
+  const entries = (library.novels as readonly unknown[]).filter(isRecord);
+  const exact = entries.find((entry) => entry.slug === slug);
+  if (exact) return { entry: exact as unknown as Library["novels"][number], canonical: true };
+  const aliased = entries.find(
+    (entry) => isSlugValue(entry.slug) && Array.isArray(entry.aliases) && entry.aliases.includes(slug),
+  );
+  return aliased ? { entry: aliased as unknown as Library["novels"][number], canonical: false } : null;
 }
 
 /** A run of chapters under one part heading; `part` is null for chapters before the first part. */

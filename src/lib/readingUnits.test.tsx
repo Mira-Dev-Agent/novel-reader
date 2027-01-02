@@ -121,6 +121,13 @@ describe("fileUnits and locate", () => {
     expect(fileUnits({ ...jaFile, ids: undefined }).keys.body).toBeUndefined();
   });
 
+  it("keeps only paragraph ids of the published form as keys", () => {
+    const odd = { ...jaFile, ids: { body: [42, ["x y"], "c"] } } as unknown as ChapterFile;
+    const units = fileUnits(odd);
+    expect(units.keys.body).toEqual(["c", "c", "c"]);
+    expect(positionOf(units, "ja", { section: "body", block: 0 })).not.toHaveProperty("key", 42);
+  });
+
   it("tells files apart by content", () => {
     expect(fileRev(jaFile)).toBe(fileRev(structuredClone(jaFile)));
     expect(fileRev(jaFile)).not.toBe(fileRev({ ...jaFile, body: [p("ja1"), p("ja2"), p("ja3!")] }));

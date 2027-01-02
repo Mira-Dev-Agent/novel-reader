@@ -239,6 +239,19 @@ describe("useResource and sign-in renewal", () => {
   });
 });
 
+describe("a loader that throws before returning a promise", () => {
+  it("ends as a load error instead of escaping", async () => {
+    const { result } = renderHook(() =>
+      useResource<string>("broken", () => {
+        throw new Error("invalid slug");
+      }),
+    );
+    await waitFor(() => {
+      expect(result.current).toMatchObject({ status: "error", error: { kind: "failed" } });
+    });
+  });
+});
+
 describe("the renewal frame", () => {
   it("is hidden, out of the tab order and the accessibility tree, and removed on request", () => {
     const frame = openHiddenFrame("/api/auth/renew?attempt=attempt-0001");

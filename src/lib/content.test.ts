@@ -10,10 +10,14 @@ import {
   freshChapter,
   loadChapter,
   loadLibrary,
+  forgetContent,
+  keepSnapshot,
+  loadManifest,
   setContentDb,
 } from "@/src/lib/content.ts";
 import { parseChapter, parseLibrary } from "@/shared/content.ts";
 import type { OfflineDb } from "@/src/offline/db.ts";
+import { taggedChapter } from "@/src/offline/downloads.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
@@ -184,6 +188,41 @@ describe("memory cache", () => {
   });
 });
 
+describe("reading as published", () => {
+  const manifest = { schemaVersion: SCHEMA_VERSION, slug: "novel", chapters: [], volumes: [] };
+
+  it("refuses a manifest that names another novel, and keeps nothing of it", async () => {
+    setContentDb(fakeDb().db);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    fetchMock.mockImplementation(() => Response.json({ ...manifest, slug: "other" }));
+    await expect(loadManifest("novel")).rejects.toMatchObject({ kind: "invalid" });
+    fetchMock.mockImplementation(() => Response.json(manifest));
+    await expect(loadManifest("novel")).resolves.toEqual(manifest);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the earlier snapshot when an answer is forgotten before a page showed it", async () => {
+    const { db, saved } = fakeDb();
+    setContentDb(db);
+    fetchMock.mockImplementation(() => Response.json(manifest));
+    await loadManifest("novel");
+    await Promise.resolve();
+    forgetContent("novels/novel/novel.json");
+    keepSnapshot("novels/novel/novel.json");
+    expect(saved).toEqual([]);
+    // Forgotten, so the next load asks the server again.
+    await loadManifest("novel");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("passes on a chapter with fields and blocks this build doesn't know", async () => {
+    setContentDb(fakeDb().db);
+    const later = { ...chapter, body: [{ t: "later-block" }], later: true };
+    fetchMock.mockImplementation(() => Response.json(later));
+    await expect(loadChapter("novel", "001", "en")).resolves.toEqual(later);
+  });
+});
+
 describe("offline fallback", () => {
   it("uses the stored copy when offline, and tries the network again next time", async () => {
     const { db } = fakeDb({ chapter });
@@ -264,10 +303,16 @@ describe("offline fallback", () => {
     await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "session" });
   });
 
-  it("re-checks stored copies and ignores one that fails", async () => {
-    setContentDb(fakeDb({ chapter: { ...chapter, extra: true } }).db);
+  it("re-reads stored copies and ignores one it can't read", async () => {
+    setContentDb(fakeDb({ chapter: { ...chapter, schemaVersion: 99 } }).db);
     fetchMock.mockRejectedValue(new TypeError("offline"));
     await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "offline" });
+  });
+
+  it("uses a stored copy with fields this build doesn't know", async () => {
+    setContentDb(fakeDb({ chapter: { ...chapter, extra: true } }).db);
+    fetchMock.mockRejectedValue(new TypeError("offline"));
+    await expect(loadChapter("novel", "001", "en")).resolves.toMatchObject({ extra: true });
   });
 
   it("never falls back for a missing file", async () => {
@@ -276,11 +321,14 @@ describe("offline fallback", () => {
     await expect(loadChapter("novel", "001", "en")).rejects.toMatchObject({ kind: "missing" });
   });
 
-  it("snapshots the library when it loads online and serves the snapshot offline", async () => {
+  it("snapshots the library once a page has shown it, and serves the snapshot offline", async () => {
     const { db, saved } = fakeDb({ library });
     setContentDb(db);
     fetchMock.mockResolvedValue(new Response(JSON.stringify(library), { status: 200 }));
     await loadLibrary();
+    await Promise.resolve();
+    expect(saved).toEqual([]);
+    keepSnapshot("library.json");
     await vi.waitFor(() => {
       expect(saved).toEqual([{ key: "library.json", data: library, size: JSON.stringify(library).length }]);
     });
@@ -609,6 +657,89 @@ describe("current downloads read before the network", () => {
     stop();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reports).toEqual([]);
+  });
+
+  it("asks the network first once after Try again forgot the file, then reads the copy first again", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(newer);
+    clearContentCache();
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(chapter);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("lets a load that overlaps the network-first retry join its request", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    const [a, b] = await Promise.all([
+      loadChapter("novel", "001", "en", TAG),
+      loadChapter("novel", "001", "en", TAG),
+    ]);
+    expect(a).toEqual(newer);
+    expect(b).toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps network-first in force until the last overlapping retry load settles", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Both versions share one address; the second request is the one held.
+    fetchMock
+      .mockImplementation(() => Response.json(newer))
+      .mockImplementationOnce(() => Response.json(newer))
+      .mockReturnValueOnce(held.then(() => Response.json(newer)));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    const first = loadChapter("novel", "001", "en", TAG);
+    const second = loadChapter("novel", "001", "en", "r2");
+    await first;
+    // The second load is still out, so a third load for the stored tag goes to the network too.
+    const third = loadChapter("novel", "001", "en", TAG);
+    release();
+    await expect(third).resolves.toEqual(newer);
+    await second;
+  });
+
+  it("keeps a second Try again made while the first retry's load is still out", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchMock
+      .mockImplementation(() => Response.json(newer))
+      .mockReturnValueOnce(held.then(() => Response.json(newer)));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    const first = loadChapter("novel", "001", "en", TAG);
+    // The first retry's request is out when the second Try again comes.
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    forgetContent("novels/novel/chapters/001.en.json");
+    release();
+    await first;
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails a manual download whose answer doesn't match its tag", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb();
+    await expect(
+      taggedChapter("novel", "001", "en", TAG, new AbortController().signal),
+    ).rejects.toMatchObject({
+      kind: "failed",
+    });
+    fetchMock.mockImplementation(() => Response.json(chapter));
+    await expect(
+      taggedChapter("novel", "001", "en", TAG, new AbortController().signal),
+    ).resolves.toMatchObject({
+      value: chapter,
+    });
   });
 
   it("fetches when the tag differs, no tag is known or nothing is stored", async () => {

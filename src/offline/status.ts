@@ -7,7 +7,8 @@
  * (content uploaded before tags existed) never counts, so old downloads aren't all flagged at once.
  */
 import { chapterGroups } from "@/shared/content.ts";
-import type { ChapterEntry, Lang, NovelManifest } from "@/shared/schema.ts";
+import { LANGS, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
+import { isChapterId } from "@/src/lib/safe.ts";
 
 /** Stored languages of one chapter with the version tag each was saved with. */
 export type StoredLangs = Partial<Record<Lang, string | null>>;
@@ -18,6 +19,24 @@ export type StoredLangs = Partial<Record<Lang, string | null>>;
  * - `updated`: something is stored but a file changed since (newer tag) or a language was added.
  */
 export type ChapterStatus = "none" | "complete" | "updated";
+
+/**
+ * The manifest's chapters that downloads can work with: an object with a valid chapter id and a list of known
+ * languages. The app reads manifests as published, so an entry that breaks the format is left out here rather
+ * than stopping a download job or forming a bucket key.
+ */
+export function downloadableChapters(novel: NovelManifest): ChapterEntry[] {
+  const chapters: readonly unknown[] = Array.isArray(novel.chapters) ? novel.chapters : [];
+  return chapters.filter((entry): entry is ChapterEntry => {
+    if (typeof entry !== "object" || entry === null) return false;
+    const { id, langs } = entry as { id?: unknown; langs?: unknown };
+    return (
+      isChapterId(id) &&
+      Array.isArray(langs) &&
+      langs.every((lang) => (LANGS as readonly unknown[]).includes(lang))
+    );
+  });
+}
 
 export function isRevUpdated(stored: string | null | undefined, current: string | undefined): boolean {
   return stored !== null && stored !== undefined && current !== undefined && stored !== current;

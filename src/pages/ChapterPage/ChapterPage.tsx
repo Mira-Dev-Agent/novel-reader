@@ -8,12 +8,17 @@
  *   marked unread by hand during this session. Placeholder pages (no text in this language) never mark;
  * - the reading position (useReadingPosition.ts): a language switch keeps the unit at the top of the view, and
  *   the bottom Next link records the chapter as finished.
+ *
+ * The text and the chapter list in the menu each render in an error boundary, so a chapter file or manifest entry
+ * that breaks the format leaves the top bar and the previous/next links working.
  */
 import { useEffect, useRef } from "react";
-import { chapterNav } from "@/shared/content.ts";
+import { chapterKey, chapterNav } from "@/shared/content.ts";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
+import { CantShow, Contain } from "@/src/components/Contain/Contain.tsx";
 import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
+import { forgetContent } from "@/src/lib/content.ts";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { ChapterLabel } from "@/src/components/ChapterLabel/ChapterLabel.tsx";
 import { Link } from "@/src/lib/router.tsx";
@@ -30,7 +35,8 @@ import type { SwitchAnchor, VisitControls } from "@/src/pages/ChapterPage/useRea
 export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string }) {
   const view = useView();
   const lang = view.settings.lang;
-  const t = strings(useInterfaceLang());
+  const ui = useInterfaceLang();
+  const t = strings(ui);
   const original = useOriginal();
   const nav = chapterNav(novel, id);
   // The unit a language switch keeps in view, carried across the text's remount in the other language and
@@ -67,7 +73,11 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
           title={nav ? <ChapterLabel entry={nav.chapter} lang={lang} /> : t.contents}
           novel={novel.title}
           onLang={switchLang}
-          menu={<Toc novel={novel} id={id} lang={lang} />}
+          menu={
+            <Contain area="chapter-toc" resetKey={id} fallback={null}>
+              <Toc novel={novel} id={id} lang={lang} />
+            </Contain>
+          }
         />
       }
     >
@@ -76,18 +86,26 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
         {nav ? (
           <>
             <ChapterNav slug={novel.slug} prev={nav.prev} next={nav.next} lang={lang} top />
-            <ChapterText
+            <Contain
               key={`${id}/${lang}`}
-              novel={novel}
-              chapter={nav.chapter}
-              next={nav.next}
-              index={nav.index}
-              total={nav.total}
-              lang={lang}
-              anchorRef={anchorRef}
-              controlsRef={controlsRef}
-              onSwitch={switchLang}
-            />
+              area="chapter-text"
+              onRetry={() => {
+                forgetContent(chapterKey(novel.slug, nav.chapter.id, lang));
+              }}
+              fallback={(retry) => <CantShow lang={ui} retry={retry} />}
+            >
+              <ChapterText
+                novel={novel}
+                chapter={nav.chapter}
+                next={nav.next}
+                index={nav.index}
+                total={nav.total}
+                lang={lang}
+                anchorRef={anchorRef}
+                controlsRef={controlsRef}
+                onSwitch={switchLang}
+              />
+            </Contain>
             <ChapterNav slug={novel.slug} prev={nav.prev} next={nav.next} lang={lang} onNext={finish} />
           </>
         ) : (

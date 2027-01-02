@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.14.0 — 2027-01-02
+
+- A novel's pages, Downloads, settings and your account no longer wait for the library list. If the library can't load, you can still open a novel from its link or the Downloads page.
+- A content file with errors now affects only the part that shows it. A broken library entry hides only its own card and menu item. A novel page or chapter text that can't be shown displays a message with Try again, while the rest of the reader keeps working.
+- Links in the text open only if they are secure web links, and colours and images from the content are checked before they are used.
+
 ## 1.13.0 — 2027-01-02
 
 - Scene breaks are now a thin centred line that fades out at both ends, instead of the ◇◆◇◆◇◆ marker. Screen readers announce it as a divider rather than reading out the marker, and it stays visible in high-contrast mode.

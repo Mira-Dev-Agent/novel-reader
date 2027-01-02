@@ -113,7 +113,8 @@ type Details = Partial<
     | "count"
     | "version"
     | "line"
-    | "column",
+    | "column"
+    | "area",
     string | number | undefined
   >
 >;

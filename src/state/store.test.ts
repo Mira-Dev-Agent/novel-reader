@@ -92,6 +92,19 @@ describe("SyncStore", () => {
     expect(fake.calls[0]?.body).toMatchObject({ cover: "vol2" });
   });
 
+  it("queues no change naming a slug, cover or chapter id that isn't valid", () => {
+    const fake = server({ fail: true });
+    const store = newStore({ fetch: fake.fetch, storage: null, newId, withLock });
+    store.setCover("../novel", "vol2");
+    store.setCover("novel", "vol 2");
+    store.setCurrent("novel", "../001");
+    store.autoMarkRead("novel", "a/b");
+    store.setRead("novel", ["ok", "bad id"], "read");
+    expect(store.getView().covers).toEqual({});
+    expect(store.getView().current).toEqual({});
+    expect(store.getView().read).toEqual({ novel: { ok: "read" } });
+  });
+
   it("lays queued changes over the server state until the server accepts them", () => {
     const fake = server({ fail: true });
     const storage = memoryStorage();

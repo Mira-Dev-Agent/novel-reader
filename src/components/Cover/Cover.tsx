@@ -1,6 +1,7 @@
 import { useRef, useState, type CSSProperties } from "react";
 import type { Original } from "@/shared/schema.ts";
 import { coverUrl } from "@/src/lib/content.ts";
+import { isSlug, safeColor } from "@/src/lib/safe.ts";
 import { cx } from "@/src/lib/cx.ts";
 import { ImageViewer } from "@/src/components/ImageViewer/ImageViewer.tsx";
 import styles from "@/src/components/Cover/Cover.module.css";
@@ -41,7 +42,8 @@ export function Cover({
   const [failed, setFailed] = useState<string | null>(null);
   const [viewing, setViewing] = useState(false);
   const viewButton = useRef<HTMLButtonElement>(null);
-  const src = cover ? coverUrl(slug, cover) : null;
+  // A cover key or slug that can't form a bucket key gets the generated cover instead of a request.
+  const src = isSlug(cover) && isSlug(slug) ? coverUrl(slug, cover) : null;
   if (src && failed !== src) {
     const img = (
       <img
@@ -81,7 +83,12 @@ export function Cover({
       </div>
     );
   }
-  const style = { "--c1": colors?.[0] ?? "#6b3b6e", "--c2": colors?.[1] ?? "#b5573b" } as CSSProperties;
+  // Only #rrggbb colours reach the CSS variables.
+  const pair: readonly unknown[] = Array.isArray(colors) ? colors : [];
+  const style = {
+    "--c1": safeColor(pair[0]) ?? "#6b3b6e",
+    "--c2": safeColor(pair[1]) ?? "#b5573b",
+  } as CSSProperties;
   return (
     <div className={cx(styles.cover, styles.gen, className)} style={style}>
       <span className={styles.jt} lang={original}>

@@ -5,7 +5,7 @@
  * re-read whenever a download changes.
  */
 import { useEffect, useState } from "react";
-import type { Library } from "@/shared/schema.ts";
+import type { Library, LibraryEntry } from "@/shared/schema.ts";
 import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 import { cx } from "@/src/lib/cx.ts";
@@ -17,7 +17,11 @@ import { useView } from "@/src/state/store.ts";
 import { LoadingStatus } from "@/src/components/Spinner/LoadingStatus.tsx";
 import styles from "@/src/pages/DownloadsPage/DownloadsPage.module.css";
 
-export function DownloadsPage({ library }: { library: Library }) {
+/**
+ * Downloaded novels and storage use. Works from the downloads database alone; `library`, when it has loaded,
+ * only supplies the novels' titles (the slug is shown otherwise).
+ */
+export function DownloadsPage({ library }: { library: Library | null }) {
   const lang = useView().settings.lang;
   const t = strings(lang);
   const version = useDownloadsVersion();
@@ -50,9 +54,16 @@ export function DownloadsPage({ library }: { library: Library }) {
     };
   }, [version]);
 
+  // The library is read as published, so entries that aren't objects are passed over.
+  const entryFor = (slug: string): LibraryEntry | undefined =>
+    (library?.novels as readonly unknown[] | undefined)?.find(
+      (n): n is LibraryEntry => typeof n === "object" && n !== null && (n as LibraryEntry).slug === slug,
+    );
   const titleOf = (slug: string) => {
-    const entry = library.novels.find((n) => n.slug === slug);
-    return entry ? (lang === "ja" ? entry.title.ja : entry.title.en) : slug;
+    const entry = entryFor(slug);
+    // The library is read as published: the slug stands in unless the title is a string.
+    const title: unknown = lang === "ja" ? entry?.title.ja : entry?.title.en;
+    return typeof title === "string" && title !== "" ? title : slug;
   };
 
   return (
@@ -76,11 +87,7 @@ export function DownloadsPage({ library }: { library: Library }) {
                     <Link
                       href={`/${novel.slug}`}
                       className={cx(styles.title, lang === "ja" && styles.ja)}
-                      lang={
-                        lang === "ja"
-                          ? originalTag(library.novels.find((n) => n.slug === novel.slug))
-                          : undefined
-                      }
+                      lang={lang === "ja" ? originalTag(entryFor(novel.slug)) : undefined}
                     >
                       {title}
                     </Link>
