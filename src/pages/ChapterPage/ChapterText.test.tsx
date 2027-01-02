@@ -118,7 +118,11 @@ describe("background loading", () => {
     const chapter = entry({ en: "r1", ja: "j1" });
     const { rerender } = render(withNext(chapter, next));
     await screen.findByText("Chapter text");
-    expect(prefetchChapters).toHaveBeenCalledTimes(1);
+    // The text comes from a resolved promise, so React can commit it (and findByText see it) before it runs the
+    // passive effect that starts background loading: wait for the call rather than expecting it at once.
+    await vi.waitFor(() => {
+      expect(prefetchChapters).toHaveBeenCalledTimes(1);
+    });
     expect(prefetchChapters).toHaveBeenLastCalledWith(novel, chapter, next, "en");
     // A re-render with equal entries (a refreshed manifest with nothing changed) schedules nothing new.
     rerender(withNext({ ...chapter }, { ...next }));
