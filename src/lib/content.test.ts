@@ -669,6 +669,19 @@ describe("current downloads read before the network", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("lets a load that overlaps the network-first retry join its request", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    const [a, b] = await Promise.all([
+      loadChapter("novel", "001", "en", TAG),
+      loadChapter("novel", "001", "en", TAG),
+    ]);
+    expect(a).toEqual(newer);
+    expect(b).toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("fails a manual download whose answer doesn't match its tag", async () => {
     fetchMock.mockImplementation(() => Response.json(newer));
     taggedDb();

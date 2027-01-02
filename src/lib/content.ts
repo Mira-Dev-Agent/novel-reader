@@ -354,8 +354,17 @@ async function load<T>(
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
   const current = stored.current;
-  const skipStored = networkFirst.delete(key);
-  if (rev && current && !skipStored && downloadsEnabled() && !denial.isBlocked()) {
+  // The flag stays until the network load it starts has settled, so a load that overlaps it (a second mount of the
+  // same page) joins that request instead of reading the downloaded copy Try again meant to skip.
+  if (networkFirst.has(key)) {
+    const network = loadFromNetwork(key, parse, stored, rev);
+    const settled = () => {
+      networkFirst.delete(key);
+    };
+    network.then(settled, settled);
+    return network;
+  }
+  if (rev && current && downloadsEnabled() && !denial.isBlocked()) {
     const copy = await readStored(key, parse, (store) => current(store, rev));
     // Checked again whatever the read found: a denial (from another tab, the service worker or another
     // request) or an unsure state can arrive while IndexedDB answers.

@@ -377,14 +377,21 @@ const hasTitle = (value: unknown): boolean =>
 
 /**
  * The library with only the entries the app can list and link to: objects with a valid slug and a title with
- * its original-language text. Each entry's aliases keep only valid slugs. Other entries are left out, so one
+ * its original-language text. Each entry's aliases keep only valid slugs, and a tagline that isn't two strings is
+ * dropped. Other entries are left out, so one
  * broken entry hides only itself.
  */
 export function usableLibrary(library: Library): Library {
   const novels = (library.novels as readonly unknown[]).flatMap((entry) => {
     if (!isRecord(entry) || !isSlugValue(entry.slug) || !hasTitle(entry.title)) return [];
     const aliases = Array.isArray(entry.aliases) ? entry.aliases.filter(isSlugValue) : [];
-    return [{ ...entry, aliases } as unknown as Library["novels"][number]];
+    // The tagline is shown outside the entry's own card (a novel's page when its manifest has none), so one
+    // that isn't two strings is dropped.
+    const tagline =
+      isRecord(entry.tagline) && isLabel(entry.tagline.en) && isLabel(entry.tagline.ja)
+        ? entry.tagline
+        : undefined;
+    return [{ ...entry, aliases, tagline } as unknown as Library["novels"][number]];
   });
   return { ...library, novels };
 }
@@ -392,20 +399,35 @@ export function usableLibrary(library: Library): Library {
 /**
  * The manifest with only the chapter entries and volumes the app can show and act on. A chapter needs a valid id,
  * a list of known languages and a title with its original-language text; a volume needs a valid key and a title
- * object. Parts are kept only when they are objects with a title. Other entries are left out, so a broken entry
- * never hides the chapters around it, and downloads, saved places and bucket keys only ever see valid ids.
+ * object. A chapter's version tags keep only string tags, and parts are kept only when they are objects with a
+ * title. Other entries are left out, so a broken entry never hides the chapters around it, and downloads, saved
+ * places and bucket keys only ever see valid ids.
  */
 export function usableManifest(novel: NovelManifest): NovelManifest {
-  const chapters = (novel.chapters as readonly unknown[]).filter(
-    (entry): entry is ChapterEntry =>
-      isRecord(entry) &&
-      typeof entry.id === "string" &&
-      entry.id.length <= 64 &&
-      CHAPTER_ID_PATTERN.test(entry.id) &&
-      Array.isArray(entry.langs) &&
-      entry.langs.every((lang) => (LANGS as readonly unknown[]).includes(lang)) &&
-      hasTitle(entry.title),
-  );
+  const chapters = (novel.chapters as readonly unknown[])
+    .filter(
+      (entry): entry is ChapterEntry =>
+        isRecord(entry) &&
+        typeof entry.id === "string" &&
+        entry.id.length <= 64 &&
+        CHAPTER_ID_PATTERN.test(entry.id) &&
+        Array.isArray(entry.langs) &&
+        entry.langs.every((lang) => (LANGS as readonly unknown[]).includes(lang)) &&
+        hasTitle(entry.title),
+    )
+    // Version tags become cache and queue keys: only string tags are kept.
+    .map((entry) => {
+      const rev: unknown = entry.rev;
+      if (rev === undefined) return entry;
+      const tags = isRecord(rev)
+        ? Object.fromEntries(
+            Object.entries(rev).filter(
+              ([lang, tag]) => (LANGS as readonly string[]).includes(lang) && typeof tag === "string",
+            ),
+          )
+        : {};
+      return { ...entry, rev: tags };
+    });
   const volumes = (novel.volumes as readonly unknown[]).filter(
     (entry): entry is NovelManifest["volumes"][number] =>
       isRecord(entry) && isSlugValue(entry.key) && isRecord(entry.title),

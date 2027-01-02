@@ -725,6 +725,19 @@ describe("usable entries", () => {
     expect(() => chapterGroups(usable)).not.toThrow();
   });
 
+  it("keeps only string version tags and two-string taglines", () => {
+    const novel = {
+      ...manifest,
+      chapters: [{ ...chapterEntry, rev: { en: { toString: null }, ja: "abc", fr: "x" } }],
+    } as unknown as NovelManifest;
+    expect(usableManifest(novel).chapters[0]?.rev).toEqual({ ja: "abc" });
+    const library = {
+      schemaVersion: SCHEMA_VERSION,
+      novels: [{ slug: "ok", title: { ja: "x" }, tagline: { en: {}, ja: "y" } }],
+    } as unknown as Library;
+    expect(usableLibrary(library).novels[0]?.tagline).toBeUndefined();
+  });
+
   it("refuses a key segment that isn't a string", () => {
     expect(() => chapterKey("novel", 2 as unknown as string, "en")).toThrow();
   });

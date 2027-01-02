@@ -155,7 +155,7 @@ function Reader({ lang }: { lang: Lang }) {
     return (
       <NovelRoute
         route={route}
-        entry={found?.entry}
+        entry={listed?.novels.find((novel) => novel.slug === found?.entry.slug)}
         libraryPending={library.status === "loading"}
         lang={lang}
       />
