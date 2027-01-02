@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.15.0 — 2027-01-02
+
+- An expired sign-in no longer puts a bar under the top bar. The menu button shows a small dot instead, and the menu opens with the message and Sign in again at the top. Screen readers still hear about the expiry once.
+
 ## 1.14.1 — 2027-01-02
 
 - Scene breaks are easier to spot: two lines that fade out towards the edges with a small diamond in the middle, wider than the old single line.
