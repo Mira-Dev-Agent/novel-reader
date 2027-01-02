@@ -7,6 +7,7 @@ import { reportConnection } from "@/src/state/connection.ts";
 import { EPISODE_KEY } from "@/src/state/session.ts";
 import { store } from "@/src/state/store.ts";
 import { SessionAnnouncer } from "@/src/components/SessionNotice/SessionNotice.tsx";
+import { useDocumentLang } from "@/src/app/useApplySettings.ts";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
 
 const t = strings("en");
@@ -145,5 +146,34 @@ describe("expiry announcement", () => {
       store.setSettings({ lang: "ja" });
     });
     expect(region.textContent).toBe(strings("ja").sessionNotice);
+  });
+
+  it("reads the new page's language when the page and the expiry change in one commit", () => {
+    document.documentElement.lang = "ja";
+    const Page = ({ lang }: { lang: string }) => {
+      useDocumentLang(lang);
+      return null;
+    };
+    const view = (lang: string) => (
+      <>
+        <SessionAnnouncer />
+        <Page lang={lang} />
+      </>
+    );
+    const { rerender } = render(view("ja"));
+    act(() => {
+      reportConnection("session");
+      rerender(view("en"));
+    });
+    const region = screen.getByRole("status");
+    expect(region.getAttribute("lang")).toBe("en");
+    expect(region.textContent).toBe(t.sessionNotice);
+  });
+
+  it("starts empty and fills the region when mounted while already expired", () => {
+    document.documentElement.lang = "en";
+    expire();
+    render(<SessionAnnouncer />);
+    expect(screen.getByRole("status").textContent).toBe(t.sessionNotice);
   });
 });
