@@ -731,6 +731,14 @@ describe("usable entries", () => {
       chapters: [{ ...chapterEntry, rev: { en: { toString: null }, ja: "abc", fr: "x" } }],
     } as unknown as NovelManifest;
     expect(usableManifest(novel).chapters[0]?.rev).toEqual({ ja: "abc" });
+    const odd = {
+      ...manifest,
+      chapters: [
+        { ...chapterEntry, no: { toString: null } },
+        { ...chapterEntry, id: "002", rev: { en: "" } },
+      ],
+    } as unknown as NovelManifest;
+    expect(usableManifest(odd).chapters).toEqual([{ ...chapterEntry, id: "002", rev: {} }]);
     const library = {
       schemaVersion: SCHEMA_VERSION,
       novels: [{ slug: "ok", title: { ja: "x" }, tagline: { en: {}, ja: "y" } }],

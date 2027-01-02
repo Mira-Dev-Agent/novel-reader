@@ -682,6 +682,28 @@ describe("current downloads read before the network", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("keeps network-first in force until the last overlapping retry load settles", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Both versions share one address; the second request is the one held.
+    fetchMock
+      .mockImplementation(() => Response.json(newer))
+      .mockImplementationOnce(() => Response.json(newer))
+      .mockReturnValueOnce(held.then(() => Response.json(newer)));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    const first = loadChapter("novel", "001", "en", TAG);
+    const second = loadChapter("novel", "001", "en", "r2");
+    await first;
+    // The second load is still out, so a third load for the stored tag goes to the network too.
+    const third = loadChapter("novel", "001", "en", TAG);
+    release();
+    await expect(third).resolves.toEqual(newer);
+    await second;
+  });
+
   it("fails a manual download whose answer doesn't match its tag", async () => {
     fetchMock.mockImplementation(() => Response.json(newer));
     taggedDb();

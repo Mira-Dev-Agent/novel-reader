@@ -398,8 +398,8 @@ export function usableLibrary(library: Library): Library {
 
 /**
  * The manifest with only the chapter entries and volumes the app can show and act on. A chapter needs a valid id,
- * a list of known languages and a title with its original-language text; a volume needs a valid key and a title
- * object. A chapter's version tags keep only string tags, and parts are kept only when they are objects with a
+ * a number string, a list of known languages and a title with its original-language text; a volume needs a valid key and a title
+ * object. A chapter's version tags keep only non-empty string tags, and parts are kept only when they are objects with a
  * title. Other entries are left out, so a broken entry never hides the chapters around it, and downloads, saved
  * places and bucket keys only ever see valid ids.
  */
@@ -408,6 +408,7 @@ export function usableManifest(novel: NovelManifest): NovelManifest {
     .filter(
       (entry): entry is ChapterEntry =>
         isRecord(entry) &&
+        typeof entry.no === "string" &&
         typeof entry.id === "string" &&
         entry.id.length <= 64 &&
         CHAPTER_ID_PATTERN.test(entry.id) &&
@@ -415,14 +416,16 @@ export function usableManifest(novel: NovelManifest): NovelManifest {
         entry.langs.every((lang) => (LANGS as readonly unknown[]).includes(lang)) &&
         hasTitle(entry.title),
     )
-    // Version tags become cache and queue keys: only string tags are kept.
+    // Version tags become cache and queue keys, and an empty one would be saved as a tag without a hash check:
+    // only non-empty string tags are kept.
     .map((entry) => {
       const rev: unknown = entry.rev;
       if (rev === undefined) return entry;
       const tags = isRecord(rev)
         ? Object.fromEntries(
             Object.entries(rev).filter(
-              ([lang, tag]) => (LANGS as readonly string[]).includes(lang) && typeof tag === "string",
+              ([lang, tag]) =>
+                (LANGS as readonly string[]).includes(lang) && typeof tag === "string" && tag !== "",
             ),
           )
         : {};

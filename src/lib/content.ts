@@ -354,12 +354,17 @@ async function load<T>(
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
   const current = stored.current;
-  // The flag stays until the network load it starts has settled, so a load that overlaps it (a second mount of the
-  // same page) joins that request instead of reading the downloaded copy Try again meant to skip.
-  if (networkFirst.has(key)) {
+  // The flag stays until every network load it started has settled, so a load that overlaps them (a second mount
+  // of the same page, or another version of the file) still goes to the network instead of reading the downloaded
+  // copy Try again meant to skip.
+  const pending = networkFirst.get(key);
+  if (pending !== undefined) {
+    networkFirst.set(key, pending + 1);
     const network = loadFromNetwork(key, parse, stored, rev);
     const settled = () => {
-      networkFirst.delete(key);
+      const left = (networkFirst.get(key) ?? 1) - 1;
+      if (left > 0) networkFirst.set(key, left);
+      else networkFirst.delete(key);
     };
     network.then(settled, settled);
     return network;
@@ -458,8 +463,11 @@ export function keepSnapshot(key: string): void {
   save?.();
 }
 
-/** Files whose next load skips the stored current copy and asks the network first; see `forgetContent`. */
-const networkFirst = new Set<string>();
+/**
+ * Files whose loads skip the stored current copy and ask the network first, with how many such loads are still
+ * out; see `forgetContent`. The entry goes once the last of them settles.
+ */
+const networkFirst = new Map<string, number>();
 
 /**
  * Forgets the session's copy of one file (every version tag) and any snapshot still waiting to be saved from it, so
@@ -468,7 +476,7 @@ const networkFirst = new Set<string>();
  * stands in if the network fails, under the usual denial rules.
  */
 export function forgetContent(key: string): void {
-  networkFirst.add(key);
+  if (!networkFirst.has(key)) networkFirst.set(key, 0);
   unsaved.delete(key);
   for (const cached of [...memory.keys()])
     if (cached === key || cached.startsWith(`${key}\n`)) {
