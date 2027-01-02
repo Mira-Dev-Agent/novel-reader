@@ -19,30 +19,46 @@
   font-size: 1.15em;
   margin: 1.4em 0;
 }
-/* Scene break: a 2px centred line, 60% of the text column, that fades in from both ends to the text colour at
-   70% opacity, so it stands out from ordinary paragraph spacing. The fade is a currentColor gradient dimmed with
-   opacity rather than a mixed colour, so WebViews without color-mix() still draw it. The browser's default hr
-   border, margins and inset are replaced. The clear space is in em so it follows the surrounding text size;
-   font-size stays inherited so the em is that of the text around it. */
+/* Scene break: a centred diamond between two lines, 70% of the text column, in the text colour at 75% opacity.
+   Each line fades out towards the outer edge and stops 0.8em short of the centre, leaving room for the diamond.
+   The lines are two background gradients sized to half the width minus that gap; the diamond is a square rotated
+   45deg in ::before. Both use currentColor dimmed with opacity rather than a mixed colour, so WebViews without
+   color-mix() still draw them. The browser's default hr border, margins and inset are replaced, and overflow is
+   visible so the rotated square's corners aren't clipped. The lines are always 1px thick; the diamond, the gap and
+   the spacing are in em so they follow the surrounding text size, and font-size stays inherited so the em is that
+   of the text around it. */
 .sceneBreak {
-  box-sizing: content-box;
-  width: 60%;
-  height: 2px;
-  margin: 2em auto;
+  position: relative;
+  box-sizing: border-box;
+  width: 70%;
+  height: 0.6em;
+  margin: 1.75em auto;
   padding: 0;
   border: 0;
-  border-radius: 1px;
+  overflow: visible;
   color: inherit;
-  opacity: 0.7;
-  background: linear-gradient(to right, transparent, currentColor, transparent);
+  opacity: 0.75;
+  background:
+    linear-gradient(to right, transparent, currentColor) left center / calc(50% - 0.8em) 1px no-repeat,
+    linear-gradient(to left, transparent, currentColor) right center / calc(50% - 0.8em) 1px no-repeat;
 }
-/* Forced colours remove the gradient and leave the transparent background, which would hide the line, so it opts
-   out and is drawn solid and fully opaque in the system text colour instead. */
+.sceneBreak::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 0.45em;
+  height: 0.45em;
+  background: currentColor;
+  transform: translate(-50%, -50%) rotate(45deg);
+}
+/* Forced colours remove background gradients, which would hide the lines, so it opts out: the gradients and the
+   diamond keep their shapes but use the system text colour, at full element opacity. */
 @media (forced-colors: active) {
   .sceneBreak {
     forced-color-adjust: none;
+    color: CanvasText;
     opacity: 1;
-    background: CanvasText;
   }
 }
 /* Stream chat: stacked comment bubbles like a live chat pane. */
