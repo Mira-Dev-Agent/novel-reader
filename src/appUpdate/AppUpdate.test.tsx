@@ -11,6 +11,7 @@ import {
   type FakeAppServer,
 } from "@/src/appUpdate/testServer.ts";
 import { Notices } from "@/src/components/Notices/Notices.tsx";
+import { SessionBadge } from "@/src/components/SessionBadge/SessionBadge.tsx";
 import { SettingsSheet } from "@/src/components/SettingsSheet/SettingsSheet.tsx";
 import { strings } from "@/src/lib/i18n.ts";
 import { reportConnection } from "@/src/state/connection.ts";
@@ -34,6 +35,7 @@ function renderApp() {
   return render(
     <>
       <Notices />
+      <SessionBadge />
       <SettingsSheet open toggle={{ current: null }} onClose={() => undefined} />
     </>,
   );
@@ -218,7 +220,7 @@ describe("app update notice", () => {
     expect(screen.queryByText(t.appUpdateAvailable("1.1.0"))).toBeNull();
   });
 
-  it("fails cleanly with Sign in again when the session expires during the download", async () => {
+  it("fails cleanly and shows the sign-in badge when the session expires during the download", async () => {
     setAppHint({ version: "1.0.0", code: 10000 });
     renderApp();
     await act(() => checkDaily());
@@ -227,10 +229,11 @@ describe("app update notice", () => {
     await flush();
     expect(saved).toEqual([]);
     expect(screen.getByText(t.appUpdateErrors.session)).toBeTruthy();
-    expect(screen.getByRole("button", { name: t.signInAgain })).toBeTruthy();
+    // The sign-in badge in the top bar offers Sign in again.
+    expect(screen.getByRole("button", { name: t.signedOut })).toBeTruthy();
   });
 
-  it("fails cleanly with Sign in again when the session expires during the check", async () => {
+  it("fails cleanly and shows the sign-in badge when the session expires during the check", async () => {
     setAppHint({ version: "1.0.0", code: 10000 });
     renderApp();
     await flush();
@@ -239,7 +242,8 @@ describe("app update notice", () => {
     await flush();
     expect(saved).toEqual([]);
     expect(screen.getByText(t.appUpdateErrors.session)).toBeTruthy();
-    expect(screen.getByRole("button", { name: t.signInAgain })).toBeTruthy();
+    // The sign-in badge in the top bar offers Sign in again.
+    expect(screen.getByRole("button", { name: t.signedOut })).toBeTruthy();
   });
 });
 
