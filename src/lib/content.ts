@@ -354,7 +354,8 @@ async function load<T>(
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
   const current = stored.current;
-  if (rev && current && downloadsEnabled() && !denial.isBlocked()) {
+  const skipStored = networkFirst.delete(key);
+  if (rev && current && !skipStored && downloadsEnabled() && !denial.isBlocked()) {
     const copy = await readStored(key, parse, (store) => current(store, rev));
     // Checked again whatever the read found: a denial (from another tab, the service worker or another
     // request) or an unsure state can arrive while IndexedDB answers.
@@ -448,11 +449,17 @@ export function keepSnapshot(key: string): void {
   save?.();
 }
 
+/** Files whose next load skips the stored current copy and asks the network first; see `forgetContent`. */
+const networkFirst = new Set<string>();
+
 /**
  * Forgets the session's copy of one file (every version tag) and any snapshot still waiting to be saved from it, so
- * the next load asks the server again. Used by "Try again" after an area failed to show the file.
+ * the next load asks the server again. Used by "Try again" after an area failed to show the file. The next load
+ * also skips a downloaded copy that would otherwise be read first (the copy that may have just failed); it still
+ * stands in if the network fails, under the usual denial rules.
  */
 export function forgetContent(key: string): void {
+  networkFirst.add(key);
   unsaved.delete(key);
   for (const cached of [...memory.keys()])
     if (cached === key || cached.startsWith(`${key}\n`)) {
@@ -628,13 +635,17 @@ export function dropCachedChapter(slug: string, id: string, lang: Lang, rev: str
  * older text kept from earlier.
  */
 export function forgetChapter(slug: string, id: string, lang: Lang): void {
-  forgetContent(chapterKey(slug, id, lang));
+  const key = chapterKey(slug, id, lang);
+  const skipping = networkFirst.has(key);
+  forgetContent(key);
+  if (!skipping) networkFirst.delete(key);
 }
 
 /** Clears the session cache; used by tests. */
 export function clearContentCache(): void {
   memory.clear();
   unsaved.clear();
+  networkFirst.clear();
   background.length = 0;
   used.clear();
 }

@@ -13,12 +13,12 @@
  * that breaks the format leaves the top bar and the previous/next links working.
  */
 import { useEffect, useRef } from "react";
-import { chapterNav } from "@/shared/content.ts";
+import { chapterKey, chapterNav } from "@/shared/content.ts";
 import type { Lang, NovelManifest } from "@/shared/schema.ts";
 import { CantShow, Contain } from "@/src/components/Contain/Contain.tsx";
 import { PageShell } from "@/src/components/PageShell/PageShell.tsx";
 import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
-import { forgetChapter } from "@/src/lib/content.ts";
+import { forgetContent } from "@/src/lib/content.ts";
 import { chapterLabel, strings } from "@/src/lib/i18n.ts";
 import { ChapterLabel } from "@/src/components/ChapterLabel/ChapterLabel.tsx";
 import { Link } from "@/src/lib/router.tsx";
@@ -90,7 +90,7 @@ export function ChapterPage({ novel, id }: { novel: NovelManifest; id: string })
               key={`${id}/${lang}`}
               area="chapter-text"
               onRetry={() => {
-                forgetChapter(novel.slug, nav.chapter.id, lang);
+                forgetContent(chapterKey(novel.slug, nav.chapter.id, lang));
               }}
               fallback={(retry) => <CantShow lang={ui} retry={retry} />}
             >

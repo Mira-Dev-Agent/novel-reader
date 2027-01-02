@@ -17,6 +17,7 @@ import {
 } from "@/src/lib/content.ts";
 import { parseChapter, parseLibrary } from "@/shared/content.ts";
 import type { OfflineDb } from "@/src/offline/db.ts";
+import { taggedChapter } from "@/src/offline/downloads.ts";
 import { getConnection, observeReports, reportConnection } from "@/src/state/connection.ts";
 import { Denial, getDenial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
@@ -656,6 +657,32 @@ describe("current downloads read before the network", () => {
     stop();
     expect(fetchMock).not.toHaveBeenCalled();
     expect(reports).toEqual([]);
+  });
+
+  it("asks the network first once after Try again forgot the file, then reads the copy first again", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(newer);
+    clearContentCache();
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(chapter);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails a manual download whose answer doesn't match its tag", async () => {
+    fetchMock.mockImplementation(() => Response.json(newer));
+    taggedDb();
+    await expect(
+      taggedChapter("novel", "001", "en", TAG, new AbortController().signal),
+    ).rejects.toMatchObject({
+      kind: "failed",
+    });
+    fetchMock.mockImplementation(() => Response.json(chapter));
+    await expect(
+      taggedChapter("novel", "001", "en", TAG, new AbortController().signal),
+    ).resolves.toMatchObject({
+      value: chapter,
+    });
   });
 
   it("fetches when the tag differs, no tag is known or nothing is stored", async () => {

@@ -713,6 +713,18 @@ describe("usable entries", () => {
     expect(findNovel(library, "gone")).toBeNull();
   });
 
+  it("drops chapters whose English title isn't a string, and parts that aren't a list", () => {
+    const novel = {
+      ...manifest,
+      chapters: [{ ...chapterEntry, title: { ja: "一", en: {} } }],
+      parts: "x",
+    } as unknown as NovelManifest;
+    const usable = usableManifest(novel);
+    expect(usable.chapters).toEqual([]);
+    expect(usable.parts).toBeUndefined();
+    expect(() => chapterGroups(usable)).not.toThrow();
+  });
+
   it("refuses a key segment that isn't a string", () => {
     expect(() => chapterKey("novel", 2 as unknown as string, "en")).toThrow();
   });

@@ -90,8 +90,10 @@ function Reader({ lang }: { lang: Lang }) {
   // Only entries the app can list and link to (usableLibrary), so a broken entry hides only itself.
   const loaded = library.status === "ok" ? library.value : null;
   const listed = useMemo(() => (loaded ? usableLibrary(loaded) : null), [loaded]);
+  // Routes resolve against the library as loaded (findNovel passes over broken entries itself), not the display
+  // list, so an exact slug whose entry can't be listed still wins over another entry's alias.
   const found =
-    listed && (route.page === "novel" || route.page === "chapter") ? findNovel(listed, route.slug) : null;
+    loaded && (route.page === "novel" || route.page === "chapter") ? findNovel(loaded, route.slug) : null;
   const alias = found !== null && !found.canonical;
   // The library's entries are shown one by one inside their own boundaries, so a library that reads at all is kept
   // as the offline snapshot once the app has rendered with it.

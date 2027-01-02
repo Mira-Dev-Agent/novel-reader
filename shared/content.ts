@@ -371,7 +371,9 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isSlugValue = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 64 && SLUG_PATTERN.test(value);
 const isLabel = (value: unknown): value is string => typeof value === "string";
-const hasTitle = (value: unknown): boolean => isRecord(value) && isLabel(value.ja);
+/** A title object with its original-language text, and an English text that is a string when present. */
+const hasTitle = (value: unknown): boolean =>
+  isRecord(value) && isLabel(value.ja) && (value.en === undefined || isLabel(value.en));
 
 /**
  * The library with only the entries the app can list and link to: objects with a valid slug and a title with
@@ -413,7 +415,8 @@ export function usableManifest(novel: NovelManifest): NovelManifest {
         (part): part is Part => isRecord(part) && hasTitle(part.title) && typeof part.first === "string",
       )
     : undefined;
-  return { ...novel, chapters, volumes, ...(parts === undefined ? {} : { parts }) };
+  // `parts` is set either way, so a value that isn't a list never reaches the chapter grouping.
+  return { ...novel, chapters, volumes, parts };
 }
 
 // ---------------------------------------------------------------------------------------------------------

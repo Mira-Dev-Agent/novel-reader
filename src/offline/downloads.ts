@@ -68,10 +68,18 @@
 import { log, errorName } from "@/src/lib/diagnostics.ts";
 import { useSyncExternalStore } from "react";
 import { chapterGroups, manifestKey } from "@/shared/content.ts";
-import { LANGS, type ChapterEntry, type Lang, type NovelManifest } from "@/shared/schema.ts";
+import {
+  LANGS,
+  type ChapterEntry,
+  type ChapterFile,
+  type Lang,
+  type NovelManifest,
+} from "@/shared/schema.ts";
 import {
   ContentError,
   backgroundChapter,
+  chapterRev,
+  dropCachedChapter,
   freshChapter,
   forgetChapter,
   type Fetched,
@@ -1430,14 +1438,33 @@ async function requestPersistence(): Promise<void> {
 
 const covers = appCoverStore(offlineDb);
 
+/**
+ * A chapter file for a manual download of the version `rev`. The answer must hash to that tag, as automatic saves
+ * require (prefetch.ts): a chapter's address is the same for every version, so during an upload or a rollback it
+ * can serve other text than the manifest names, and saving that under the tag would replace a stored copy with text
+ * that isn't the version it claims. Such an answer fails the chapter, and the stored copy stays.
+ */
+export async function taggedChapter(
+  slug: string,
+  id: string,
+  lang: Lang,
+  rev: string,
+  signal: AbortSignal,
+): Promise<Fetched<ChapterFile>> {
+  const fetched = await untilAborted(backgroundChapter(slug, id, lang, rev, signal), signal);
+  if ((await chapterRev(fetched.value)) !== rev) {
+    dropCachedChapter(slug, id, lang, rev);
+    throw new ContentError("failed", `${id}.${lang} doesn't match its version tag`);
+  }
+  return fetched;
+}
+
 export const downloads = new DownloadManager({
   db: offlineDb,
   // A tagged file joins the reader's request for that version. An untagged one is fetched afresh: without a
   // tag, an answer kept from earlier this session may be older than what the server has now.
   fetchChapter: (slug, id, lang, signal, rev) =>
-    rev
-      ? untilAborted(backgroundChapter(slug, id, lang, rev, signal), signal)
-      : freshChapter(slug, id, lang, signal),
+    rev ? taggedChapter(slug, id, lang, rev, signal) : freshChapter(slug, id, lang, signal),
   saveNovel: async (novel, signal, epoch) => {
     const json = JSON.stringify(novel);
     await offlineDb.putSnapshot(manifestKey(novel.slug), novel, new TextEncoder().encode(json).length);

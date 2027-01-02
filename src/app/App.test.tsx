@@ -264,6 +264,23 @@ describe("App without a working library", () => {
     manifest.chapters = [];
   });
 
+  it("keeps an exact slug whose library entry is broken over another entry's alias", async () => {
+    serve(() =>
+      Response.json({
+        schemaVersion: SCHEMA_VERSION,
+        novels: [
+          { ...entry("other", "Other"), aliases: ["sample"] },
+          { slug: "sample", title: 5 },
+        ],
+      }),
+    );
+    history.replaceState(null, "", "/sample");
+    render(<App />);
+    expect((await screen.findAllByText("Sample Novel")).length).toBeGreaterThan(0);
+    await Promise.resolve();
+    expect(location.pathname).toBe("/sample");
+  });
+
   it("redirects an alias once the library maps it", async () => {
     serve(() =>
       Response.json({
