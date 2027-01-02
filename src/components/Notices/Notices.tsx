@@ -10,17 +10,15 @@ import { strings, type Strings } from "@/src/lib/i18n.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { applyUpdate, useUpdateReady } from "@/src/offline/updates.ts";
 import { useConnection } from "@/src/state/connection.ts";
-import { signInAgain } from "@/src/state/session.ts";
 import { useSettingsSheetOpen } from "@/src/state/settingsSheet.ts";
 import { useInterfaceLang } from "@/src/state/original.ts";
 import styles from "@/src/components/Notices/Notices.module.css";
 
 /**
- * App-wide notices under the top bar: a newer build is ready (Reload switches to it), the app is offline, or
- * the sign-in session has expired and couldn't be renewed quietly (Sign in again reloads the page, which goes
- * through the sign-in page).
- * Both connection notices say that downloaded chapters still work, since the app falls back to them in both
- * cases. A refused account gets the denial screen instead (src/app/Denied.tsx).
+ * App-wide notices under the top bar: a newer build is ready (Reload switches to it) or the app is offline.
+ * The offline notice says that downloaded chapters still work, since the app falls back to them. An expired
+ * sign-in shows as a badge in the top bar instead (SessionBadge), and a refused account gets the denial screen
+ * (src/app/Denied.tsx).
  *
  * The Android app's update notices come last (src/appUpdate/state.ts): an available update or the update
  * prompt, the running step of a check or download, and its result. While the Settings sheet is open they show
@@ -33,26 +31,14 @@ export function Notices() {
   const connection = useConnection();
   const sheetOpen = useSettingsSheetOpen();
   const showAppUpdate = hasAppUpdateNotice(useAppUpdate()) && !sheetOpen;
-  if (!updateReady && connection === "online" && !showAppUpdate) return null;
+  const offline = connection === "offline";
+  if (!updateReady && !offline && !showAppUpdate) return null;
   return (
     <div className={styles.notices}>
-      {connection !== "online" && (
+      {offline && (
         <div className={styles.notice} role="status">
-          <span>
-            {/* Only the Android app reads downloaded chapters, so only it is told they still work. */}
-            {downloadsEnabled()
-              ? connection === "session"
-                ? t.sessionNotice
-                : t.offlineNotice
-              : connection === "session"
-                ? t.sessionNoticeWeb
-                : t.offlineNoticeWeb}
-          </span>
-          {connection === "session" && (
-            <button type="button" onClick={signInAgain}>
-              {t.signInAgain}
-            </button>
-          )}
+          {/* Only the Android app reads downloaded chapters, so only it is told they still work. */}
+          <span>{downloadsEnabled() ? t.offlineNotice : t.offlineNoticeWeb}</span>
         </div>
       )}
       {updateReady && (
