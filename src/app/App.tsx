@@ -26,6 +26,7 @@ import type { Lang } from "@/shared/schema.ts";
 import { LIBRARY_KEY, findNovel, manifestKey, usableLibrary } from "@/shared/content.ts";
 import { checkDaily } from "@/src/appUpdate/state.ts";
 import { CantShow, Contain } from "@/src/components/Contain/Contain.tsx";
+import { SessionAnnouncer } from "@/src/components/SessionNotice/SessionNotice.tsx";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
 import { forgetContent, keepSnapshot, loadLibrary } from "@/src/lib/content.ts";
@@ -78,8 +79,14 @@ export function App() {
       removeEventListener("online", check);
     };
   }, []);
-  if (denied) return <Denied lang={view.settings.lang} />;
-  return <Reader lang={view.settings.lang} />;
+  // The expiry announcer sits above both branches, so it stays mounted (and starts empty) whichever one shows:
+  // the denial screen's top bar also offers Sign in again.
+  return (
+    <>
+      <SessionAnnouncer />
+      {denied ? <Denied lang={view.settings.lang} /> : <Reader lang={view.settings.lang} />}
+    </>
+  );
 }
 
 /** The pages, once the account isn't refused. */

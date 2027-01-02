@@ -22,7 +22,7 @@ const INPUT_EVENTS = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
 /**
  * Layout of every page: the top bar fills the top of the window and the page content scrolls in its own area
  * below it, so the bar is never part of the scrolled region and the scrollbar starts under it. App-wide notices
- * (offline, sign-in expired, update ready) sit between the two. A back-to-top button floats at the top centre of
+ * (offline, update ready) sit between the two. A back-to-top button floats at the top centre of
  * the content area (BackToTop).
  *
  * Browsers only remember the document's own scroll position for Back/Forward and reload, so this area keeps

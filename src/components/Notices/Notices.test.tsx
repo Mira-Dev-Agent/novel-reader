@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { strings } from "@/src/lib/i18n.ts";
 import { reportConnection } from "@/src/state/connection.ts";
-import { EPISODE_KEY } from "@/src/state/session.ts";
 import { store } from "@/src/state/store.ts";
 import { Notices } from "@/src/components/Notices/Notices.tsx";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
@@ -31,42 +30,23 @@ afterEach(() => {
 });
 
 describe("connection notices", () => {
-  it("offers Sign in again for an expired session", () => {
-    render(<Notices />);
+  it("leave an expired session to the top bar's badge", () => {
+    const { container } = render(<Notices />);
     act(() => {
       reportConnection("session");
     });
-    expect(screen.getByText(t.sessionNotice)).toBeTruthy();
-    expect(screen.getByRole("button", { name: t.signInAgain })).toBeTruthy();
+    expect(container.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: t.signInAgain })).toBeNull();
   });
 });
 
 describe("connection notices outside the Android app", () => {
-  it("say offline or expired without mentioning downloads, keeping Sign in again", () => {
+  it("say offline without mentioning downloads", () => {
     setAppHint(null);
     render(<Notices />);
     act(() => {
       reportConnection("offline");
     });
     expect(screen.getByText(t.offlineNoticeWeb)).toBeTruthy();
-    act(() => {
-      reportConnection("session");
-    });
-    expect(screen.getByText(t.sessionNoticeWeb)).toBeTruthy();
-    expect(screen.getByRole("button", { name: t.signInAgain })).toBeTruthy();
-  });
-});
-
-describe("Sign in again", () => {
-  it("ends the renewal cooldown before reloading through the sign-in", () => {
-    localStorage.setItem(EPISODE_KEY, "1");
-    render(<Notices />);
-    act(() => {
-      reportConnection("session");
-    });
-    // jsdom doesn't navigate; the reload itself is the browser's.
-    vi.spyOn(console, "error").mockImplementation(() => undefined);
-    fireEvent.click(screen.getByRole("button", { name: t.signInAgain }));
-    expect(localStorage.getItem(EPISODE_KEY)).toBeNull();
   });
 });

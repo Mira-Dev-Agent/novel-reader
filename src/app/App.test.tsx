@@ -5,6 +5,7 @@ import { SCHEMA_VERSION } from "@/shared/schema.ts";
 import { clearContentCache } from "@/src/lib/content.ts";
 import { APP_NAME, strings } from "@/src/lib/i18n.ts";
 import { Denial, memoryDenialBackend, setDenial } from "@/src/state/denial.ts";
+import { reportConnection } from "@/src/state/connection.ts";
 import { store } from "@/src/state/store.ts";
 import { getSession } from "@/src/state/session.ts";
 import { downloads } from "@/src/offline/downloads.ts";
@@ -72,6 +73,39 @@ describe("App while the account is refused", () => {
     await vi.waitFor(() => {
       expect(requests).toContain("/api/content/library.json");
     });
+  });
+});
+
+describe("App's expiry announcement", () => {
+  afterEach(() => {
+    reportConnection("online");
+  });
+
+  it("keeps one status region across the denial screen and the pages, filled while the session is expired", async () => {
+    await act(async () => {
+      render(<App />);
+      await Promise.resolve();
+    });
+    const region = () =>
+      screen.getAllByRole("status").find((el) => el.hasAttribute("lang") || el.textContent === "");
+    const first = region();
+    expect(first?.textContent).toBe("");
+    act(() => {
+      reportConnection("session");
+    });
+    expect(screen.getByText(t.sessionNotice, { selector: '[role="status"]' })).toBe(first);
+
+    probe = () => Response.json({ ok: true });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: t.retry }));
+      await Promise.resolve();
+    });
+    await vi.waitFor(() => {
+      expect(screen.queryByText(t.denied)).toBeNull();
+    });
+    // The successful check ended the expiry; the pages replaced the denial screen under the same, now empty, region.
+    expect(first?.isConnected).toBe(true);
+    expect(first?.textContent).toBe("");
   });
 });
 

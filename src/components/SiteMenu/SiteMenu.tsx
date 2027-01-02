@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { DOWNLOADS_PATH, Link, parseRoute, usePath } from "@/src/lib/router.tsx";
@@ -12,12 +12,14 @@ import { useInterfaceLang } from "@/src/state/original.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
+import { SessionNotice, useSessionExpired } from "@/src/components/SessionNotice/SessionNotice.tsx";
 import { LoadingStatus } from "@/src/components/Spinner/LoadingStatus.tsx";
 import styles from "@/src/components/SiteMenu/SiteMenu.module.css";
 
 /**
  * The site menu: a drawer from the left with Home, a Library submenu (one link per novel) and Downloads, followed by
- * any page-specific `children` (a chapter page puts the novel's chapter list there).
+ * any page-specific `children` (a chapter page puts the novel's chapter list there). While the sign-in has expired,
+ * the message and Sign in again come first (SessionNotice).
  *
  * While open the drawer is a modal dialog: it takes focus, scrolls the current page's entry into view,
  * keeps Tab within itself, and closes on Escape, a press on the scrim, or a chosen link (including a link
@@ -49,13 +51,31 @@ export function SiteMenu({
   const libraryId = useId();
 
   // On opening: focus moves into the drawer, and the last entry marked current (the open chapter on a
-  // chapter page, otherwise the current novel or Home) is scrolled into view.
+  // chapter page, otherwise the current novel or Home) is scrolled into view (see `place`).
+  const expired = useSessionExpired();
+  // While the sign-in has expired the drawer opens at its top, where the sign-in block is, instead of at the
+  // current entry, which in a long chapter list would scroll the block out of view. Read at opening time only.
+  const place = useEffectEvent(() => {
+    if (expired) {
+      if (drawerRef.current) drawerRef.current.scrollTop = 0;
+      return;
+    }
+    const currents = drawerRef.current?.querySelectorAll('[aria-current="page"]');
+    currents?.[currents.length - 1]?.scrollIntoView({ block: "nearest" });
+  });
   useEffect(() => {
     if (!open) return;
     closeRef.current?.focus();
-    const currents = drawerRef.current?.querySelectorAll('[aria-current="page"]');
-    currents?.[currents.length - 1]?.scrollIntoView({ block: "nearest" });
+    place();
   }, [open]);
+
+  // A quiet renewal removes the sign-in block while the drawer may be open; if its button had focus, focus would
+  // fall to the page body behind the modal, so it moves to the close button instead.
+  useEffect(() => {
+    if (expired || !open) return;
+    if (document.activeElement === document.body || document.activeElement === null)
+      closeRef.current?.focus();
+  }, [expired, open]);
 
   useEffect(() => {
     if (!open) return;
@@ -93,6 +113,7 @@ export function SiteMenu({
             label={t.closeMenu}
             onClick={onClose}
           />
+          <SessionNotice />
           <ul className={styles.nav}>
             <li>
               {/* Outside the Android app `/downloads` shows the library, so Home is the current page there too. */}

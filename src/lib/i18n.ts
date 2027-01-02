@@ -109,6 +109,7 @@ const en = {
   useAnotherAccount: "Use another account",
   checkingAccess: "Checking…",
   signInAgain: "Sign in again",
+  menuSignedOut: "Menu, sign-in expired",
   notDownloaded: "This isn't downloaded, and the app is offline. Connect to the internet to read it.",
   sessionExpired: "Your sign-in has expired, and this isn't downloaded. Sign in again to read it.",
   offlineNoticeWeb: "You're offline.",
@@ -297,6 +298,7 @@ const ja: Strings = {
   useAnotherAccount: "別のアカウントを使う",
   checkingAccess: "確認中…",
   signInAgain: "再ログイン",
+  menuSignedOut: "メニュー（ログイン期限切れ）",
   notDownloaded:
     "この話はダウンロードされておらず、オフラインです。読むにはインターネットに接続してください。",
   sessionExpired:

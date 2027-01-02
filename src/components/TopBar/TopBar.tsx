@@ -8,6 +8,7 @@ import { useInterfaceLang, useOriginal } from "@/src/state/original.ts";
 import { store, useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS } from "@/src/components/IconButton/icons.tsx";
+import { useSessionExpired } from "@/src/components/SessionNotice/SessionNotice.tsx";
 import { SettingsSheet } from "@/src/components/SettingsSheet/SettingsSheet.tsx";
 import { SiteMenu } from "@/src/components/SiteMenu/SiteMenu.tsx";
 
@@ -17,7 +18,8 @@ type Title = LibraryEntry["title"];
 
 /**
  * The top bar on every page, above the scrolling content: the site menu button, the app name (a link to the library)
- * and page title, the language switch and the settings button. On chapter pages the novel's titles follow below, one per line.
+ * and page title, the language switch and the settings button. While the sign-in has expired the menu button
+ * carries a dot, and the menu offers Sign in again (SessionNotice). On chapter pages the novel's titles follow below, one per line.
  *
  * `menu` is page-specific content added to the site menu below its Home and Library links; `actions` are
  * page-specific controls placed before the settings button.
@@ -51,6 +53,7 @@ export function TopBar({
   const [menuOpenAt, setMenuOpenAt] = useState<string | null>(null);
   const menuOpen = menuOpenAt === path;
   const menuId = useId();
+  const expired = useSessionExpired();
 
   // Returns focus to the menu button when the menu is dismissed, so keyboard users stay in place.
   const closeMenu = useCallback(() => {
@@ -68,9 +71,11 @@ export function TopBar({
         <IconButton
           ref={menuButton}
           icon={ICONS.menu}
-          label={t.menu}
+          label={expired ? t.menuSignedOut : t.menu}
+          {...(expired ? { className: styles.marked } : {})}
           expanded={menuOpen}
           controls={menuId}
+          popup="dialog"
           onClick={() => {
             setMenuOpenAt(path);
           }}
