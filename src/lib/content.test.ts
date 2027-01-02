@@ -704,6 +704,28 @@ describe("current downloads read before the network", () => {
     await second;
   });
 
+  it("keeps a second Try again made while the first retry's load is still out", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fetchMock
+      .mockImplementation(() => Response.json(newer))
+      .mockReturnValueOnce(held.then(() => Response.json(newer)));
+    taggedDb({ data: chapter, rev: TAG });
+    forgetContent("novels/novel/chapters/001.en.json");
+    const first = loadChapter("novel", "001", "en", TAG);
+    // The first retry's request is out when the second Try again comes.
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+    forgetContent("novels/novel/chapters/001.en.json");
+    release();
+    await first;
+    await expect(loadChapter("novel", "001", "en", TAG)).resolves.toEqual(newer);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("fails a manual download whose answer doesn't match its tag", async () => {
     fetchMock.mockImplementation(() => Response.json(newer));
     taggedDb();

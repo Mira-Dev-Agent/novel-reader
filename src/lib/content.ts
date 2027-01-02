@@ -354,17 +354,18 @@ async function load<T>(
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
   const current = stored.current;
-  // The flag stays until every network load it started has settled, so a load that overlaps them (a second mount
-  // of the same page, or another version of the file) still goes to the network instead of reading the downloaded
-  // copy Try again meant to skip.
-  const pending = networkFirst.get(key);
-  if (pending !== undefined) {
-    networkFirst.set(key, pending + 1);
+  // Network-first holds while a Try again is waiting for its load or any load it started is still out, so a load
+  // that overlaps them (a second mount of the same page, or another version of the file) still goes to the network
+  // instead of reading the downloaded copy Try again meant to skip.
+  const retry = networkFirst.get(key);
+  if (retry) {
+    retry.armed = Math.max(0, retry.armed - 1);
+    retry.pending += 1;
     const network = loadFromNetwork(key, parse, stored, rev);
     const settled = () => {
-      const left = (networkFirst.get(key) ?? 1) - 1;
-      if (left > 0) networkFirst.set(key, left);
-      else networkFirst.delete(key);
+      retry.pending -= 1;
+      if (retry.pending === 0 && retry.armed === 0 && networkFirst.get(key) === retry)
+        networkFirst.delete(key);
     };
     network.then(settled, settled);
     return network;
@@ -464,10 +465,12 @@ export function keepSnapshot(key: string): void {
 }
 
 /**
- * Files whose loads skip the stored current copy and ask the network first, with how many such loads are still
- * out; see `forgetContent`. The entry goes once the last of them settles.
+ * Files whose loads skip the stored current copy and ask the network first; see `forgetContent`. `armed` counts the
+ * Try agains no load has taken up yet (each load takes up one), and `pending` counts those loads still out. The
+ * entry goes once nothing is armed or pending, so a Try again made while an earlier retry's load is still out, or
+ * before that load has started, is never lost.
  */
-const networkFirst = new Map<string, number>();
+const networkFirst = new Map<string, { armed: number; pending: number }>();
 
 /**
  * Forgets the session's copy of one file (every version tag) and any snapshot still waiting to be saved from it, so
@@ -476,7 +479,9 @@ const networkFirst = new Map<string, number>();
  * stands in if the network fails, under the usual denial rules.
  */
 export function forgetContent(key: string): void {
-  if (!networkFirst.has(key)) networkFirst.set(key, 0);
+  const retry = networkFirst.get(key);
+  if (retry) retry.armed += 1;
+  else networkFirst.set(key, { armed: 1, pending: 0 });
   unsaved.delete(key);
   for (const cached of [...memory.keys()])
     if (cached === key || cached.startsWith(`${key}\n`)) {
@@ -653,9 +658,11 @@ export function dropCachedChapter(slug: string, id: string, lang: Lang, rev: str
  */
 export function forgetChapter(slug: string, id: string, lang: Lang): void {
   const key = chapterKey(slug, id, lang);
-  const skipping = networkFirst.has(key);
+  // Only the session's copies: a Try again already in progress keeps its state, and none is started here.
+  const retry = networkFirst.get(key);
   forgetContent(key);
-  if (!skipping) networkFirst.delete(key);
+  if (!retry) networkFirst.delete(key);
+  else retry.armed -= 1;
 }
 
 /** Clears the session cache; used by tests. */
