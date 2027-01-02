@@ -12,12 +12,14 @@ import { useInterfaceLang } from "@/src/state/original.ts";
 import { useView } from "@/src/state/store.ts";
 import { IconButton } from "@/src/components/IconButton/IconButton.tsx";
 import { ICONS, Icon } from "@/src/components/IconButton/icons.tsx";
+import { SessionNotice, useSessionExpired } from "@/src/components/SessionNotice/SessionNotice.tsx";
 import { LoadingStatus } from "@/src/components/Spinner/LoadingStatus.tsx";
 import styles from "@/src/components/SiteMenu/SiteMenu.module.css";
 
 /**
  * The site menu: a drawer from the left with Home, a Library submenu (one link per novel) and Downloads, followed by
- * any page-specific `children` (a chapter page puts the novel's chapter list there).
+ * any page-specific `children` (a chapter page puts the novel's chapter list there). While the sign-in has expired,
+ * the message and Sign in again come first (SessionNotice).
  *
  * While open the drawer is a modal dialog: it takes focus, scrolls the current page's entry into view,
  * keeps Tab within itself, and closes on Escape, a press on the scrim, or a chosen link (including a link
@@ -57,6 +59,15 @@ export function SiteMenu({
     currents?.[currents.length - 1]?.scrollIntoView({ block: "nearest" });
   }, [open]);
 
+  // A quiet renewal removes the sign-in block while the drawer may be open; if its button had focus, focus would
+  // fall to the page body behind the modal, so it moves to the close button instead.
+  const expired = useSessionExpired();
+  useEffect(() => {
+    if (expired || !open) return;
+    if (document.activeElement === document.body || document.activeElement === null)
+      closeRef.current?.focus();
+  }, [expired, open]);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -93,6 +104,7 @@ export function SiteMenu({
             label={t.closeMenu}
             onClick={onClose}
           />
+          <SessionNotice />
           <ul className={styles.nav}>
             <li>
               {/* Outside the Android app `/downloads` shows the library, so Home is the current page there too. */}

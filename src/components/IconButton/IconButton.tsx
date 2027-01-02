@@ -18,7 +18,7 @@ export function IconButton({
   className?: string;
   ref?: Ref<HTMLButtonElement> | undefined;
   expanded?: boolean;
-  controls?: string | undefined;
+  controls?: string;
 }) {
   return (
     <button

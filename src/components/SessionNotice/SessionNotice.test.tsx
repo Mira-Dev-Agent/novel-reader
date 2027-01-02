@@ -1,0 +1,113 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setAppHint } from "@/src/appUpdate/hint.ts";
+import { strings } from "@/src/lib/i18n.ts";
+import { reportConnection } from "@/src/state/connection.ts";
+import { EPISODE_KEY } from "@/src/state/session.ts";
+import { store } from "@/src/state/store.ts";
+import { SessionAnnouncer } from "@/src/components/SessionNotice/SessionNotice.tsx";
+import { TopBar } from "@/src/components/TopBar/TopBar.tsx";
+
+const t = strings("en");
+
+beforeEach(() => {
+  setAppHint({ version: "1.1.0", code: 10100 });
+  vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
+  store.setSettings({ lang: "en" });
+  // jsdom has no layout, so it lacks scrollIntoView (the site menu scrolls its current entry into view).
+  Element.prototype.scrollIntoView = () => undefined;
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  setAppHint(null);
+  reportConnection("online");
+});
+
+const expire = () => {
+  act(() => {
+    reportConnection("session");
+  });
+};
+const menu = () => screen.getByRole("dialog", { name: t.menu, hidden: true });
+const openMenu = () => {
+  fireEvent.click(screen.getByRole("button", { name: t.menuSignedOut }));
+};
+
+describe("expired sign-in in the top bar", () => {
+  it("leaves the menu button plain while the connection is fine or only offline", () => {
+    render(<TopBar title="Title" />);
+    act(() => {
+      reportConnection("offline");
+    });
+    expect(screen.getByRole("button", { name: t.menu })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t.menuSignedOut })).toBeNull();
+    expect(within(menu()).queryByRole("button", { name: t.signInAgain, hidden: true })).toBeNull();
+  });
+
+  it("marks the menu button, and the menu opens with the message and Sign in again", () => {
+    render(<TopBar title="Title" />);
+    expire();
+    openMenu();
+    expect(within(menu()).getByText(t.sessionNotice)).toBeTruthy();
+    expect(within(menu()).getByRole("button", { name: t.signInAgain })).toBeTruthy();
+  });
+
+  it("leaves downloads out of the menu's message outside the Android app", () => {
+    setAppHint(null);
+    render(<TopBar title="Title" />);
+    expire();
+    openMenu();
+    expect(within(menu()).getByText(t.sessionNoticeWeb)).toBeTruthy();
+  });
+
+  it("Sign in again ends the renewal cooldown before reloading through the sign-in", () => {
+    localStorage.setItem(EPISODE_KEY, "1");
+    render(<TopBar title="Title" />);
+    expire();
+    openMenu();
+    // jsdom doesn't navigate; the reload itself is the browser's.
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    fireEvent.click(within(menu()).getByRole("button", { name: t.signInAgain }));
+    expect(localStorage.getItem(EPISODE_KEY)).toBeNull();
+  });
+
+  it("moves focus to the close button when a renewal removes the focused Sign in again", () => {
+    render(<TopBar title="Title" />);
+    expire();
+    openMenu();
+    const signIn = within(menu()).getByRole("button", { name: t.signInAgain });
+    signIn.focus();
+    act(() => {
+      reportConnection("online");
+    });
+    expect(signIn.isConnected).toBe(false);
+    expect(document.activeElement).toBe(within(menu()).getByRole("button", { name: t.closeMenu }));
+    expect(screen.getByRole("button", { name: t.menu })).toBeTruthy();
+  });
+});
+
+describe("expiry announcement", () => {
+  it("keeps one status region, filled when the session expires and emptied when it recovers", () => {
+    render(<SessionAnnouncer />);
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe("");
+    expire();
+    expect(screen.getByRole("status")).toBe(region);
+    expect(region.textContent).toBe(t.sessionNotice);
+    act(() => {
+      reportConnection("online");
+    });
+    expect(region.textContent).toBe("");
+  });
+
+  it("doesn't rewrite the message when the interface language changes during one expiry", () => {
+    render(<SessionAnnouncer />);
+    expire();
+    act(() => {
+      store.setSettings({ lang: "ja" });
+    });
+    expect(screen.getByRole("status").textContent).toBe(t.sessionNotice);
+  });
+});

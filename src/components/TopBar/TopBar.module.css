@@ -134,3 +134,19 @@ header.bar {
     display: none;
   }
 }
+/* The menu button's dot while the sign-in has expired: a small accent circle on its top-right corner, ringed in
+   the bar's colour so it stands apart from the icon's lines. It takes no room of its own in the bar. */
+.marked {
+  position: relative;
+}
+.marked::after {
+  content: "";
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg);
+}

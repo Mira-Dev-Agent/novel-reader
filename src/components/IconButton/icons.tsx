@@ -11,7 +11,6 @@ export const ICONS = {
   minus: "M5 12h14",
   download: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14",
   toTop: "M5 4h14M12 20V9M7 13l5-5 5 5",
-  account: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM5 20a7 7 0 0 1 14 0",
 };
 
 export const Icon = ({ d }: { d: string }) => (

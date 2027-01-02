@@ -26,6 +26,7 @@ import type { Lang } from "@/shared/schema.ts";
 import { LIBRARY_KEY, findNovel, manifestKey, usableLibrary } from "@/shared/content.ts";
 import { checkDaily } from "@/src/appUpdate/state.ts";
 import { CantShow, Contain } from "@/src/components/Contain/Contain.tsx";
+import { SessionAnnouncer } from "@/src/components/SessionNotice/SessionNotice.tsx";
 import { Status } from "@/src/components/Status/Status.tsx";
 import { useResource } from "@/src/hooks/useResource.ts";
 import { forgetContent, keepSnapshot, loadLibrary } from "@/src/lib/content.ts";
@@ -117,6 +118,8 @@ function Reader({ lang }: { lang: Lang }) {
   // The library is shared through context so the site menu in every page's top bar can list the novels.
   return (
     <LibraryContext value={listed ?? (library.status === "error" ? "error" : "loading")}>
+      {/* Outside the page boundary, so it stays mounted across pages and announces an expiry once. */}
+      <SessionAnnouncer />
       <Contain
         area="page"
         resetKey={path}
