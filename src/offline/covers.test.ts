@@ -59,6 +59,16 @@ function setup(
 const signal = () => new AbortController().signal;
 
 describe("cover store", () => {
+  it("skips a volume whose key can't form a bucket key and still saves the others", async () => {
+    const { cache, store } = setup();
+    const mixed = {
+      ...novel,
+      volumes: [{ key: "Volume 1", title: { en: "0", ja: "0" }, cover: true }, ...novel.volumes],
+    } as NovelManifest;
+    await store.save(mixed, signal(), 0);
+    expect([...cache.entries.keys()]).toEqual([URL_1]);
+  });
+
   it("stores a fetched cover and records its size", async () => {
     const { db, cache, store } = setup();
     await store.save(novel, signal(), 0);

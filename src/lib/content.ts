@@ -1,15 +1,17 @@
 import { log, errorName } from "@/src/lib/diagnostics.ts";
 /**
- * Loads content files from the content API (`/api/content/<bucket key>`) and checks them with the shared
- * parsers before any of it reaches the page.
+ * Loads content files from the content API (`/api/content/<bucket key>`) and reads them with the shared
+ * readers (shared/content.ts, "Reading"): a file in a newer format than this build knows, or one that isn't the
+ * expected kind of object, is refused; anything else is passed on as published. A refused answer never replaces
+ * the memory cache or a stored snapshot.
  *
  * Successful network loads are kept in memory for the rest of the session, so moving between pages doesn't
  * fetch the same file twice; a failed load is forgotten so "Try again" fetches it afresh.
  *
  * Offline fallback: when a load fails because the network is down, the sign-in session has expired or the
  * server errors, the copy in the downloads database is used instead (a downloaded chapter, or the snapshot of
- * the library or a manifest taken the last time it loaded online). Stored copies are checked with the same
- * parsers, since an older app wrote them. Fallback results are never put in the memory cache, so the next load
+ * the library or a manifest taken the last time it loaded online). Stored copies are read with the same
+ * readers, since an older app wrote them. Fallback results are never put in the memory cache, so the next load
  * tries the network again and picks up fresh content as soon as it is reachable. A missing file (404), an
  * invalid one or one in a newer format never falls back: those answers come from the server itself.
  *
@@ -37,9 +39,9 @@ import {
   chapterKey,
   coverKey,
   manifestKey,
-  parseChapter,
-  parseLibrary,
-  parseManifest,
+  readChapter,
+  readLibrary,
+  readManifest,
   type ParseResult,
 } from "@/shared/content.ts";
 import type { ChapterFile, Lang, Library, NovelManifest } from "@/shared/schema.ts";
@@ -352,6 +354,22 @@ async function load<T>(
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
   const current = stored.current;
+  // Network-first holds while a Try again is waiting for its load or any load it started is still out, so a load
+  // that overlaps them (a second mount of the same page, or another version of the file) still goes to the network
+  // instead of reading the downloaded copy Try again meant to skip.
+  const retry = networkFirst.get(key);
+  if (retry) {
+    retry.armed = Math.max(0, retry.armed - 1);
+    retry.pending += 1;
+    const network = loadFromNetwork(key, parse, stored, rev);
+    const settled = () => {
+      retry.pending -= 1;
+      if (retry.pending === 0 && retry.armed === 0 && networkFirst.get(key) === retry)
+        networkFirst.delete(key);
+    };
+    network.then(settled, settled);
+    return network;
+  }
   if (rev && current && downloadsEnabled() && !denial.isBlocked()) {
     const copy = await readStored(key, parse, (store) => current(store, rev));
     // Checked again whatever the read found: a denial (from another tab, the service worker or another
@@ -385,9 +403,15 @@ function loadFromNetwork<T>(
     memory.set(cacheKey, started);
     started.then(
       ({ value, size }) => {
-        // Snapshots are a convenience; a full or unavailable database just leaves the older one. Only the
-        // Android app keeps them (offline/enabled.ts), since only it reads stored copies.
-        if (downloadsEnabled()) stored.save?.(db, value, size).catch(() => undefined);
+        // The snapshot is saved only once a page has shown this answer (`keepSnapshot`): files are read as
+        // published, so an answer can pass the read and still fail to render, and it must not replace a copy that
+        // works offline. Only the Android app keeps snapshots (offline/enabled.ts), since only it reads them.
+        const save = stored.save;
+        if (save && downloadsEnabled())
+          unsaved.set(key, () => {
+            // A full or unavailable database just leaves the older snapshot.
+            save(db, value, size).catch(() => undefined);
+          });
       },
       () => {
         // Only this request's own entry: a fresh request may have replaced it meanwhile.
@@ -426,14 +450,70 @@ function loadFromNetwork<T>(
   );
 }
 
+/** Snapshots waiting for a page to show their answer, by file key; see `keepSnapshot`. */
+const unsaved = new Map<string, () => void>();
+
+/**
+ * Saves the snapshot of the library or a manifest from its latest network answer, once the page showing it has
+ * rendered. Pages call it from an effect, which runs only after a successful render, so an answer that made the
+ * page fail never replaces the stored copy.
+ */
+export function keepSnapshot(key: string): void {
+  const save = unsaved.get(key);
+  unsaved.delete(key);
+  save?.();
+}
+
+/**
+ * Files whose loads skip the stored current copy and ask the network first; see `forgetContent`. `armed` counts the
+ * Try agains no load has taken up yet (each load takes up one), and `pending` counts those loads still out. The
+ * entry goes once nothing is armed or pending, so a Try again made while an earlier retry's load is still out, or
+ * before that load has started, is never lost.
+ */
+const networkFirst = new Map<string, { armed: number; pending: number }>();
+
+/**
+ * Forgets the session's copy of one file (every version tag) and any snapshot still waiting to be saved from it, so
+ * the next load asks the server again. Used by "Try again" after an area failed to show the file. The next load
+ * also skips a downloaded copy that would otherwise be read first (the copy that may have just failed); it still
+ * stands in if the network fails, under the usual denial rules.
+ */
+export function forgetContent(key: string): void {
+  const retry = networkFirst.get(key);
+  if (retry) retry.armed += 1;
+  else networkFirst.set(key, { armed: 1, pending: 0 });
+  unsaved.delete(key);
+  for (const cached of [...memory.keys()])
+    if (cached === key || cached.startsWith(`${key}\n`)) {
+      memory.delete(cached);
+      claim(cached);
+      used.delete(cached);
+    }
+}
+
 const snapshot = (key: string): Stored => ({
   read: async (store) => (await store.getSnapshot(key))?.data,
   save: (store, value, size) => store.putSnapshot(key, value, size),
 });
 
-export const loadLibrary = (): Promise<Library> => load(LIBRARY_KEY, parseLibrary, snapshot(LIBRARY_KEY));
+export const loadLibrary = (): Promise<Library> => load(LIBRARY_KEY, readLibrary, snapshot(LIBRARY_KEY));
+
+/**
+ * Reads a manifest fetched for `slug`: besides `readManifest`, the file must name that same slug. The novel's
+ * pages, downloads and saved places are all keyed by the slug in the address, so a manifest for another novel
+ * at this key would mix two novels' data.
+ */
+export function readManifestFor(slug: string) {
+  return (data: unknown): ParseResult<NovelManifest> => {
+    const result = readManifest(data);
+    if (result.ok && result.value.slug !== slug)
+      return { ok: false, newer: false, errors: [`names another novel than ${slug}`] };
+    return result;
+  };
+}
+
 export const loadManifest = (slug: string): Promise<NovelManifest> =>
-  load(manifestKey(slug), parseManifest, snapshot(manifestKey(slug)));
+  load(manifestKey(slug), readManifestFor(slug), snapshot(manifestKey(slug)));
 /**
  * The version tag the upload tool gives a chapter file: the first 16 hex digits of the SHA-256 of
  * `JSON.stringify(file)`, the exact body it uploads. Parsing that body again gives the same object with its keys
@@ -458,7 +538,7 @@ export async function chapterRev(file: unknown): Promise<string> {
 export const loadChapter = (slug: string, id: string, lang: Lang, rev?: string): Promise<ChapterFile> =>
   load(
     chapterKey(slug, id, lang),
-    parseChapter,
+    readChapter,
     {
       read: async (store) => (await store.getChapterData(slug, id, lang))?.data,
       current: async (store, tag) => {
@@ -521,7 +601,7 @@ export async function backgroundChapter(
 /** Starts the network request for `backgroundChapter` and puts it in the memory cache. */
 function startBackground(key: string, cacheKey: string): Promise<Fetched<ChapterFile>> {
   // Quiet: a background file that fails shows nothing; the page's own loads report the connection state.
-  const started = fetchContent(key, parseChapter, undefined, CONTENT_TIMEOUT_MS, true);
+  const started = fetchContent(key, readChapter, undefined, CONTENT_TIMEOUT_MS, true);
   quietRequests.add(started);
   memory.set(cacheKey, started);
   started.then(
@@ -555,7 +635,7 @@ export async function freshChapter(
   const denial = getDenial();
   await denial.ready();
   if (denial.isDenied()) throw deniedError(key);
-  const fetched = await fetchContent(key, parseChapter, signal);
+  const fetched = await fetchContent(key, readChapter, signal);
   if (getDenial().isDenied()) throw deniedError(key);
   return fetched;
 }
@@ -578,17 +658,18 @@ export function dropCachedChapter(slug: string, id: string, lang: Lang, rev: str
  */
 export function forgetChapter(slug: string, id: string, lang: Lang): void {
   const key = chapterKey(slug, id, lang);
-  for (const cached of [...memory.keys()])
-    if (cached === key || cached.startsWith(`${key}\n`)) {
-      memory.delete(cached);
-      claim(cached);
-      used.delete(cached);
-    }
+  // Only the session's copies: a Try again already in progress keeps its state, and none is started here.
+  const retry = networkFirst.get(key);
+  forgetContent(key);
+  if (!retry) networkFirst.delete(key);
+  else retry.armed -= 1;
 }
 
 /** Clears the session cache; used by tests. */
 export function clearContentCache(): void {
   memory.clear();
+  unsaved.clear();
+  networkFirst.clear();
   background.length = 0;
   used.clear();
 }

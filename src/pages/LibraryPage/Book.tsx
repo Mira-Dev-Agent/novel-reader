@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import { usableManifest } from "@/shared/content.ts";
 import type { Lang, LibraryEntry } from "@/shared/schema.ts";
 import { Cover } from "@/src/components/Cover/Cover.tsx";
 import { Titles } from "@/src/components/Titles/Titles.tsx";
@@ -24,7 +25,11 @@ export function Book({ entry, lang }: { entry: LibraryEntry; lang: Lang }) {
   const [expanded, setExpanded] = useState(false);
   // The manifest supplies the current chapter's title and the first chapter for the card's link.
   const manifest = useResource(entry.slug, () => loadManifest(entry.slug));
-  const chapters = manifest.status === "ok" ? manifest.value.chapters : [];
+  // Only the chapter entries the app can use (usableManifest), so a broken entry doesn't hide the card.
+  const chapters = useMemo(
+    () => (manifest.status === "ok" ? usableManifest(manifest.value).chapters : []),
+    [manifest],
+  );
   // Continue opens the chapter of the novel's saved place while it holds one (a chapter the manifest still has),
   // else the synced current chapter.
   const saved = useSavedChapter(entry.slug);

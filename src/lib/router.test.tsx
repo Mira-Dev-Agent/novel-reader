@@ -1,7 +1,15 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Link, lastPopChangedPath, navigate, onLeavePage, parseRoute, routePath } from "@/src/lib/router.tsx";
+import {
+  Link,
+  appPath,
+  lastPopChangedPath,
+  navigate,
+  onLeavePage,
+  parseRoute,
+  routePath,
+} from "@/src/lib/router.tsx";
 
 afterEach(() => {
   cleanup();
@@ -28,6 +36,16 @@ describe("parseRoute", () => {
   it("round-trips through routePath", () => {
     for (const path of ["/", "/downloads", "/a-b", "/a-b/chapters/001-prologue"])
       expect(routePath(parseRoute(path))).toBe(path);
+  });
+});
+
+describe("appPath", () => {
+  it("keeps the app's own paths and turns anything else into the library's", () => {
+    expect(appPath("/sample/chapters/001")).toBe("/sample/chapters/001");
+    expect(appPath("/downloads")).toBe("/downloads");
+    for (const bad of ["//example.com", "/../x", "/a b", "/sample/chapters/../x", "javascript:alert(1)"])
+      expect(["/", "/sample"]).toContain(appPath(bad));
+    expect(appPath("//example.com")).toBe("/");
   });
 });
 

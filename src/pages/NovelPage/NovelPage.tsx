@@ -31,7 +31,7 @@ import { SectionHeading } from "@/src/pages/NovelPage/SectionHeading.tsx";
 import { Sources } from "@/src/pages/NovelPage/Sources.tsx";
 import styles from "@/src/pages/NovelPage/NovelPage.module.css";
 
-export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelManifest }) {
+export function NovelPage({ entry, novel }: { entry: LibraryEntry | undefined; novel: NovelManifest }) {
   const view = useView();
   const lang = view.settings.lang;
   const ja = lang === "ja";
@@ -105,9 +105,9 @@ export function NovelPage({ entry, novel }: { entry: LibraryEntry; novel: NovelM
             <SectionHeading>
               <span lang={ui}>{t.synopsis}</span>
             </SectionHeading>
-            {(novel.tagline ?? entry.tagline) && (
+            {(novel.tagline ?? entry?.tagline) && (
               <p className={styles.lead} lang={ui}>
-                {(novel.tagline ?? entry.tagline)?.[ui]}
+                {(novel.tagline ?? entry?.tagline)?.[ui]}
               </p>
             )}
             {novel.synopsis[lang].map((paragraph, index) => (

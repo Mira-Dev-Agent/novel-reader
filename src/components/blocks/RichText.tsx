@@ -1,11 +1,12 @@
 /**
  * Inline runs as React elements. Content is only ever rendered as text and React elements, never as HTML,
- * and links are limited by the schema to absolute https URLs.
+ * and a link is only made for an absolute https URL (`safeHref`); any other target is shown as plain text.
  */
 import { useContext, type ReactNode } from "react";
 import type { Run } from "@/shared/schema.ts";
 import { FirstAnchors, FootnoteContext } from "@/src/components/blocks/anchors.tsx";
 import { strings } from "@/src/lib/i18n.ts";
+import { safeHref } from "@/src/lib/safe.ts";
 import styles from "@/src/components/blocks/blocks.module.css";
 import tl from "@/src/components/blocks/tl.module.css";
 
@@ -51,12 +52,17 @@ function RunView({ run }: { run: Run }) {
           )}
         </sup>
       );
-    case "a":
-      return (
-        <a href={run.href} target="_blank" rel="noopener noreferrer">
-          {run.i ? <i>{run.text}</i> : run.text}
+    case "a": {
+      const href = safeHref(run.href);
+      const text = run.i ? <i>{run.text}</i> : run.text;
+      return href === undefined ? (
+        <>{text}</>
+      ) : (
+        <a href={href} target="_blank" rel="noopener noreferrer">
+          {text}
         </a>
       );
+    }
     case "tl":
       // Focusable so keyboard users can open the note tip; the number links to the compiled note.
       return (

@@ -14,6 +14,7 @@ import { API_HEADERS } from "@/src/lib/refusal.ts";
 import { COVERS_CACHE, coverSlug } from "@/src/sw/routing.ts";
 import { EpochChangedError, type OfflineDb } from "@/src/offline/db.ts";
 import { coverLockName, webLocks, type LockManagerLike } from "@/src/offline/locks.ts";
+import { isSlug } from "@/src/lib/safe.ts";
 
 /** The parts of the Cache API the cover store uses. */
 export interface CoverCache {
@@ -64,6 +65,8 @@ export function createCoverStore(env: CoverEnv): CoverStore {
     for (const volume of novel.volumes) {
       if (!volume.cover) continue;
       if (signal.aborted) return;
+      // A volume whose key can't form a bucket key is skipped; the rest of the covers are still saved.
+      if (!isSlug(volume.key)) continue;
       const url = coverUrl(slug, volume.key);
       try {
         // An image already cached needs no download. If its size record is missing (it was cleaned up while

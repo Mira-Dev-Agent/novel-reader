@@ -3,6 +3,9 @@ import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { DOWNLOADS_PATH, Link, parseRoute, usePath } from "@/src/lib/router.tsx";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
+import type { Lang, LibraryEntry } from "@/shared/schema.ts";
+import { Contain } from "@/src/components/Contain/Contain.tsx";
+import { entryKey } from "@/src/lib/safe.ts";
 import { useLibrary } from "@/src/state/library.ts";
 import { originalTag } from "@/src/lib/original.ts";
 import { useInterfaceLang } from "@/src/state/original.ts";
@@ -122,23 +125,12 @@ export function SiteMenu({
               </button>
               <ul id={libraryId} className={styles.sub} hidden={!libraryOpen}>
                 {typeof library === "object" ? (
-                  library.novels.map((novel) => {
-                    const href = `/${novel.slug}`;
-                    // The novel counts as current on its contents page and on each of its chapters.
-                    const here = path === href || path.startsWith(`${href}/`);
-                    return (
-                      <li key={novel.slug}>
-                        <Link
-                          className={styles.item}
-                          href={href}
-                          aria-current={here ? "page" : undefined}
-                          lang={lang === "ja" ? originalTag(novel) : undefined}
-                        >
-                          {lang === "ja" ? novel.title.ja : novel.title.en}
-                        </Link>
-                      </li>
-                    );
-                  })
+                  library.novels.map((novel, index) => (
+                    // A library entry that breaks the format leaves out only its own menu item.
+                    <Contain key={entryKey(novel, index)} area="menu-entry" fallback={null}>
+                      <MenuNovel novel={novel} path={path} lang={lang} />
+                    </Contain>
+                  ))
                 ) : (
                   <li className={styles.note}>
                     {library === "error" ? (
@@ -187,4 +179,23 @@ export function SiteMenu({
       first.focus();
     }
   }
+}
+
+/** One novel in the menu's Library list. */
+function MenuNovel({ novel, path, lang }: { novel: LibraryEntry; path: string; lang: Lang }) {
+  const href = `/${novel.slug}`;
+  // The novel counts as current on its contents page and on each of its chapters.
+  const here = path === href || path.startsWith(`${href}/`);
+  return (
+    <li>
+      <Link
+        className={styles.item}
+        href={href}
+        aria-current={here ? "page" : undefined}
+        lang={lang === "ja" ? originalTag(novel) : undefined}
+      >
+        {lang === "ja" ? novel.title.ja : novel.title.en}
+      </Link>
+    </li>
+  );
 }

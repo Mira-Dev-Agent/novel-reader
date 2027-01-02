@@ -3,6 +3,7 @@ import { FootnoteContext } from "@/src/components/blocks/anchors.tsx";
 import type { AlignedLine, Block, Lang, PanelLine, Rich } from "@/shared/schema.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { cx } from "@/src/lib/cx.ts";
+import { safeColor } from "@/src/lib/safe.ts";
 import styles from "@/src/components/blocks/blocks.module.css";
 import { unitAttrs, type UnitAttrs } from "@/src/components/blocks/unitAttrs.ts";
 import type { Section } from "@/shared/units.ts";
@@ -206,7 +207,8 @@ export function BlockView({
         </div>
       );
     case "panel": {
-      const style = { "--panel-bg": block.bg, "--panel-fg": block.fg } as CSSProperties;
+      // Only #rrggbb colours reach the CSS variables; without one the stylesheet's defaults apply.
+      const style = { "--panel-bg": safeColor(block.bg), "--panel-fg": safeColor(block.fg) } as CSSProperties;
       return (
         <div className={styles.panel} style={style} {...a}>
           {block.title && (

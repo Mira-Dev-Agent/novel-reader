@@ -10,6 +10,11 @@ import {
   parseChapter,
   parseLibrary,
   parseManifest,
+  readChapter,
+  readLibrary,
+  readManifest,
+  usableLibrary,
+  usableManifest,
 } from "@/shared/content.ts";
 import {
   CHAPTER_IDS_VERSION,
@@ -450,6 +455,16 @@ describe("library and navigation", () => {
     expect(findNovel(library, "missing")).toBeNull();
   });
 
+  it("passes over library entries that aren't objects or have no alias list", () => {
+    const messy = {
+      ...library,
+      novels: [null, { slug: "bare" }, ...library.novels],
+    } as unknown as Library;
+    expect(findNovel(messy, "bare")?.canonical).toBe(true);
+    expect(findNovel(messy, "old-name")?.entry.slug).toBe("sample-novel");
+    expect(findNovel(messy, "missing")).toBeNull();
+  });
+
   it("gives previous and next chapters from the manifest", () => {
     const nav = chapterNav(manifest, "006-4.5-a");
     expect(nav?.index).toBe(1);
@@ -620,5 +635,118 @@ describe("parts", () => {
     expect(chapterGroups(manifest).map((g) => g.part)).toEqual([null]);
     const groups = chapterGroups({ ...manifest, parts: [part("001-prologue", "a")] });
     expect(groups.map((g) => g.chapters.length)).toEqual([3]);
+  });
+});
+
+describe("reading files for the app", () => {
+  it("refuses only a newer format or a top level without its lists", () => {
+    expect(readLibrary({ schemaVersion: SCHEMA_VERSION + 1, novels: [] })).toMatchObject({
+      ok: false,
+      newer: true,
+    });
+    expect(readLibrary({ schemaVersion: SCHEMA_VERSION })).toMatchObject({ ok: false, newer: false });
+    expect(readLibrary([])).toMatchObject({ ok: false, newer: false });
+    expect(readLibrary("x")).toMatchObject({ ok: false, newer: false });
+    expect(readManifest({ schemaVersion: SCHEMA_VERSION, chapters: [] })).toMatchObject({ ok: false });
+    expect(readChapter({ schemaVersion: NEWEST_CHAPTER_VERSION + 1, body: [] })).toMatchObject({
+      newer: true,
+    });
+  });
+
+  it("takes anything else as published, unknown fields and broken entries included", () => {
+    const library = { schemaVersion: SCHEMA_VERSION, novels: [null, { slug: 5 }], later: true };
+    expect(readLibrary(library)).toEqual({ ok: true, value: library });
+    const manifest = { schemaVersion: SCHEMA_VERSION, slug: "a", chapters: [{}], volumes: [], extra: 1 };
+    expect(readManifest(manifest)).toEqual({ ok: true, value: manifest });
+    for (const version of [SCHEMA_VERSION, CHAPTER_VERSION, CHAPTER_IDS_VERSION]) {
+      const chapter = { schemaVersion: version, body: [{ t: "unknown" }] };
+      expect(readChapter(chapter)).toEqual({ ok: true, value: chapter });
+    }
+  });
+});
+
+describe("usable entries", () => {
+  const chapterEntry = { id: "001", no: "1", title: { ja: "一" }, langs: ["ja"] };
+
+  it("keeps only chapters, volumes and parts the app can use", () => {
+    const novel = {
+      ...manifest,
+      chapters: [
+        null,
+        { ...chapterEntry, id: 2 },
+        { ...chapterEntry, langs: ["fr"] },
+        { id: "003" },
+        chapterEntry,
+      ],
+      volumes: [{ key: "Volume 1", title: {} }, null, { key: "v2", title: { en: "2", ja: "2" } }],
+      parts: [null, { title: { ja: "第一部" }, first: "001" }],
+    } as unknown as NovelManifest;
+    const usable = usableManifest(novel);
+    expect(usable.chapters).toEqual([chapterEntry]);
+    expect(usable.volumes.map((v) => v.key)).toEqual(["v2"]);
+    expect(usable.parts).toEqual([{ title: { ja: "第一部" }, first: "001" }]);
+    expect(chapterNav(usable, "001")?.index).toBe(0);
+  });
+
+  it("keeps only library entries with a valid slug and title, and only valid aliases", () => {
+    const library = {
+      schemaVersion: SCHEMA_VERSION,
+      novels: [
+        null,
+        { slug: "bad slug", title: { ja: "x" } },
+        { slug: "ok", title: { ja: "x" }, aliases: ["old", 5] },
+      ],
+    } as unknown as Library;
+    expect(usableLibrary(library).novels).toEqual([{ slug: "ok", title: { ja: "x" }, aliases: ["old"] }]);
+  });
+
+  it("lets an exact slug win over another entry's alias, and ignores aliases of entries without a valid slug", () => {
+    const library = {
+      schemaVersion: SCHEMA_VERSION,
+      novels: [
+        { slug: "first", aliases: ["sample"] },
+        { slug: "../x", aliases: ["gone"] },
+        { slug: "sample", aliases: [] },
+      ],
+    } as unknown as Library;
+    expect(findNovel(library, "sample")).toMatchObject({ canonical: true, entry: { slug: "sample" } });
+    expect(findNovel(library, "gone")).toBeNull();
+  });
+
+  it("drops chapters whose English title isn't a string, and parts that aren't a list", () => {
+    const novel = {
+      ...manifest,
+      chapters: [{ ...chapterEntry, title: { ja: "一", en: {} } }],
+      parts: "x",
+    } as unknown as NovelManifest;
+    const usable = usableManifest(novel);
+    expect(usable.chapters).toEqual([]);
+    expect(usable.parts).toBeUndefined();
+    expect(() => chapterGroups(usable)).not.toThrow();
+  });
+
+  it("keeps only string version tags and two-string taglines", () => {
+    const novel = {
+      ...manifest,
+      chapters: [{ ...chapterEntry, rev: { en: { toString: null }, ja: "abc", fr: "x" } }],
+    } as unknown as NovelManifest;
+    expect(usableManifest(novel).chapters[0]?.rev).toEqual({ ja: "abc" });
+    const odd = {
+      ...manifest,
+      chapters: [
+        { ...chapterEntry, no: { toString: null } },
+        { ...chapterEntry, id: "002", rev: { en: "" } },
+      ],
+    } as unknown as NovelManifest;
+    expect(usableManifest(odd).chapters).toEqual([{ ...chapterEntry, id: "002", rev: {} }]);
+    const library = {
+      schemaVersion: SCHEMA_VERSION,
+      novels: [{ slug: "ok", title: { ja: "x" }, tagline: { en: {}, ja: "y" } }],
+    } as unknown as Library;
+    expect(usableLibrary(library).novels[0]?.tagline).toBeUndefined();
+  });
+
+  it("refuses a key segment that isn't a string", () => {
+    expect(() => chapterKey("novel", 2 as unknown as string, "en")).toThrow();
   });
 });

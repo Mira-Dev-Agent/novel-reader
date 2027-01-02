@@ -52,7 +52,11 @@ export function useResource<T>(key: string | null, load: () => Promise<T>): Reso
     const session = getSession();
     const renewalsBefore = session.renewalCount();
     failedRef.current = false;
-    loadRef.current().then(
+    // Run inside a promise so a loader that throws before returning one (for example on a key it can't build)
+    // ends as a load error like any other, instead of escaping the effect.
+    new Promise<T>((resolve) => {
+      resolve(loadRef.current());
+    }).then(
       (value) => {
         if (live) setState({ key, attempt, result: { status: "ok", value }, renewals: renewalsBefore });
       },

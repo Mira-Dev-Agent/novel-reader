@@ -7,9 +7,9 @@
  * outermost `data-p` elements of a block count. A block whose entries have no elements of their own (a panel of plain
  * lines) is found as a whole.
  */
-import type { ChapterFile } from "@/shared/schema.ts";
+import { ParaId, type ChapterFile } from "@/shared/schema.ts";
 import type { Position, UnitPosition } from "@/shared/positions.ts";
-import { SECTIONS, unitIds, unitsOf, type Section, type UnitAddress } from "@/shared/units.ts";
+import { SECTIONS, unitsOf, type Section, type UnitAddress } from "@/shared/units.ts";
 import { scrollRoot, setAppScroll } from "@/src/lib/scroll.ts";
 
 /** How far below the top of the view a unit's bottom must reach to count as the top unit, in pixels. */
@@ -71,10 +71,20 @@ export function fileUnits(file: ChapterFile): FileUnits {
       if (!byBlock.has(unit.block)) byBlock.set(unit.block, i);
     });
     index[section] = { byAddress, byBlock };
-    const ids = file.ids ? unitIds(file.ids, section) : undefined;
-    if (!ids || ids.length !== units[section].length) continue;
-    lists[section] = ids;
-    const own = ids.map((list) => list[0]);
+    // Files are read as published, so the section's list is read here rather than through `unitIds`, which
+    // expects the published shape. Each entry is one id (a Japanese file's own) or a list of them (a translation's).
+    // Only paragraph ids of the published form are kept, so a saved place and the position synced to the server
+    // never carry another kind of key; a unit without one keeps its block address.
+    const ids: unknown = file.ids;
+    const raw: unknown =
+      typeof ids === "object" && ids !== null ? (ids as Record<string, unknown>)[section] : undefined;
+    if (!Array.isArray(raw) || raw.length !== units[section].length) continue;
+    const valid = (id: unknown): id is string => ParaId.safeParse(id).success;
+    const sectionIds = (raw as readonly unknown[]).map((entry) =>
+      Array.isArray(entry) ? entry.filter(valid) : valid(entry) ? [entry] : [],
+    );
+    lists[section] = sectionIds;
+    const own = sectionIds.map((list) => list[0]);
     const filled: (string | undefined)[] = [];
     let before: string | undefined;
     for (const key of own) {
