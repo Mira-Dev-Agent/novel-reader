@@ -11,6 +11,7 @@ export function IconButton({
   ref,
   expanded,
   controls,
+  popup,
 }: {
   icon: string;
   label: string;
@@ -19,6 +20,8 @@ export function IconButton({
   ref?: Ref<HTMLButtonElement> | undefined;
   expanded?: boolean;
   controls?: string;
+  /** The kind of popup the button opens, for `aria-haspopup`. */
+  popup?: "dialog" | "menu";
 }) {
   return (
     <button
@@ -28,6 +31,7 @@ export function IconButton({
       aria-label={label}
       aria-expanded={expanded}
       aria-controls={controls}
+      aria-haspopup={popup}
       onClick={onClick}
     >
       <Icon d={icon} />

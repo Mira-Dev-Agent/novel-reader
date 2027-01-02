@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, configure, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setAppHint } from "@/src/appUpdate/hint.ts";
@@ -11,7 +11,7 @@ import {
   type FakeAppServer,
 } from "@/src/appUpdate/testServer.ts";
 import { Notices } from "@/src/components/Notices/Notices.tsx";
-import { SessionNotice } from "@/src/components/SessionNotice/SessionNotice.tsx";
+import { SiteMenu } from "@/src/components/SiteMenu/SiteMenu.tsx";
 import { SettingsSheet } from "@/src/components/SettingsSheet/SettingsSheet.tsx";
 import { strings } from "@/src/lib/i18n.ts";
 import { reportConnection } from "@/src/state/connection.ts";
@@ -35,7 +35,7 @@ function renderApp() {
   return render(
     <>
       <Notices />
-      <SessionNotice />
+      <SiteMenu id="site-menu" open onClose={() => undefined} />
       <SettingsSheet open toggle={{ current: null }} onClose={() => undefined} />
     </>,
   );
@@ -52,6 +52,8 @@ async function flush(): Promise<void> {
 }
 
 beforeEach(() => {
+  // jsdom has no layout, so it lacks scrollIntoView (the site menu scrolls its current entry into view).
+  Element.prototype.scrollIntoView = () => undefined;
   store.setSettings({ lang: "en" });
   reportConnection("online");
   setDenial(new Denial(memoryDenialBackend()));
@@ -229,8 +231,9 @@ describe("app update notice", () => {
     await flush();
     expect(saved).toEqual([]);
     expect(screen.getByText(t.appUpdateErrors.session)).toBeTruthy();
-    // The site menu's sign-in block (marked by the top bar's menu button) offers Sign in again.
-    expect(screen.getByRole("button", { name: t.signInAgain })).toBeTruthy();
+    // The site menu (whose button the top bar marks) opens with Sign in again.
+    const menu = screen.getByRole("dialog", { name: t.menu });
+    expect(within(menu).getByRole("button", { name: t.signInAgain })).toBeTruthy();
   });
 
   it("fails cleanly and offers Sign in again when the session expires during the check", async () => {
@@ -242,8 +245,9 @@ describe("app update notice", () => {
     await flush();
     expect(saved).toEqual([]);
     expect(screen.getByText(t.appUpdateErrors.session)).toBeTruthy();
-    // The site menu's sign-in block (marked by the top bar's menu button) offers Sign in again.
-    expect(screen.getByRole("button", { name: t.signInAgain })).toBeTruthy();
+    // The site menu (whose button the top bar marks) opens with Sign in again.
+    const menu = screen.getByRole("dialog", { name: t.menu });
+    expect(within(menu).getByRole("button", { name: t.signInAgain })).toBeTruthy();
   });
 });
 

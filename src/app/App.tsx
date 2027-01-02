@@ -79,8 +79,14 @@ export function App() {
       removeEventListener("online", check);
     };
   }, []);
-  if (denied) return <Denied lang={view.settings.lang} />;
-  return <Reader lang={view.settings.lang} />;
+  // The expiry announcer sits above both branches, so it stays mounted (and starts empty) whichever one shows:
+  // the denial screen's top bar also offers Sign in again.
+  return (
+    <>
+      <SessionAnnouncer />
+      {denied ? <Denied lang={view.settings.lang} /> : <Reader lang={view.settings.lang} />}
+    </>
+  );
 }
 
 /** The pages, once the account isn't refused. */
@@ -118,8 +124,6 @@ function Reader({ lang }: { lang: Lang }) {
   // The library is shared through context so the site menu in every page's top bar can list the novels.
   return (
     <LibraryContext value={listed ?? (library.status === "error" ? "error" : "loading")}>
-      {/* Outside the page boundary, so it stays mounted across pages and announces an expiry once. */}
-      <SessionAnnouncer />
       <Contain
         area="page"
         resetKey={path}

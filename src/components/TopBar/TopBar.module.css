@@ -150,3 +150,12 @@ header.bar {
   background: var(--accent);
   box-shadow: 0 0 0 2px var(--bg);
 }
+/* Forced colours replace the accent fill and drop the shadow ring, so the dot is drawn in system colours that
+   contrast with the button. */
+@media (forced-colors: active) {
+  .marked::after {
+    forced-color-adjust: none;
+    background: Highlight;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+}

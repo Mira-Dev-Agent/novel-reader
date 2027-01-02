@@ -48,7 +48,11 @@ describe("expired sign-in in the top bar", () => {
 
   it("marks the menu button, and the menu opens with the message and Sign in again", () => {
     render(<TopBar title="Title" />);
+    const button = screen.getByRole("button", { name: t.menu });
+    expect(button.className).not.toMatch(/marked/);
+    expect(button.getAttribute("aria-haspopup")).toBe("dialog");
     expire();
+    expect(button.className).toMatch(/marked/);
     openMenu();
     expect(within(menu()).getByText(t.sessionNotice)).toBeTruthy();
     expect(within(menu()).getByRole("button", { name: t.signInAgain })).toBeTruthy();
@@ -73,6 +77,27 @@ describe("expired sign-in in the top bar", () => {
     expect(localStorage.getItem(EPISODE_KEY)).toBeNull();
   });
 
+  it("opens at the top while expired instead of scrolling to the current entry", () => {
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    render(
+      <TopBar
+        title="Title"
+        menu={
+          <a href="/x" aria-current="page">
+            Current
+          </a>
+        }
+      />,
+    );
+    expire();
+    const drawer = menu();
+    drawer.scrollTop = 500;
+    openMenu();
+    expect(drawer.scrollTop).toBe(0);
+    expect(scrolled).not.toHaveBeenCalled();
+  });
+
   it("moves focus to the close button when a renewal removes the focused Sign in again", () => {
     render(<TopBar title="Title" />);
     expire();
@@ -89,25 +114,36 @@ describe("expired sign-in in the top bar", () => {
 });
 
 describe("expiry announcement", () => {
+  afterEach(() => {
+    document.documentElement.lang = "";
+  });
+
   it("keeps one status region, filled when the session expires and emptied when it recovers", () => {
+    document.documentElement.lang = "en";
     render(<SessionAnnouncer />);
     const region = screen.getByRole("status");
     expect(region.textContent).toBe("");
     expire();
     expect(screen.getByRole("status")).toBe(region);
     expect(region.textContent).toBe(t.sessionNotice);
+    expect(region.getAttribute("lang")).toBe("en");
     act(() => {
       reportConnection("online");
     });
     expect(region.textContent).toBe("");
   });
 
-  it("doesn't rewrite the message when the interface language changes during one expiry", () => {
+  it("speaks the page's interface language, taken from the document, and keeps it during one expiry", () => {
+    document.documentElement.lang = "ja";
     render(<SessionAnnouncer />);
     expire();
+    const region = screen.getByRole("status");
+    expect(region.textContent).toBe(strings("ja").sessionNotice);
+    expect(region.getAttribute("lang")).toBe("ja");
+    document.documentElement.lang = "en";
     act(() => {
       store.setSettings({ lang: "ja" });
     });
-    expect(screen.getByRole("status").textContent).toBe(t.sessionNotice);
+    expect(region.textContent).toBe(strings("ja").sessionNotice);
   });
 });

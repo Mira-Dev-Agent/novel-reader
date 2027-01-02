@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 import { cx } from "@/src/lib/cx.ts";
 import { strings } from "@/src/lib/i18n.ts";
 import { DOWNLOADS_PATH, Link, parseRoute, usePath } from "@/src/lib/router.tsx";
@@ -51,17 +51,26 @@ export function SiteMenu({
   const libraryId = useId();
 
   // On opening: focus moves into the drawer, and the last entry marked current (the open chapter on a
-  // chapter page, otherwise the current novel or Home) is scrolled into view.
+  // chapter page, otherwise the current novel or Home) is scrolled into view (see `place`).
+  const expired = useSessionExpired();
+  // While the sign-in has expired the drawer opens at its top, where the sign-in block is, instead of at the
+  // current entry, which in a long chapter list would scroll the block out of view. Read at opening time only.
+  const place = useEffectEvent(() => {
+    if (expired) {
+      if (drawerRef.current) drawerRef.current.scrollTop = 0;
+      return;
+    }
+    const currents = drawerRef.current?.querySelectorAll('[aria-current="page"]');
+    currents?.[currents.length - 1]?.scrollIntoView({ block: "nearest" });
+  });
   useEffect(() => {
     if (!open) return;
     closeRef.current?.focus();
-    const currents = drawerRef.current?.querySelectorAll('[aria-current="page"]');
-    currents?.[currents.length - 1]?.scrollIntoView({ block: "nearest" });
+    place();
   }, [open]);
 
   // A quiet renewal removes the sign-in block while the drawer may be open; if its button had focus, focus would
   // fall to the page body behind the modal, so it moves to the close button instead.
-  const expired = useSessionExpired();
   useEffect(() => {
     if (expired || !open) return;
     if (document.activeElement === document.body || document.activeElement === null)

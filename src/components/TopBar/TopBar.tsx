@@ -75,6 +75,7 @@ export function TopBar({
           {...(expired ? { className: styles.marked } : {})}
           expanded={menuOpen}
           controls={menuId}
+          popup="dialog"
           onClick={() => {
             setMenuOpenAt(path);
           }}

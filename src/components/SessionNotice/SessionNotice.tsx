@@ -1,4 +1,5 @@
 import { useState } from "react";
+import type { Lang } from "@/shared/schema.ts";
 import { strings, type Strings } from "@/src/lib/i18n.ts";
 import { downloadsEnabled } from "@/src/offline/enabled.ts";
 import { useConnection } from "@/src/state/connection.ts";
@@ -34,24 +35,27 @@ export function SessionNotice() {
 
 /**
  * Announces the expiry to screen readers once per expiry, from a single status region mounted for the whole app
- * (App), so moving between pages while expired neither replaces the region nor repeats the message. The text is
- * set when the state turns to `session` and cleared when it leaves it; a language change in between leaves it
- * alone.
+ * above the pages and the denial screen (App), so moving between pages while expired neither replaces the region
+ * nor repeats the message. The region starts empty; the text is set when the state turns to `session` and
+ * cleared when it leaves it.
+ *
+ * The region sits outside the novel pages' language context, so the message's language is taken from the
+ * document's language at the moment of the change, which the page showing sets to its interface language
+ * (useDocumentLang). It keeps that language, with a matching `lang`, until the expiry ends.
  */
 export function SessionAnnouncer() {
-  const t = strings(useInterfaceLang());
   const expired = useSessionExpired();
-  // The message is taken in the current language when the state changes (adjusting state during render, as
-  // React recommends for values derived from a change), so a later language change doesn't rewrite it.
-  const [was, setWas] = useState(expired);
-  const [text, setText] = useState(expired ? expiryText(t) : "");
+  const [was, setWas] = useState(false);
+  const [said, setSaid] = useState<{ lang: Lang; text: string } | null>(null);
+  // Adjusting state during render, as React recommends for values derived from a change.
   if (expired !== was) {
     setWas(expired);
-    setText(expired ? expiryText(t) : "");
+    const lang: Lang = document.documentElement.lang === "ja" ? "ja" : "en";
+    setSaid(expired ? { lang, text: expiryText(strings(lang)) } : null);
   }
   return (
-    <span className={styles.visuallyHidden} role="status">
-      {text}
+    <span className={styles.visuallyHidden} role="status" lang={said?.lang}>
+      {said?.text ?? ""}
     </span>
   );
 }
