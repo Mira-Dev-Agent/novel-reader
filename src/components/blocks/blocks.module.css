@@ -19,11 +19,11 @@
   font-size: 1.15em;
   margin: 1.4em 0;
 }
-/* Scene break: a 2px centred line, 60% of the text column, that fades in from both ends to 70% of the text
-   colour, so it stands out from ordinary paragraph spacing. The fade is a currentColor gradient dimmed with
+/* Scene break: a 2px centred line, 60% of the text column, that fades in from both ends to the text colour at
+   70% opacity, so it stands out from ordinary paragraph spacing. The fade is a currentColor gradient dimmed with
    opacity rather than a mixed colour, so WebViews without color-mix() still draw it. The browser's default hr
-   border, margins and inset are replaced. The clear space is in em so it follows the reader's text size;
-   font-size stays inherited so the em is the body text's. */
+   border, margins and inset are replaced. The clear space is in em so it follows the surrounding text size;
+   font-size stays inherited so the em is that of the text around it. */
 .sceneBreak {
   box-sizing: content-box;
   width: 60%;
