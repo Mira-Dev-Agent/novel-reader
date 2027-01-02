@@ -24,8 +24,9 @@
    The lines are two background gradients sized to half the width minus that gap; the diamond is a square rotated
    45deg in ::before. Both use currentColor dimmed with opacity rather than a mixed colour, so WebViews without
    color-mix() still draw them. The browser's default hr border, margins and inset are replaced, and overflow is
-   visible so the rotated square's corners aren't clipped. Sizes are in em so they follow the surrounding text
-   size; font-size stays inherited so the em is that of the text around it. */
+   visible so the rotated square's corners aren't clipped. The lines are always 1px thick; the diamond, the gap and
+   the spacing are in em so they follow the surrounding text size, and font-size stays inherited so the em is that
+   of the text around it. */
 .sceneBreak {
   position: relative;
   box-sizing: border-box;
@@ -51,8 +52,8 @@
   background: currentColor;
   transform: translate(-50%, -50%) rotate(45deg);
 }
-/* Forced colours remove background gradients, which would hide the lines, so it opts out and draws the lines and
-   diamond fully opaque in the system text colour instead. */
+/* Forced colours remove background gradients, which would hide the lines, so it opts out: the gradients and the
+   diamond keep their shapes but use the system text colour, at full element opacity. */
 @media (forced-colors: active) {
   .sceneBreak {
     forced-color-adjust: none;
