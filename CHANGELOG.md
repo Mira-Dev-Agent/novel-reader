@@ -3,7 +3,7 @@
 ## 1.14.0 — 2027-01-02
 
 - A novel's pages, Downloads, settings and your account no longer wait for the library list. If the library can't load, you can still open a novel from its link or the Downloads page.
-- A content file with errors now affects only the part of the page that shows it: one library card, one menu entry, or the chapter text. The rest of the reader keeps working. Where a part can't be shown, a message and Try again appear in its place.
+- A content file with errors now affects only the part that shows it. A broken library entry hides only its own card and menu item. A novel page or chapter text that can't be shown displays a message with Try again, while the rest of the reader keeps working.
 - Links in the text open only if they are secure web links, and colours and images from the content are checked before they are used.
 
 ## 1.13.0 — 2027-01-02
